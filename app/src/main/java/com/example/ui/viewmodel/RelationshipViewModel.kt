@@ -1,0 +1,259 @@
+package com.example.ui.viewmodel
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import androidx.room.Room
+import com.example.data.db.AppDatabase
+import com.example.data.model.*
+import com.example.data.repository.RelationshipRepository
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.launch
+import android.util.Log
+
+class RelationshipViewModel(application: Application) : AndroidViewModel(application) {
+
+    private var isDbInitialized = false
+
+    private val db by lazy {
+        isDbInitialized = true
+        Room.databaseBuilder(
+            application,
+            AppDatabase::class.java,
+            "verdade_desafio_db"
+        ).fallbackToDestructiveMigration().build()
+    }
+
+    val repository by lazy {
+        RelationshipRepository(db.dao())
+    }
+
+    // Navigation State
+    private val _currentScreen = MutableStateFlow("HOME")
+    val currentScreen: StateFlow<String> = _currentScreen
+
+    val selectedExperienceId = MutableStateFlow<String?>(null)
+
+    // Loading Screen States
+    val loadingBlueprint = MutableStateFlow<com.example.domain.ExperienceBlueprint?>(null)
+    val loadingPlan = MutableStateFlow<com.example.domain.ExperiencePlan?>(null)
+    val planToLaunchDirectly = MutableStateFlow<com.example.domain.ExperiencePlan?>(null)
+
+    fun setLaunchPlanDirectly(plan: com.example.domain.ExperiencePlan?) {
+        planToLaunchDirectly.value = plan
+    }
+
+    // Selection/Category States
+    private val _selectedCategory = MutableStateFlow("Geral")
+    val selectedCategory: StateFlow<String> = _selectedCategory
+
+    // Room Flows
+    val userProfile = repository.userProfile
+    val partnerProfile = repository.partnerProfile
+    val allGameProgresses = repository.allGameProgresses
+    val allGameHistory = repository.allGameHistory
+    val safetyFilters = repository.safetyFilters
+
+    fun recordCardPlayed(
+        gameTitle: String,
+        category: String,
+        cardId: String = "",
+        cardText: String,
+        intensityLevel: Int = 1,
+        participantNames: String = "",
+        playerWhoAnswered: String = "",
+        targetPlayer: String = "",
+        completed: Boolean = true
+    ) {
+        viewModelScope.launch {
+            repository.recordGameHistory(
+                gameTitle = gameTitle,
+                category = category,
+                cardId = cardId,
+                cardText = cardText,
+                intensityLevel = intensityLevel,
+                participantNames = participantNames,
+                playerWhoAnswered = playerWhoAnswered,
+                targetPlayer = targetPlayer,
+                completed = completed
+            )
+        }
+    }
+
+    fun updateSafetyFilters(
+        maxIntensityLevel: Int,
+        allowNsfw: Boolean,
+        excludedTagsCsv: String,
+        hardLimitsCsv: String,
+        softLimitsCsv: String
+    ) {
+        viewModelScope.launch {
+            val current = repository.getSafetyFiltersDirect()
+            repository.saveSafetyFilters(current.copy(
+                maxIntensityLevel = maxIntensityLevel,
+                allowNsfw = allowNsfw,
+                excludedTagsCsv = excludedTagsCsv,
+                hardLimitsCsv = hardLimitsCsv,
+                softLimitsCsv = softLimitsCsv,
+                updatedAt = System.currentTimeMillis()
+            ))
+        }
+    }
+
+    // Roulette & Game states
+    val spinAngle = MutableStateFlow(0f)
+    val isSpining = MutableStateFlow(false)
+    val finalGameTask = MutableStateFlow("")
+    val selectedLobbyMode = MutableStateFlow("Casal")
+
+    // =========================================================================
+    // MICRO-SPRINT 2.2 — IDENTIDADE CANÔNICA E CONTRATO DE NAVEGAÇÃO
+    // =========================================================================
+    private val _selectedGameId = MutableStateFlow(com.example.domain.CanonicalGameId.TRUTH_OR_DARE)
+    val selectedGameId: StateFlow<String> = _selectedGameId
+
+    private val _selectedModeId = MutableStateFlow<String?>(com.example.domain.TruthOrDareModeId.CASAL)
+    val selectedModeId: StateFlow<String?> = _selectedModeId
+
+    private val _selectedInitialPackId = MutableStateFlow<String?>(null)
+    val selectedInitialPackId: StateFlow<String?> = _selectedInitialPackId
+
+    private val _lobbySessionNonce = MutableStateFlow(0)
+    val lobbySessionNonce: StateFlow<Int> = _lobbySessionNonce
+
+    private val _activeNavigationContract = MutableStateFlow<com.example.domain.MatchNavigationContract?>(null)
+    val activeNavigationContract: StateFlow<com.example.domain.MatchNavigationContract?> = _activeNavigationContract
+
+    private val _lastCompletedSummary = MutableStateFlow<com.example.domain.CompletedMatchSummary?>(null)
+    val lastCompletedSummary: StateFlow<com.example.domain.CompletedMatchSummary?> = _lastCompletedSummary
+
+    fun selectGameForLobby(
+        gameId: String,
+        modeId: String? = null,
+        initialPackId: String? = null
+    ) {
+        val canonicalGame = com.example.domain.GameIdentityContract.normalizeGameId(gameId)
+        val canonicalMode = com.example.domain.GameIdentityContract.normalizeModeId(canonicalGame, modeId)
+
+        _selectedGameId.value = canonicalGame
+        _selectedModeId.value = canonicalMode
+        _selectedInitialPackId.value = initialPackId
+        _activeNavigationContract.value = null
+        _lobbySessionNonce.value = _lobbySessionNonce.value + 1
+
+        // Mantém sincronização retroativa para leitores legados
+        selectedLobbyMode.value = when (canonicalGame) {
+            com.example.domain.CanonicalGameId.NEVER_HAVE_I_EVER -> "Eu Nunca"
+            com.example.domain.CanonicalGameId.DESIRE_AUCTION -> "Leilão"
+            else -> com.example.domain.GameIdentityContract.displayNameForMode(canonicalMode) ?: "Casal"
+        }
+    }
+
+    fun clearLobbyDraft() {
+        _selectedInitialPackId.value = null
+        _lobbySessionNonce.value = _lobbySessionNonce.value + 1
+    }
+
+    fun commitMatchLaunch(contract: com.example.domain.MatchNavigationContract) {
+        val canonicalGame = contract.canonicalGameId
+        val canonicalMode = contract.canonicalModeId
+        val normalized = contract.copy(
+            gameId = canonicalGame,
+            modeId = canonicalMode,
+            packId = com.example.domain.GameIdentityContract.normalizePackId(
+                contract.packId,
+                canonicalGame,
+                canonicalMode
+            )
+        )
+        _selectedGameId.value = canonicalGame
+        _selectedModeId.value = canonicalMode
+        _activeNavigationContract.value = normalized
+        selectedExperienceId.value = canonicalGame
+        selectedLobbyMode.value = when (canonicalGame) {
+            com.example.domain.CanonicalGameId.NEVER_HAVE_I_EVER -> "Eu Nunca"
+            com.example.domain.CanonicalGameId.DESIRE_AUCTION -> "Leilão"
+            else -> com.example.domain.GameIdentityContract.displayNameForMode(canonicalMode) ?: "Casal"
+        }
+    }
+
+    fun syncFromActiveSession(session: com.example.ui.gameengine.GameSession) {
+        commitMatchLaunch(com.example.domain.GameIdentityContract.contractFromSession(session))
+    }
+
+    fun recordCompletedMatchSummary(summary: com.example.domain.CompletedMatchSummary) {
+        _lastCompletedSummary.value = summary
+    }
+
+    fun advanceGameProgress(gameTitle: String, xpEarned: Int) {
+        viewModelScope.launch {
+            repository.advanceGameLevelProgress(gameTitle, xpEarned)
+        }
+    }
+
+    // Game XP & Levels
+    val playerXp = MutableStateFlow(500)
+    val isPremiumUser = MutableStateFlow(false)
+
+    init {
+        // Seed initial data on startup and initialize global engine configuration
+        viewModelScope.launch {
+            repository.seedDatabase()
+            com.example.domain.profile.PlayerProfileManager.init(application)
+            com.example.ui.gameengine.ExperienceProfileManager.init(application)
+        }
+    }
+
+    fun completePreload() {
+        if (!com.example.domain.profile.PlayerProfileManager.isProfileCreated(getApplication())) {
+            _currentScreen.value = "INITIAL_SETUP"
+        } else {
+            _currentScreen.value = "HOME"
+        }
+    }
+
+    fun navigateTo(screen: String) {
+        _currentScreen.value = screen
+    }
+
+    fun selectCategory(category: String) {
+        _selectedCategory.value = category
+    }
+
+    fun spinRoulette(items: List<String>) {
+        if (isSpining.value) return
+        isSpining.value = true
+        viewModelScope.launch {
+            val targetAngle = (1800..3600).random().toFloat()
+            spinAngle.value = spinAngle.value + targetAngle
+            kotlinx.coroutines.delay(2500)
+            isSpining.value = false
+            if (items.isNotEmpty()) {
+                finalGameTask.value = items.random()
+            }
+        }
+    }
+
+    fun addXp(amount: Int) {
+        playerXp.value = playerXp.value + amount
+        com.example.domain.profile.PlayerProfileManager.addXp(amount)
+    }
+
+    fun updateProfiles(uName: String, uNick: String, pName: String, pNick: String, sim: Boolean) {
+        viewModelScope.launch {
+            repository.saveProfile(UserProfile(1, uName, uNick, isSimulated = false))
+            repository.saveProfile(UserProfile(2, pName, pNick, isSimulated = sim))
+        }
+    }
+
+    fun unlockPremium() {
+        isPremiumUser.value = true
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        if (isDbInitialized) {
+            runCatching { db.close() }
+        }
+    }
+}

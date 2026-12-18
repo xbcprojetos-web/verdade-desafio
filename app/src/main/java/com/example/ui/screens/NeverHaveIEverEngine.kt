@@ -1,0 +1,1495 @@
+package com.example.ui.screens
+
+import androidx.compose.animation.*
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.data.model.CoupleGame
+import com.example.data.model.Participant
+import com.example.data.model.UserProfile
+import com.example.ui.theme.*
+import kotlin.random.Random
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+@OptIn(ExperimentalAnimationApi::class, ExperimentalMaterial3Api::class)
+@Composable
+fun NeverHaveIEverGameScreen(
+    game: CoupleGame,
+    themeColor: Color,
+    themeBrush: Brush,
+    onAdvanceGameProgress: (String, Int) -> Unit,
+    onAddXp: (Int) -> Unit,
+    onSetSuccessMessage: (String) -> Unit,
+    userProfile: UserProfile? = null,
+    partnerProfile: UserProfile? = null,
+    session: com.example.ui.gameengine.GameSession? = null,
+    onFinishGame: ((com.example.ui.gameengine.GameStats) -> Unit)? = null
+) {
+    val coroutineScope = rememberCoroutineScope()
+
+    // -------------------------------------------------------------
+    // STATES FOR NEVER HAVE I EVER GAMEPLAY
+    // -------------------------------------------------------------
+    var currentScreen by remember { mutableStateOf(if (session != null) "play" else "setup") } // "setup", "play", "summary"
+    var setupStep by remember { mutableStateOf("config") } // "config", "names", "limits"
+    
+    // Limits Blockers (Mecânica Importante 3)
+    var blockNudez by remember { mutableStateOf(false) }
+    var blockSubmissao by remember { mutableStateOf(false) }
+    var blockBeijo by remember { mutableStateOf(false) }
+    var blockToque by remember { mutableStateOf(false) }
+    var blockMultiplos by remember { mutableStateOf(false) }
+
+    // Roupas (Mecânica Importante 2)
+    var clothingSystem by remember { mutableStateOf("Desativado") } // "Desativado", "Leve", "Moderado", "Liberado"
+
+    // Modos Especiais & Vibe
+    var selectedVibe by remember { mutableStateOf("Casal") } // "Casual", "Casal", "Festa", "Provocante", "Extremo"
+    var secretModeActive by remember { mutableStateOf(false) } // Modo Segredo: Respostas Ocultas para suspense
+    var lastSurvivorActive by remember { mutableStateOf(true) } // Último Sobrevivente: Histórico de bebedeira ativa
+    
+    // Safeword Overlay Control
+    var showSafewordDialog by remember { mutableStateOf(false) }
+
+    // Participants list
+    val localParticipants = remember {
+        val list = androidx.compose.runtime.mutableStateListOf<Participant>()
+        val sovereign = com.example.domain.PlatformOrchestrator.activeSessionContext
+        if (sovereign != null) {
+            sovereign.participants.forEachIndexed { idx, name ->
+                list.add(Participant((idx + 1).toString(), name, if (idx % 2 == 0) "#FF4081" else "#00E5FF", "Masculino", "Casal"))
+            }
+        } else if (session != null) {
+            session.config.players.forEach { p ->
+                list.add(Participant(p.id, p.nickname, p.avatarColor, p.gender, p.coupleId ?: "Casal"))
+            }
+        } else {
+            val p1Name = "Lucas"
+            val p2Name = "Amanda"
+            list.add(
+                Participant("1", p1Name, "#FF4081", "Masculino", "Casal")
+            )
+            list.add(
+                Participant("2", p2Name, "#00E5FF", "Feminino", "Casal")
+            )
+        }
+        list
+    }
+
+    var inputPlayerName by remember { mutableStateOf("") }
+    var selectedPlayerColorIndex by remember { mutableIntStateOf(2) }
+    val avatarColors = listOf("#FF4081", "#00E5FF", "#FFB300", "#9C27B0", "#00E676", "#FF5722", "#E91E63", "#3F51B5")
+
+    // Core Active Playing states
+    var currentLevelIndex by remember { mutableIntStateOf(session?.config?.baseIntensity?.coerceIn(1, 5) ?: 1) } // Níveis 1 a 5 Progressive
+    
+    LaunchedEffect(session?.intensityState?.level) {
+        session?.intensityState?.level?.let {
+            currentLevelIndex = it
+        }
+    }
+    
+    var currentQuestionText by remember { mutableStateOf("") }
+    var currentTurnIndex by remember { mutableIntStateOf(0) }
+    var activePlayerState by remember { mutableStateOf<com.example.data.model.Participant?>(null) }
+    
+    LaunchedEffect(currentTurnIndex, localParticipants) {
+        if (session != null && localParticipants.isNotEmpty()) {
+            val nextPlayer = if (currentTurnIndex == 0) {
+                localParticipants.first()
+            } else {
+                com.example.ui.gameengine.ExperienceDirectorAI.suggestNextParticipant(localParticipants)
+            }
+            activePlayerState = nextPlayer
+            
+            val playerConfig = session.config.players.find { 
+                it.name.lowercase() == nextPlayer.nickname.lowercase() || it.nickname.lowercase() == nextPlayer.nickname.lowercase() 
+            }
+            if (playerConfig != null) {
+                com.example.ui.gameengine.GameMasterAI.triggerTurnCall(session, playerConfig)
+            }
+        }
+    }
+    
+    var elapsedQuestionsInSession by remember { mutableIntStateOf(0) }
+    
+    // Statistics for the session
+    val sessionDrinks = remember { mutableStateMapOf<String, Int>() }
+    val sessionSkips = remember { mutableStateMapOf<String, Int>() }
+    val sessionYesAnswers = remember { mutableStateMapOf<String, Int>() }
+
+    LaunchedEffect(localParticipants) {
+        localParticipants.forEach { p ->
+            if (!sessionDrinks.containsKey(p.nickname)) sessionDrinks[p.nickname] = 0
+            if (!sessionSkips.containsKey(p.nickname)) sessionSkips[p.nickname] = 0
+            if (!sessionYesAnswers.containsKey(p.nickname)) sessionYesAnswers[p.nickname] = 0
+        }
+    }
+    
+    // Secret Mode Voting tracking
+    var secretYesCount by remember { mutableIntStateOf(0) }
+    var secretNoCount by remember { mutableIntStateOf(0) }
+    var secretVotingIndex by remember { mutableIntStateOf(0) }
+    var isSecretVotingInProgress by remember { mutableStateOf(false) }
+
+    // Temperature & Climax Meter (Mecânica Importante 1)
+    var temperatureExcitement by remember { mutableFloatStateOf(20f) } // 0 to 100%
+
+    // Alternative Consequence Popup triggered on clicking "Nunca fiz"
+    var showConsequenceDialog by remember { mutableStateOf(false) }
+    var chosenConsequenceText by remember { mutableStateOf("") }
+
+    // Initial questions pools extraction
+    val level1List = remember { listOf("Eu nunca fingi estar dormindo para escapar de uma DR carinhosa.", "Eu nunca derrubei bebida brilhosa no carpete do parceiro.") }
+    val level2List = remember { listOf("Eu nunca pesquisei o nome de ex-paqueras de madrugada.", "Eu nunca mandei indiretas ultra picantes nos meus status fechados.") }
+    val level3List = remember { listOf("Eu nunca sonhei acordado com fantasias carnais sob lençóis alheios.", "Eu nunca tirei fotos sensuais do meu próprio reflexo com pouca luz.") }
+    val level4List = remember { listOf("Eu nunca planejei secretamente comprar acessórios eróticos para nós.", "Eu nunca propus massagens calientes em cômodos públicos interditados.") }
+    val level5List = remember { listOf("Eu nunca dominei as rédeas íntimas da rodada de forma completamente arrebatadora.", "Eu nunca quis experimentar beijos com caldas cremosas e vendas confortáveis.") }
+
+    // Trigger next question picker depending on level & mode (pulls ALL compatible Eu Nunca cards from UniversalContentLibrary + curated)
+    fun selectNextQuestion() {
+        val isPartyMode = selectedVibe.equals("Festa", ignoreCase = true)
+        val isGroupMode = !isPartyMode && (selectedVibe.equals("Casual", ignoreCase = true) || localParticipants.size > 2)
+        val isCoupleMode = !isPartyMode && !isGroupMode
+        val activeNick = activePlayerState?.nickname ?: localParticipants.firstOrNull()?.nickname.orEmpty()
+        val targetNick = localParticipants.firstOrNull { it.id != activePlayerState?.id }?.nickname.orEmpty()
+
+        val (_, selectedText) = com.example.ui.gameengine.ContentDirectorAI.selectNeverHaveIEverCard(
+            maxIntensity = currentLevelIndex,
+            isCouple = isCoupleMode,
+            isGroup = isGroupMode,
+            isParty = isPartyMode,
+            activePlayer = activeNick,
+            targetPlayer = targetNick,
+            extraCuratedByLevel = mapOf(
+                1 to level1List,
+                2 to level2List,
+                3 to level3List,
+                4 to level4List,
+                5 to level5List
+            )
+        )
+        currentQuestionText = selectedText
+        elapsedQuestionsInSession++
+        
+        // Auto adapt excitement slightly based on progressive play
+        temperatureExcitement = (temperatureExcitement + Random.nextFloat() * 6).coerceIn(10f, 100f)
+    }
+
+    // Launch initial question
+    LaunchedEffect(currentLevelIndex) {
+        if (currentQuestionText.isEmpty()) {
+            selectNextQuestion()
+        }
+    }
+
+    box_layout@ Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(24.dp))
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(Color(0xFF140D26), Color(0xFF0C061A))
+                )
+            )
+            .border(
+                BorderStroke(
+                    1.5.dp,
+                    Brush.verticalGradient(listOf(themeColor.copy(alpha = 0.8f), DeepViolet))
+                ),
+                RoundedCornerShape(24.dp)
+            )
+            .padding(16.dp),
+        contentAlignment = Alignment.TopCenter
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // BACK BUTTON TO SETUP OR PREVIOUS SCREEN
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (currentScreen != "setup") {
+                    IconButton(
+                        onClick = { 
+                            if (onFinishGame != null) {
+                                onFinishGame.invoke(
+                                    com.example.ui.gameengine.GameStats(
+                                        wins = elapsedQuestionsInSession.coerceAtLeast(1)
+                                    )
+                                )
+                            } else {
+                                currentScreen = "setup" 
+                                setupStep = "config"
+                            }
+                        }
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Sair", tint = Color.White)
+                    }
+                } else {
+                    Spacer(modifier = Modifier.width(48.dp))
+                }
+
+                // TÍTULO DO JOGO PREMIUM
+                Text(
+                    text = "🍷 EU NUNCA",
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontWeight = FontWeight.Black,
+                        color = Color.White,
+                        letterSpacing = 1.sp
+                    )
+                )
+
+                // SAFEWORD CONSENSUAL TRIGGER BANNER
+                IconButton(
+                    onClick = { showSafewordDialog = true },
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color.Red.copy(0.12f))
+                        .border(1.dp, Color.Red.copy(0.4f), RoundedCornerShape(8.dp))
+                ) {
+                    Icon(Icons.Filled.Warning, contentDescription = "Safeword", tint = Color.Red)
+                }
+            }
+
+            AnimatedContent(
+                targetState = currentScreen,
+                label = "NHIE_Screen_Transition"
+            ) { screen ->
+                when (screen) {
+                    "setup" -> {
+                        // =========================================================
+                        // ETAPA 1 — CONFIGURAÇÃO DINÂMICA (PÁGINAS FLUIDAS)
+                        // =========================================================
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            // STEPS CHIPS SELECTOR
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                listOf(
+                                    "config" to "Mecânicas",
+                                    "names" to "Participantes",
+                                    "limits" to "Acordos e Bloqueios"
+                                ).forEach { (stepKey, labelValue) ->
+                                    val isActive = setupStep == stepKey
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(34.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(if (isActive) themeColor.copy(0.25f) else Color.DarkGray.copy(0.3f))
+                                            .border(1.dp, if (isActive) themeColor else Color.Transparent, RoundedCornerShape(8.dp))
+                                            .clickable { setupStep = stepKey }
+                                            .padding(horizontal = 4.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = labelValue,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isActive) Color.White else Color.Gray,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+
+                            when (setupStep) {
+                                "config" -> {
+                                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                        Text(
+                                            text = "Selecione o Modo / Vibe Geral:",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = Color.LightGray
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            listOf("Casual", "Casal", "Festa", "Provocante", "Extremo").forEach { vibe ->
+                                                val isSel = selectedVibe == vibe
+                                                Box(
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .background(if (isSel) RichRose else Color.DarkGray.copy(0.2f))
+                                                        .border(1.dp, if (isSel) GoldAccent else Color.Transparent, RoundedCornerShape(8.dp))
+                                                        .clickable { 
+                                                            selectedVibe = vibe 
+                                                            // Auto setup preset based on vibe index
+                                                            currentLevelIndex = when(vibe) {
+                                                                "Casual" -> 1
+                                                                "Casal" -> 2
+                                                                "Festa" -> 3
+                                                                "Provocante" -> 4
+                                                                else -> 5
+                                                            }
+                                                        }
+                                                        .padding(vertical = 8.dp),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Text(vibe, fontSize = 9.5.sp, color = Color.White, fontWeight = FontWeight.Bold)
+                                                }
+                                            }
+                                        }
+
+                                        HorizontalDivider(color = Color.White.copy(0.08f), modifier = Modifier.padding(vertical = 4.dp))
+
+                                        // ROUPAS CLOTHING TOGGLE (Mecânica Importante 2)
+                                        Text(
+                                            text = "Sistema de Roupa (Prendas Corporais):",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = Color.LightGray
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            listOf("Desativado", "Leve", "Moderado", "Liberado").forEach { mode ->
+                                                val isSel = clothingSystem == mode
+                                                Box(
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .background(if (isSel) themeColor.copy(0.25f) else Color.DarkGray.copy(0.2f))
+                                                        .border(1.dp, if (isSel) themeColor else Color.Transparent, RoundedCornerShape(8.dp))
+                                                        .clickable { clothingSystem = mode }
+                                                        .padding(vertical = 8.dp),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Text(mode, fontSize = 10.sp, color = Color.White, fontWeight = FontWeight.Bold)
+                                                }
+                                            }
+                                        }
+
+                                        Spacer(modifier = Modifier.height(4.dp))
+
+                                        // MODOS ESPECIAIS CHECKBOXES
+                                        Card(
+                                            colors = CardDefaults.cardColors(containerColor = Color.DarkGray.copy(0.2f)),
+                                            border = BorderStroke(1.dp, Color(0x14FFFFFF))
+                                        ) {
+                                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Checkbox(
+                                                        checked = secretModeActive,
+                                                        onCheckedChange = { secretModeActive = it },
+                                                        colors = CheckboxDefaults.colors(checkedColor = RichRose)
+                                                    )
+                                                    Column {
+                                                        Text("Modo Segredo 🎭 (Diferencial)", fontSize = 12.sp, color = Color.White, fontWeight = FontWeight.Bold)
+                                                        Text("As escolhas individuais ficam ocultas. O grupo vê apenas QUANTAS pessoas já fizeram a ação, disparando suspense!", fontSize = 9.sp, color = Color.LightGray)
+                                                    }
+                                                }
+
+                                                HorizontalDivider(color = Color.White.copy(0.05f))
+
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Checkbox(
+                                                        checked = lastSurvivorActive,
+                                                        onCheckedChange = { lastSurvivorActive = it },
+                                                        colors = CheckboxDefaults.colors(checkedColor = RichRose)
+                                                    )
+                                                    Column {
+                                                        Text("Modo Último Sobrevivente 💔 (Futebol Líquido)", fontSize = 12.sp, color = Color.White, fontWeight = FontWeight.Bold)
+                                                        Text("Gera um ranking ao vivo de goles corporativos de quem confessou mais. Desafios extremos para o perdedor final!", fontSize = 9.sp, color = Color.LightGray)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                "names" -> {
+                                    val sovereign = com.example.domain.PlatformOrchestrator.activeSessionContext
+                                    if (sovereign != null) {
+                                        val isCoupleSession = sovereign.humanContext == com.example.domain.HumanContext.LOCAL_COUPLE || 
+                                                              sovereign.humanContext == com.example.domain.HumanContext.REMOTE_COUPLE ||
+                                                              sovereign.relationshipContext == "Casal" ||
+                                                              sovereign.participants.size == 2
+                                        if (isCoupleSession) {
+                                            var isEditingNames by remember { mutableStateOf(false) }
+                                            var partner1Name by remember { mutableStateOf(sovereign.participants.getOrNull(0) ?: "Lucas") }
+                                            var partner2Name by remember { mutableStateOf(sovereign.participants.getOrNull(1) ?: "Amanda") }
+
+                                            if (!isEditingNames) {
+                                                Column(
+                                                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "Participantes desta partida:",
+                                                        fontSize = 14.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = Color.White
+                                                    )
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.SpaceEvenly
+                                                    ) {
+                                                        Card(
+                                                            colors = CardDefaults.cardColors(containerColor = Color.White.copy(0.04f)),
+                                                            border = BorderStroke(1.dp, RichRose.copy(0.3f)),
+                                                            modifier = Modifier.weight(1f).padding(4.dp)
+                                                        ) {
+                                                            Column(modifier = Modifier.padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                                                Text("❤️", fontSize = 24.sp)
+                                                                Spacer(modifier = Modifier.height(4.dp))
+                                                                Text(partner1Name, fontWeight = FontWeight.Bold, color = Color.White, fontSize = 14.sp)
+                                                            }
+                                                        }
+                                                        Card(
+                                                            colors = CardDefaults.cardColors(containerColor = Color.White.copy(0.04f)),
+                                                            border = BorderStroke(1.dp, RichRose.copy(0.3f)),
+                                                            modifier = Modifier.weight(1f).padding(4.dp)
+                                                        ) {
+                                                            Column(modifier = Modifier.padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                                                Text("❤️", fontSize = 24.sp)
+                                                                Spacer(modifier = Modifier.height(4.dp))
+                                                                Text(partner2Name, fontWeight = FontWeight.Bold, color = Color.White, fontSize = 14.sp)
+                                                            }
+                                                        }
+                                                    }
+                                                    Spacer(modifier = Modifier.height(8.dp))
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                                    ) {
+                                                        OutlinedButton(
+                                                            onClick = { isEditingNames = true },
+                                                            border = BorderStroke(1.dp, Color.White.copy(0.15f)),
+                                                            modifier = Modifier.weight(1.2f),
+                                                            shape = RoundedCornerShape(10.dp)
+                                                        ) {
+                                                            Text("Alterar participantes", color = Color.White, fontSize = 12.sp)
+                                                        }
+                                                        Button(
+                                                            onClick = { setupStep = "limits" },
+                                                            colors = ButtonDefaults.buttonColors(containerColor = RichRose),
+                                                            modifier = Modifier.weight(1f),
+                                                            shape = RoundedCornerShape(10.dp)
+                                                        ) {
+                                                            Text("Continuar", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                                        }
+                                                    }
+                                                }
+                                            } else {
+                                                Column(
+                                                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                                ) {
+                                                    Text("Alterar nomes da partida:", fontWeight = FontWeight.Bold, color = Color.White)
+                                                    OutlinedTextField(
+                                                        value = partner1Name,
+                                                        onValueChange = { partner1Name = it },
+                                                        label = { Text("Nome 1") },
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        colors = OutlinedTextFieldDefaults.colors(
+                                                            focusedTextColor = Color.White,
+                                                            unfocusedTextColor = Color.White,
+                                                            focusedBorderColor = RichRose,
+                                                            unfocusedBorderColor = Color.White.copy(0.15f)
+                                                        )
+                                                    )
+                                                    OutlinedTextField(
+                                                        value = partner2Name,
+                                                        onValueChange = { partner2Name = it },
+                                                        label = { Text("Nome 2") },
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        colors = OutlinedTextFieldDefaults.colors(
+                                                            focusedTextColor = Color.White,
+                                                            unfocusedTextColor = Color.White,
+                                                            focusedBorderColor = RichRose,
+                                                            unfocusedBorderColor = Color.White.copy(0.15f)
+                                                        )
+                                                    )
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                                    ) {
+                                                        OutlinedButton(
+                                                            onClick = { isEditingNames = false },
+                                                            border = BorderStroke(1.dp, Color.White.copy(0.12f)),
+                                                            modifier = Modifier.weight(1f)
+                                                        ) {
+                                                            Text("Cancelar", color = Color.White)
+                                                        }
+                                                        Button(
+                                                            onClick = {
+                                                                if (partner1Name.isNotBlank() && partner2Name.isNotBlank()) {
+                                                                    com.example.domain.PlatformOrchestrator.activeSessionContext = sovereign.copy(participants = listOf(partner1Name.trim(), partner2Name.trim()))
+                                                                    localParticipants.clear()
+                                                                    localParticipants.add(Participant("1", partner1Name.trim(), "#FF4081", "Masculino", "Casal"))
+                                                                    localParticipants.add(Participant("2", partner2Name.trim(), "#00E5FF", "Feminino", "Casal"))
+                                                                    isEditingNames = false
+                                                                }
+                                                            },
+                                                            colors = ButtonDefaults.buttonColors(containerColor = RichRose),
+                                                            modifier = Modifier.weight(1f)
+                                                        ) {
+                                                            Text("Salvar", color = Color.White, fontWeight = FontWeight.Bold)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            Column(
+                                                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                Text(
+                                                    text = "Selecione quem vai participar desta partida:",
+                                                    fontSize = 14.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = Color.White
+                                                )
+                                                Text(
+                                                    text = "Desmarque quem não for jogar esta rodada.",
+                                                    fontSize = 11.sp,
+                                                    color = Color.LightGray
+                                                )
+
+                                                sovereign.participants.forEachIndexed { idx, name ->
+                                                    val isChecked = localParticipants.any { it.nickname == name }
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .clip(RoundedCornerShape(10.dp))
+                                                            .background(Color.White.copy(0.04f))
+                                                            .border(0.5.dp, Color.White.copy(0.08f), RoundedCornerShape(10.dp))
+                                                            .clickable {
+                                                                if (isChecked) {
+                                                                    if (localParticipants.size > 2) {
+                                                                        localParticipants.removeAll { it.nickname == name }
+                                                                    }
+                                                                } else {
+                                                                    localParticipants.add(Participant((idx + 1).toString(), name, if (idx % 2 == 0) "#FF4081" else "#00E5FF"))
+                                                                }
+                                                            }
+                                                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.SpaceBetween
+                                                    ) {
+                                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                                            Checkbox(
+                                                                checked = isChecked,
+                                                                onCheckedChange = { checked ->
+                                                                    if (checked) {
+                                                                        localParticipants.add(Participant((idx + 1).toString(), name, if (idx % 2 == 0) "#FF4081" else "#00E5FF"))
+                                                                    } else {
+                                                                        if (localParticipants.size > 2) {
+                                                                            localParticipants.removeAll { it.nickname == name }
+                                                                        }
+                                                                    }
+                                                                },
+                                                                colors = CheckboxDefaults.colors(checkedColor = RichRose)
+                                                            )
+                                                            Spacer(modifier = Modifier.width(8.dp))
+                                                            Text(name, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                                        }
+                                                    }
+                                                }
+                                                Spacer(modifier = Modifier.height(12.dp))
+                                                Button(
+                                                    onClick = { setupStep = "limits" },
+                                                    colors = ButtonDefaults.buttonColors(containerColor = RichRose),
+                                                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                                                    shape = RoundedCornerShape(10.dp)
+                                                ) {
+                                                    Text("Confirmar Jogadores (${localParticipants.size})", color = Color.White, fontWeight = FontWeight.Bold)
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            Text(
+                                                text = "Adicionar Amigos / Host do Grupo:",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color.White
+                                            )
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                TextField(
+                                                    value = inputPlayerName,
+                                                    onValueChange = { inputPlayerName = it },
+                                                    placeholder = { Text("Nome ou Apelido") },
+                                                    colors = TextFieldDefaults.colors(
+                                                        focusedTextColor = Color.White,
+                                                        unfocusedTextColor = Color.White,
+                                                        focusedContainerColor = Color.DarkGray.copy(0.3f),
+                                                        unfocusedContainerColor = Color.DarkGray.copy(0.15f)
+                                                    ),
+                                                    modifier = Modifier.weight(1f).height(54.dp)
+                                                )
+
+                                                IconButton(
+                                                    onClick = {
+                                                        if (inputPlayerName.isNotBlank() && localParticipants.size < 8) {
+                                                            val colorHex = avatarColors[selectedPlayerColorIndex]
+                                                            val finalNick = inputPlayerName.trim() + " " + listOf("😈", "🔥", "🍷", "🖤", "🍭", "✨", "🍒").random()
+                                                            localParticipants.add(
+                                                                Participant(
+                                                                    id = (localParticipants.size + 1).toString(),
+                                                                    nickname = finalNick,
+                                                                    avatarColor = colorHex
+                                                                )
+                                                            )
+                                                            inputPlayerName = ""
+                                                            selectedPlayerColorIndex = (selectedPlayerColorIndex + 1) % avatarColors.size
+                                                        }
+                                                    },
+                                                    modifier = Modifier
+                                                        .size(48.dp)
+                                                        .clip(RoundedCornerShape(12.dp))
+                                                        .background(themeColor)
+                                                ) {
+                                                    Icon(Icons.Default.Add, contentDescription = "Add", tint = Color.White)
+                                                }
+                                            }
+
+                                            Spacer(modifier = Modifier.height(4.dp))
+
+                                            Text(
+                                                text = "Lista do Grupo (Mínimo 2 / Máximo 8 participantes):",
+                                                fontSize = 11.sp,
+                                                color = Color.LightGray
+                                            )
+
+                                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                localParticipants.forEachIndexed { index, p ->
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .clip(RoundedCornerShape(10.dp))
+                                                            .background(Color.White.copy(0.04f))
+                                                            .border(0.5.dp, Color.White.copy(0.08f), RoundedCornerShape(10.dp))
+                                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.SpaceBetween
+                                                    ) {
+                                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                                            val fallbackColor = p.avatarColor
+                                                            Box(
+                                                                modifier = Modifier
+                                                                    .size(10.dp)
+                                                                    .clip(CircleShape)
+                                                                    .background(fallbackColor)
+                                                            )
+                                                            Spacer(modifier = Modifier.width(8.dp))
+                                                            Text(p.nickname, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                                        }
+
+                                                        if (localParticipants.size > 2) {
+                                                            IconButton(
+                                                                onClick = { localParticipants.removeAt(index) },
+                                                                modifier = Modifier.size(24.dp)
+                                                            ) {
+                                                                Icon(Icons.Default.Delete, contentDescription = "Remove", tint = Color.Red.copy(0.7f), modifier = Modifier.size(16.dp))
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                "limits" -> {
+                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Text(
+                                            text = "Bloquear Conteúdos/Estilos Indesejados:",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = Color.White,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = "Perguntas ou consequências correspondentes aos temas desativados não aparecerão nas cartas dadas.",
+                                            fontSize = 9.sp,
+                                            color = Color.LightGray
+                                        )
+
+                                        listOf(
+                                            Triple("Nusez/Sedução Grave 🔞", blockNudez) { v: Boolean -> blockNudez = v },
+                                            Triple("Submissão/Regras de Poder Consensual ⛓️", blockSubmissao) { v: Boolean -> blockSubmissao = v },
+                                            Triple("Beijo na boca/Contato Direto 💋", blockBeijo) { v: Boolean -> blockBeijo = v },
+                                            Triple("Toques Físicos/Carícias Corporais 🧼", blockToque) { v: Boolean -> blockToque = v },
+                                            Triple("Envolver Múltiplos Parceiros no turno 👥", blockMultiplos) { v: Boolean -> blockMultiplos = v }
+                                        ).forEach { (label, status, dispatch) ->
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(Color.White.copy(0.02f))
+                                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Text(label, color = Color.White, fontSize = 11.sp)
+                                                Switch(
+                                                    checked = status,
+                                                    onCheckedChange = dispatch,
+                                                    colors = SwitchDefaults.colors(checkedThumbColor = RichRose)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(10.dp))
+
+                            // LAUNCH BUTTON
+                            Button(
+                                onClick = {
+                                    // Settle initial map values based on users
+                                    localParticipants.forEach { p ->
+                                        sessionDrinks[p.nickname] = 0
+                                        sessionSkips[p.nickname] = 0
+                                        sessionYesAnswers[p.nickname] = 0
+                                    }
+                                    currentTurnIndex = 0
+                                    elapsedQuestionsInSession = 0
+                                    currentScreen = "play"
+                                    selectNextQuestion()
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = themeColor),
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("launch_nhie_game_button")
+                            ) {
+                                Icon(Icons.Default.PlayArrow, contentDescription = "Jogar")
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("INICIAR REVELAÇÕES 🚀", fontWeight = FontWeight.Bold, color = Color.White)
+                            }
+                        }
+                    }
+
+                    "play" -> {
+                        // =========================================================
+                        // ETAPA 2 — TELA DE JOGO EM CARTAS DE ALTA FIDELIDADE
+                        // =========================================================
+                        val activePlayer = activePlayerState ?: localParticipants[currentTurnIndex % localParticipants.size]
+                        
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            // HEADING STATUS WITH THE ACTIVE TURN NAME
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color(0x1F2196F3))
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    val activeColorFallback = activePlayer.avatarColor
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(activeColorFallback)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "VEZ DE: ${activePlayer.nickname.uppercase()}",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Black,
+                                        color = Color.White
+                                    )
+                                }
+
+                                Text(
+                                    text = "Vibe: $selectedVibe",
+                                    fontSize = 9.sp,
+                                    modifier = Modifier
+                                        .background(themeColor.copy(alpha = 0.2f), RoundedCornerShape(6.dp))
+                                        .padding(horizontal = 6.dp, vertical = 3.dp),
+                                    color = themeColor,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+
+                            // CLIMAX / EXCITMENT TEMPERATURE METER (Mecânica Importante 1)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color.White.copy(0.04f))
+                                    .border(0.5.dp, Color.White.copy(0.08f), RoundedCornerShape(14.dp))
+                                    .padding(10.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Default.LocalFireDepartment, contentDescription = "Fire", tint = GoldAccent, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("TERMÔMETRO CARNAL DO GRUPO", fontSize = 9.sp, color = GoldAccent, fontWeight = FontWeight.Black)
+                                    }
+                                    Text("${temperatureExcitement.toInt()}%", fontSize = 11.sp, color = Color.White, fontWeight = FontWeight.Bold)
+                                }
+                                Spacer(modifier = Modifier.height(4.dp))
+                                LinearProgressIndicator(
+                                    progress = { temperatureExcitement / 100f },
+                                    color = if (temperatureExcitement >= 70f) Color(0xFFFF4081) else GoldAccent,
+                                    trackColor = Color.DarkGray.copy(0.3f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(6.dp)
+                                        .clip(RoundedCornerShape(3.dp))
+                                )
+                                if (temperatureExcitement < 40f) {
+                                    Text("Leve & Discreto: Ideal para descontrair.", fontSize = 8.sp, color = Color.Gray)
+                                } else if (temperatureExcitement < 75f) {
+                                    Text("Sensualidade Subindo: Revelações de beijos e flertes ativas!", fontSize = 8.sp, color = CherryPink)
+                                } else {
+                                    Text("🔥 CLIMA EXTREMO CONSENSUAL: Verdades proibidas desveladas!", fontSize = 8.sp, color = Color(0xFFFF4081), fontWeight = FontWeight.Bold)
+                                }
+                            }
+
+                            // TEMPERATURE PROGRESS SLIDER TABS
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                (1..5).forEach { lvl ->
+                                    val isLvlActive = currentLevelIndex == lvl
+                                    val lvlColor = when (lvl) {
+                                        1 -> Color(0xFF2196F3)
+                                        2 -> Color(0xFF4CAF50)
+                                        3 -> Color(0xFFFF9800)
+                                        4 -> Color(0xFFE91E63)
+                                        else -> Color(0xFF9C27B0)
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(30.dp)
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(if (isLvlActive) lvlColor.copy(0.3f) else Color.DarkGray.copy(0.15f))
+                                            .border(1.dp, if (isLvlActive) lvlColor else Color.Transparent, RoundedCornerShape(6.dp))
+                                            .clickable { 
+                                                currentLevelIndex = lvl 
+                                                // Reset question with new level on click
+                                                selectNextQuestion()
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text("Nível $lvl", fontSize = 8.5.sp, fontWeight = FontWeight.Bold, color = if (isLvlActive) Color.White else Color.Gray)
+                                    }
+                                }
+                            }
+
+                            // ===================================
+                            // ANIMATED CENTRAL PLAYING CARD
+                            // ===================================
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(180.dp)
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(
+                                        Brush.linearGradient(
+                                            colors = listOf(
+                                                MidnightPurple.copy(alpha = 0.9f),
+                                                DeepViolet.copy(alpha = 0.8f)
+                                            )
+                                        )
+                                    )
+                                    .border(
+                                        1.dp,
+                                        Brush.horizontalGradient(listOf(RichRose, CherryPink)),
+                                        RoundedCornerShape(20.dp)
+                                    )
+                                    .padding(16.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
+                                ) {
+                                    Text(
+                                        text = "EU NUNCA...",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = GoldAccent,
+                                        letterSpacing = 2.sp,
+                                        modifier = Modifier.padding(bottom = 6.dp)
+                                    )
+
+                                    if (isSecretVotingInProgress) {
+                                        Text(
+                                            text = "MODO SEGREDO ATIVO 🎭\nPasse o dispositivo. Quem já fez, clique 'Já' secretamente acima, finaliza em 'Revelar'!",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color.White,
+                                            textAlign = TextAlign.Center
+                                        )
+                                    } else {
+                                        Text(
+                                            text = currentQuestionText,
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = Color.White,
+                                            textAlign = TextAlign.Center,
+                                            lineHeight = 22.sp
+                                        )
+                                    }
+                                }
+                            }
+
+                            // MODO SEGREDO VOTING INTERFACE IF ACTIVE
+                            if (secretModeActive && isSecretVotingInProgress) {
+                                Card(
+                                    colors = CardDefaults.cardColors(containerColor = Color.White.copy(0.05f)),
+                                    border = BorderStroke(1.dp, Color.White.copy(0.1f))
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(10.dp).fillMaxWidth(),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        val voter = localParticipants[secretVotingIndex % localParticipants.size]
+                                        Text(
+                                            text = "Voto Secreto de: ${voter.nickname}",
+                                            fontSize = 11.sp,
+                                            color = GoldAccent,
+                                            fontWeight = FontWeight.Bold
+                                        )
+
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            Button(
+                                                onClick = {
+                                                    secretYesCount++
+                                                    // Count as drinking / skip
+                                                    sessionDrinks[voter.nickname] = (sessionDrinks[voter.nickname] ?: 0) + 1
+                                                    sessionYesAnswers[voter.nickname] = (sessionYesAnswers[voter.nickname] ?: 0) + 1
+                                                    
+                                                    if (secretVotingIndex + 1 >= localParticipants.size) {
+                                                        // Done voting
+                                                        isSecretVotingInProgress = false
+                                                        onAddXp(20)
+                                                    } else {
+                                                        secretVotingIndex++
+                                                    }
+                                                },
+                                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4CAF50)),
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                Text("JÁ FIZ 😈", fontSize = 11.sp, color = Color.White)
+                                            }
+
+                                            Button(
+                                                onClick = {
+                                                    secretNoCount++
+                                                    if (secretVotingIndex + 1 >= localParticipants.size) {
+                                                        isSecretVotingInProgress = false
+                                                    } else {
+                                                        secretVotingIndex++
+                                                    }
+                                                },
+                                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF44336)),
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                Text("NUNCA 😇", fontSize = 11.sp, color = Color.White)
+                                            }
+                                        }
+
+                                        Text(
+                                            text = "Progresso de votos: ${secretVotingIndex + 1} / ${localParticipants.size}",
+                                            fontSize = 9.sp,
+                                            color = Color.LightGray
+                                        )
+                                    }
+                                }
+                            }
+
+                            // ACTIVE ACTIONS FOR THE ROUND INTERACTIVE BUTTONS
+                            if (!isSecretVotingInProgress) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    // JA FIZ KEY (Increment drinking list + excitation + consequences)
+                                    Button(
+                                        onClick = {
+                                            if (secretModeActive) {
+                                                // Trigger Secret Voting mode sequence
+                                                secretYesCount = 0
+                                                secretNoCount = 0
+                                                secretVotingIndex = 0
+                                                isSecretVotingInProgress = true
+                                            } else {
+                                                // Standard reveal: active player drank
+                                                sessionDrinks[activePlayer.nickname] = (sessionDrinks[activePlayer.nickname] ?: 0) + 1
+                                                sessionYesAnswers[activePlayer.nickname] = (sessionYesAnswers[activePlayer.nickname] ?: 0) + 1
+                                                temperatureExcitement = (temperatureExcitement + 8f).coerceIn(10f, 100f)
+                                                onAddXp(15)
+                                                
+                                                // Invisible tactical updates with Experience Director
+                                                com.example.ui.gameengine.ExperienceDirectorAI.registerGameAction(
+                                                    playerId = activePlayer.id,
+                                                    playerName = activePlayer.nickname,
+                                                    accepted = true,
+                                                    hasLaughter = true,
+                                                    wasPunished = false
+                                                )
+
+                                                onSetSuccessMessage("${activePlayer.nickname} já fez! Bebam uma rodada! 🍷")
+                                                
+                                                currentTurnIndex++
+                                                selectNextQuestion()
+                                            }
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = RichRose),
+                                        modifier = Modifier.weight(1f).height(46.dp).testTag("nhie_already_done_button")
+                                    ) {
+                                        Text("JÁ FIZ 😈", fontWeight = FontWeight.Bold, fontSize = 11.sp, color = Color.White)
+                                    }
+
+                                    // NUNCA FIZ KEY (Choose someone to consequence)
+                                    Button(
+                                        onClick = {
+                                            if (secretModeActive) {
+                                                secretYesCount = 0
+                                                secretNoCount = 0
+                                                secretVotingIndex = 0
+                                                isSecretVotingInProgress = true
+                                            } else {
+                                                // Trigger lúdica consequence generator depends on level
+                                                chosenConsequenceText = when (currentLevelIndex) {
+                                                    1 -> listOf(
+                                                        "Beber um gole rápido de água gelada.",
+                                                        "Pagar mico imitando um gato miando.",
+                                                        "Fazer elogio de 10 segundos para quem está à direita."
+                                                    ).random()
+                                                    2 -> listOf(
+                                                        "Tomar uma dose/gole lúdico de sua bebida.",
+                                                        "Dar um carinho na bochecha ou queixo do seu par.",
+                                                        "Escolha outra pessoa para confessar uma fofoca boba imediata."
+                                                    ).random()
+                                                    3 -> listOf(
+                                                        "Remover um acessório pequeno (anel, relógio, brinco).",
+                                                        "Dar uma massagem rápida nos ombros do parceiro.",
+                                                        "Dar um selinho estalado na testa ou lábio do parceiro por 5 segundos."
+                                                    ).random()
+                                                    4 -> listOf(
+                                                        "Remover uma peça de roupa real (meia, casaco, camisa consensual).",
+                                                        "Dizer algo sussurrado de arrepiar a espinha no parceiro.",
+                                                        "Beijo ardente no pescoço por pelo menos 15 segundos."
+                                                    ).random()
+                                                    else -> listOf(
+                                                        "Striptease carinhoso de 30 segundos com beijos finais.",
+                                                        "Obedecer um comando ultra criativo pelo tempo de uma rodada inteira.",
+                                                        "Cumprir desafio íntimo de toque corporal macio consensual."
+                                                    ).random()
+                                                }
+                                                showConsequenceDialog = true
+                                                
+                                                // If last survivor is active, skips add score check
+                                                sessionSkips[activePlayer.nickname] = (sessionSkips[activePlayer.nickname] ?: 0) + 1
+
+                                                // Invisible tactical updates with Experience Director
+                                                com.example.ui.gameengine.ExperienceDirectorAI.registerGameAction(
+                                                    playerId = activePlayer.id,
+                                                    playerName = activePlayer.nickname,
+                                                    accepted = true,
+                                                    wasPunished = true
+                                                )
+                                            }
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = DeepViolet),
+                                        modifier = Modifier.weight(1f).height(46.dp).testTag("nhie_never_done_button")
+                                    ) {
+                                        Text("NUNCA FIZ 😇", fontWeight = FontWeight.Bold, fontSize = 11.sp, color = Color.White)
+                                    }
+
+                                    // SKIPS / PULAR KEY
+                                    Button(
+                                        onClick = {
+                                            sessionSkips[activePlayer.nickname] = (sessionSkips[activePlayer.nickname] ?: 0) + 1
+                                            
+                                            // Invisible tactical updates with Experience Director
+                                            com.example.ui.gameengine.ExperienceDirectorAI.registerGameAction(
+                                                playerId = activePlayer.id,
+                                                playerName = activePlayer.nickname,
+                                                accepted = false,
+                                                wasPunished = false
+                                            )
+
+                                            currentTurnIndex++
+                                            selectNextQuestion()
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = Color.DarkGray.copy(0.4f)),
+                                        modifier = Modifier.width(76.dp).height(46.dp)
+                                    ) {
+                                        Text("PULAR", fontSize = 9.sp, color = Color.LightGray)
+                                    }
+                                }
+                            }
+
+                            // BOTTOM RECENT SECRET VALUE RESULT BANNERS
+                            if (secretModeActive && !isSecretVotingInProgress && (secretYesCount > 0 || secretNoCount > 0)) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = RichRose.copy(0.1f),
+                                    border = BorderStroke(1.dp, RichRose.copy(0.3f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Text("RESULTADO SECRETO REVELADO! 🎭", fontSize = 10.sp, color = GoldAccent, fontWeight = FontWeight.Bold)
+                                        Text(
+                                            text = "🔥 ${secretYesCount} pessoas já fizeram isso!\n😇 ${secretNoCount} pessoas nunca fizeram isso!",
+                                            fontSize = 11.sp,
+                                            color = Color.White,
+                                            fontWeight = FontWeight.Bold,
+                                            textAlign = TextAlign.Center
+                                        )
+                                        
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        
+                                        Button(
+                                            onClick = {
+                                                // Next round transition
+                                                secretYesCount = 0
+                                                secretNoCount = 0
+                                                currentTurnIndex++
+                                                selectNextQuestion()
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = themeColor),
+                                            shape = RoundedCornerShape(8.dp),
+                                            modifier = Modifier.fillMaxWidth().height(36.dp)
+                                        ) {
+                                            Text("Próximo Turno 🔁", fontSize = 10.sp, color = Color.White)
+                                        }
+                                    }
+                                }
+                            }
+
+                            // IN-SCREEN CLIMAX CLOTHING LEVEL STATS IF ACTIVE
+                            if (clothingSystem != "Desativado") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(Color.White.copy(0.02f))
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("Status de Roupa: $clothingSystem", fontSize = 9.5.sp, color = Color.LightGray)
+                                    Text(
+                                        text = "Acordos ativos: " + if (blockNudez) "Preservados" else "Ousadia Máxima",
+                                        fontSize = 9.5.sp,
+                                        color = if (blockNudez) Color.Green else RichRose
+                                    )
+                                }
+                            }
+
+                            // ACTIONS BUTTONS FOR TERMINATOR OR ELEVATING TEMPERATURE DIRECTLY
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                TextButton(
+                                    onClick = { 
+                                        val maxAllowedLevel = if (com.example.domain.premium.PremiumManager.isPremiumUser()) 5 else 3
+                                        temperatureExcitement = (temperatureExcitement + 15f).coerceIn(10f, 100f)
+                                        if (currentLevelIndex < maxAllowedLevel) {
+                                            currentLevelIndex++
+                                            onSetSuccessMessage("Clima corporal esquentou para o Nível $currentLevelIndex! 🔥")
+                                        } else if (maxAllowedLevel < 5) {
+                                            onSetSuccessMessage("Intensidade máxima liberada no plano atual (Nível $maxAllowedLevel) atingida.")
+                                        } else {
+                                            onSetSuccessMessage("Clima no máximo! 🔥")
+                                        }
+                                        onAddXp(10)
+                                    }
+                                ) {
+                                    Icon(Icons.Default.TrendingUp, contentDescription = null, modifier = Modifier.size(14.dp), tint = CherryPink)
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Esquentar Clima 🔥", fontSize = 10.sp, color = CherryPink, fontWeight = FontWeight.Bold)
+                                }
+
+                                Button(
+                                    onClick = {
+                                        onAdvanceGameProgress(game.title, elapsedQuestionsInSession * 190)
+                                        if (onFinishGame != null) {
+                                            onFinishGame.invoke(
+                                                com.example.ui.gameengine.GameStats(
+                                                    wins = elapsedQuestionsInSession.coerceAtLeast(1)
+                                                )
+                                            )
+                                        } else {
+                                            currentScreen = "summary"
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color.DarkGray.copy(alpha = 0.5f))
+                                ) {
+                                    Text("Finalizar Partida 📊", fontSize = 10.sp, color = Color.White)
+                                }
+                            }
+                        }
+                    }
+
+                    "summary" -> {
+                        // =========================================================
+                        // ETAPA 3 — RESUMO DA APURAÇÃO EM TABELAS PREMIUM
+                        // =========================================================
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "🏆 ANÁLISE DE CULPA & COMPARECIMENTO",
+                                color = GoldAccent,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Black,
+                                modifier = Modifier.align(Alignment.CenterHorizontally),
+                                letterSpacing = 1.sp
+                            )
+
+                            // DRINKS / SKIPS CHART COMPARISON
+                            Card(
+                                colors = CardDefaults.cardColors(containerColor = Color.White.copy(0.04f)),
+                                border = BorderStroke(1.dp, Color.White.copy(0.1f))
+                            ) {
+                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Text("Ranking de Culpas (Modo Sobrevivente):", fontSize = 11.sp, color = Color.White, fontWeight = FontWeight.Bold)
+
+                                    val rankedPlayers = localParticipants.sortedByDescending { sessionDrinks[it.nickname] ?: 0 }
+                                    
+                                    rankedPlayers.forEachIndexed { idx, p ->
+                                        val drinks = sessionDrinks[p.nickname] ?: 0
+                                        val skips = sessionSkips[p.nickname] ?: 0
+                                        val yeses = sessionYesAnswers[p.nickname] ?: 0
+                                        
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 4.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Text("#${idx+1}", color = GoldAccent, fontSize = 11.sp, fontWeight = FontWeight.Black)
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                val itemColorFallback = p.avatarColor
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(8.dp)
+                                                        .clip(CircleShape)
+                                                        .background(itemColorFallback)
+                                                )
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text(p.nickname, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                            }
+
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                Text("Confessou: $yeses 😈", fontSize = 10.sp, color = Color.LightGray)
+                                                Text("Doses: $drinks 🍷", fontSize = 10.sp, color = RichRose, fontWeight = FontWeight.Bold)
+                                                Text("Fugas: $skips 😇", fontSize = 10.sp, color = Color.Green)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // TRIGGER ULTIMO SOBREVIVENTE CONSEQUENCE FOR THE LOSER
+                            if (lastSurvivorActive) {
+                                val perdedor = localParticipants.maxByOrNull { sessionDrinks[it.nickname] ?: 0 }
+                                perdedor?.let { loser ->
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(RichRose.copy(0.12f))
+                                            .border(1.2.dp, RichRose, RoundedCornerShape(14.dp))
+                                            .padding(12.dp)
+                                    ) {
+                                        Column {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Icon(Icons.Default.CrisisAlert, contentDescription = "Loser", tint = RichRose, modifier = Modifier.size(18.dp))
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text("DESAFIO DO ÚLTIMO SOBREVIVENTE! 🌋", fontSize = 10.5.sp, color = RichRose, fontWeight = FontWeight.Black)
+                                            }
+                                            Spacer(modifier = Modifier.height(4.dp))
+                                            Text(
+                                                text = "${loser.nickname} bebeu mais confessando segredos! Ele deve cumprir o desafio de apagar do final:\n" +
+                                                "🗣️ Fazer uma massagem nos pés de 3 minutos para cada outro jogador ou receber uma cócega vendada por 1 minuto!",
+                                                fontSize = 11.sp,
+                                                color = Color.White,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            Button(
+                                onClick = {
+                                    currentScreen = "setup"
+                                    setupStep = "config"
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = themeColor),
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                            ) {
+                                Text("JOGAR DE NOVO 🔁", color = Color.White, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ===================================
+    // DIALOGS & POPUPS OVERLAYS (SAFEWORD & CONSEQUENCES)
+    // ===================================
+    if (showSafewordDialog) {
+        AlertDialog(
+            onDismissRequest = { showSafewordDialog = false },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Emergency, tint = Color.Red, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Safeword Ativa 🍎 (ALERTA DE SEGURANÇA)", color = Color.White, fontWeight = FontWeight.ExtraBold)
+                }
+            },
+            containerColor = midnight_overlay,
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "A palavra de segurança configurada é: MAÇÃ 🍎 (ou MORANGO 🍓).",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Text(
+                        text = "Se algum desafio, pergunta ou toque atingir um limite desconfortável, grite a safeword. O jogo será interrompido imediatamente para restabelecer os acordos consensuais.",
+                        color = Color.LightGray,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { showSafewordDialog = false },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color.Red)
+                ) {
+                    Text("Retornar e Jogar Carinhosamente", color = Color.White)
+                }
+            }
+        )
+    }
+
+    if (showConsequenceDialog) {
+        AlertDialog(
+            onDismissRequest = { showConsequenceDialog = false },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Psychology, tint = GoldAccent, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Prenda Sorteada da Sedução 😇", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            containerColor = midnight_overlay,
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Como você disse 'Nunca Fiz' ou arrematou pular a culpa, cumpra esta prenda correspondente ao nível $currentLevelIndex:",
+                        color = Color.LightGray,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color.White.copy(0.04f))
+                            .border(1.dp, themeColor.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                            .padding(12.dp)
+                    ) {
+                        Text(
+                            text = chosenConsequenceText,
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { 
+                        showConsequenceDialog = false
+                        currentTurnIndex++
+                        selectNextQuestion()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = themeColor)
+                ) {
+                    Text("Feito! Avançar", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            }
+        )
+    }
+}
+
+// Colors presets helpers
+val midnight_overlay = Color(0xFF16112C)
+private fun width(dp: androidx.compose.ui.unit.Dp) = Modifier.width(dp)
+private fun size(dp: androidx.compose.ui.unit.Dp) = Modifier.size(dp)

@@ -1,0 +1,8 @@
+{
+  "name": "Verdade ou Desafio",
+  "description": "O aplicativo definitivo de Verdade ou Desafio com modos de Casal, Grupo, roleta, cartas e packs exclusivos.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -1,0 +1,26 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    
+    <!-- Subtle shadow round backing -->
+    <path
+        android:fillColor="#22000000"
+        android:pathData="M 54,14 A 40,40 0 1 0 54,94 A 40,40 0 1 0 54,14 Z" />
+
+    <!-- Connected Left Heart (Cherry Red) -->
+    <path
+        android:fillColor="#FF2A6D"
+        android:pathData="M 44,34 C 36,22 20,26 20,42 C 20,58 44,78 44,78 C 44,78 68,58 68,42 C 68,26 52,22 44,34 Z" />
+
+    <!-- Connected Right Heart (Deep Royal Purple) -->
+    <path
+        android:fillColor="#9C27B0"
+        android:pathData="M 64,44 C 57,33 44,36 44,49 C 44,62 64,78 64,78 C 64,78 84,62 84,49 C 84,36 71,33 64,44 Z" />
+
+    <!-- Golden Spark of Synchronicity overlapping at the intersection -->
+    <path
+        android:fillColor="#FFD700"
+        android:pathData="M 54,41 C 52,45 49,46 46,49 C 49,52 52,53 54,57 C 56,53 59,52 62,49 C 59,46 56,45 54,41 Z" />
+</vector>
