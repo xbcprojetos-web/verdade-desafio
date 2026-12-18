@@ -205,11 +205,11 @@ fun DesireAuctionGameScreen(
 ) {
     val coroutineScope = rememberCoroutineScope()
 
-    // Players list initialization
-    val players = remember(userProfile, partnerProfile) {
+    // Players list initialization (preserva exatamente session.config.playerOrder)
+    val players = remember(session, userProfile, partnerProfile) {
         val list = androidx.compose.runtime.mutableStateListOf<AuctionPlayer>()
         if (session != null) {
-            session.config.players.forEach { p ->
+            session.orderedPlayers().forEach { p ->
                 list.add(
                     AuctionPlayer(
                         id = p.id,
@@ -246,11 +246,13 @@ fun DesireAuctionGameScreen(
         list
     }
 
+    val sessionAtmosphere = session?.config?.sessionProfile?.takeIf { it.isNotBlank() }
+
     // Screens routing: "setup", "auction", "bluff_resolve", "summary"
-    var currentScreen by remember { mutableStateOf(if (session != null) "auction" else "setup") }
-    var selectedLevel by remember { mutableStateOf(session?.config?.baseIntensity?.coerceIn(1, 5) ?: 1) }
+    var currentScreen by remember(session) { mutableStateOf(if (session != null) "auction" else "setup") }
+    var selectedLevel by remember(session) { mutableStateOf(session?.config?.baseIntensity?.coerceIn(1, 5) ?: 1) }
     var initialCoinsSetting by remember { mutableStateOf(100) }
-    var currentRoundNumber by remember { mutableStateOf(session?.currentRound?.coerceAtLeast(1) ?: 1) }
+    var currentRoundNumber by remember(session) { mutableStateOf(session?.currentRound?.coerceAtLeast(1) ?: 1) }
 
     // Logs
     val logs = remember { mutableStateListOf<AuctionLog>() }
@@ -259,7 +261,7 @@ fun DesireAuctionGameScreen(
     }
 
     // Active Card in Auction
-    var activeCard by remember { mutableStateOf(DesireAuctionDeck.drawNextCard(selectedLevel)) }
+    var activeCard by remember(session, selectedLevel) { mutableStateOf(DesireAuctionDeck.drawNextCard(selectedLevel)) }
 
     // Active Bidding states
     var currentBidAmount by remember { mutableStateOf(0) }
@@ -274,7 +276,15 @@ fun DesireAuctionGameScreen(
     var bidSuspenseMessage by remember { mutableStateOf("Façam seus lances!") }
 
     // Mascote AmorAI Narrator speech bubble
-    var aiMascotSpeech by remember { mutableStateOf("Bem-vindos ao Leilão do Amor! Quem dará o primeiro lance?") }
+    var aiMascotSpeech by remember(sessionAtmosphere) {
+        mutableStateOf(
+            if (sessionAtmosphere != null) {
+                "Bem-vindos ao Leilão do Amor ($sessionAtmosphere)! Quem dará o primeiro lance?"
+            } else {
+                "Bem-vindos ao Leilão do Amor! Quem dará o primeiro lance?"
+            }
+        )
+    }
 
     // Secret Desire Dialog
     var showSecretDesireModal by remember { mutableStateOf(false) }
@@ -385,10 +395,15 @@ fun DesireAuctionGameScreen(
                         fontSize = 18.sp
                     )
                     Text(
-                        text = "Mercado de Desejos & Blefes",
+                        text = if (sessionAtmosphere != null) {
+                            "Atmosfera: $sessionAtmosphere · Nível $selectedLevel"
+                        } else {
+                            "Mercado de Desejos & Blefes · Nível $selectedLevel"
+                        },
                         color = RichRose,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 11.sp
+                        fontSize = 11.sp,
+                        modifier = Modifier.testTag("auction_atmosphere_badge")
                     )
                 }
 

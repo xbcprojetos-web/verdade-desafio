@@ -52,7 +52,8 @@ class ExperienceCoreTest {
         assertEquals(5, gameSessionConfig.baseIntensity)
         assertEquals("Safada", gameSessionConfig.sessionProfile)
         assertEquals(GameplayMode.HARDCORE, gameSessionConfig.gameplayMode)
-        assertEquals(10, gameSessionConfig.rounds) // Since 25 > 10 min
+        assertEquals(0, gameSessionConfig.rounds)
+        assertTrue(gameSessionConfig.isContinuous)
     }
 
     @Test

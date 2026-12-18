@@ -36,6 +36,26 @@ import kotlin.random.Random
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+internal fun resolveNeverHaveIEverVibe(
+    atmosphere: String?,
+    gameplayMode: com.example.ui.gameengine.GameplayMode? = null,
+    participantCount: Int = 2
+): String {
+    val norm = atmosphere.orEmpty().trim().lowercase()
+    return when {
+        norm.contains("festa") || norm.contains("happy") || norm.contains("praia") || norm.contains("anivers") -> "Festa"
+        norm.contains("extremo") || norm.contains("bdsm") || norm.contains("ousad") -> "Extremo"
+        norm.contains("sensual") || norm.contains("madrugada") || norm.contains("provoc") || norm.contains("picante") -> "Provocante"
+        norm.contains("românt") || norm.contains("romantic") || norm.contains("jantar") || norm.contains("casal") -> "Casal"
+        norm.contains("divertid") || norm.contains("casual") || norm.contains("amig") -> "Casual"
+        gameplayMode == com.example.ui.gameengine.GameplayMode.FESTA -> "Festa"
+        gameplayMode == com.example.ui.gameengine.GameplayMode.HARDCORE ||
+            gameplayMode == com.example.ui.gameengine.GameplayMode.BDSM -> "Provocante"
+        participantCount > 2 -> "Casual"
+        else -> "Casal"
+    }
+}
+
 @OptIn(ExperimentalAnimationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun NeverHaveIEverGameScreen(
@@ -68,35 +88,39 @@ fun NeverHaveIEverGameScreen(
     // Roupas (Mecânica Importante 2)
     var clothingSystem by remember { mutableStateOf("Desativado") } // "Desativado", "Leve", "Moderado", "Liberado"
 
-    // Modos Especiais & Vibe
-    var selectedVibe by remember { mutableStateOf("Casal") } // "Casual", "Casal", "Festa", "Provocante", "Extremo"
+    // Modos Especiais & Vibe (derivados da atmosfera e configuração da sessão)
+    val initialVibe = remember(session) {
+        resolveNeverHaveIEverVibe(
+            atmosphere = session?.config?.sessionProfile,
+            gameplayMode = session?.config?.gameplayMode,
+            participantCount = session?.config?.players?.size ?: 2
+        )
+    }
+    var selectedVibe by remember(session) { mutableStateOf(initialVibe) } // "Casual", "Casal", "Festa", "Provocante", "Extremo"
+    val sessionAtmosphereLabel = session?.config?.sessionProfile?.takeIf { it.isNotBlank() } ?: selectedVibe
+    val penaltiesEnabled = session?.config?.penaltiesEnabled ?: true
+    val allowSkip = session?.config?.allowSkip ?: true
     var secretModeActive by remember { mutableStateOf(false) } // Modo Segredo: Respostas Ocultas para suspense
     var lastSurvivorActive by remember { mutableStateOf(true) } // Último Sobrevivente: Histórico de bebedeira ativa
     
     // Safeword Overlay Control
     var showSafewordDialog by remember { mutableStateOf(false) }
 
-    // Participants list
-    val localParticipants = remember {
+    // Participants list (prioriza GameSession e preserva exatamente config.playerOrder)
+    val localParticipants = remember(session) {
         val list = androidx.compose.runtime.mutableStateListOf<Participant>()
-        val sovereign = com.example.domain.PlatformOrchestrator.activeSessionContext
-        if (sovereign != null) {
-            sovereign.participants.forEachIndexed { idx, name ->
-                list.add(Participant((idx + 1).toString(), name, if (idx % 2 == 0) "#FF4081" else "#00E5FF", "Masculino", "Casal"))
-            }
-        } else if (session != null) {
-            session.config.players.forEach { p ->
-                list.add(Participant(p.id, p.nickname, p.avatarColor, p.gender, p.coupleId ?: "Casal"))
-            }
+        if (session != null) {
+            list.addAll(session.participants)
         } else {
-            val p1Name = "Lucas"
-            val p2Name = "Amanda"
-            list.add(
-                Participant("1", p1Name, "#FF4081", "Masculino", "Casal")
-            )
-            list.add(
-                Participant("2", p2Name, "#00E5FF", "Feminino", "Casal")
-            )
+            val sovereign = com.example.domain.PlatformOrchestrator.activeSessionContext
+            if (sovereign != null) {
+                sovereign.participants.forEachIndexed { idx, name ->
+                    list.add(Participant("player_${idx + 1}", name, if (idx % 2 == 0) "#FF4081" else "#00E5FF", "Masculino", "Casal"))
+                }
+            } else {
+                list.add(Participant("player_1", "Lucas", "#FF4081", "Masculino", "Casal"))
+                list.add(Participant("player_2", "Amanda", "#00E5FF", "Feminino", "Casal"))
+            }
         }
         list
     }
@@ -106,7 +130,7 @@ fun NeverHaveIEverGameScreen(
     val avatarColors = listOf("#FF4081", "#00E5FF", "#FFB300", "#9C27B0", "#00E676", "#FF5722", "#E91E63", "#3F51B5")
 
     // Core Active Playing states
-    var currentLevelIndex by remember { mutableIntStateOf(session?.config?.baseIntensity?.coerceIn(1, 5) ?: 1) } // Níveis 1 a 5 Progressive
+    var currentLevelIndex by remember(session) { mutableIntStateOf(session?.config?.baseIntensity?.coerceIn(1, 5) ?: 1) } // Níveis 1 a 5 Progressive
     
     LaunchedEffect(session?.intensityState?.level) {
         session?.intensityState?.level?.let {
@@ -115,23 +139,21 @@ fun NeverHaveIEverGameScreen(
     }
     
     var currentQuestionText by remember { mutableStateOf("") }
-    var currentTurnIndex by remember { mutableIntStateOf(0) }
-    var activePlayerState by remember { mutableStateOf<com.example.data.model.Participant?>(null) }
+    var currentTurnIndex by remember(session) { mutableIntStateOf(session?.activeTurnIndex ?: 0) }
+    var activePlayerState by remember(session) { mutableStateOf(localParticipants.firstOrNull()) }
     
     LaunchedEffect(currentTurnIndex, localParticipants) {
-        if (session != null && localParticipants.isNotEmpty()) {
-            val nextPlayer = if (currentTurnIndex == 0) {
-                localParticipants.first()
-            } else {
-                com.example.ui.gameengine.ExperienceDirectorAI.suggestNextParticipant(localParticipants)
-            }
+        if (localParticipants.isNotEmpty()) {
+            val nextPlayer = localParticipants[currentTurnIndex % localParticipants.size]
             activePlayerState = nextPlayer
             
-            val playerConfig = session.config.players.find { 
-                it.name.lowercase() == nextPlayer.nickname.lowercase() || it.nickname.lowercase() == nextPlayer.nickname.lowercase() 
-            }
-            if (playerConfig != null) {
-                com.example.ui.gameengine.GameMasterAI.triggerTurnCall(session, playerConfig)
+            session?.let { activeSession ->
+                val playerConfig = activeSession.config.players.find {
+                    it.id == nextPlayer.id || it.name.lowercase() == nextPlayer.nickname.lowercase() || it.nickname.lowercase() == nextPlayer.nickname.lowercase()
+                }
+                if (playerConfig != null) {
+                    com.example.ui.gameengine.GameMasterAI.triggerTurnCall(activeSession, playerConfig)
+                }
             }
         }
     }
@@ -810,7 +832,7 @@ fun NeverHaveIEverGameScreen(
                         // =========================================================
                         // ETAPA 2 — TELA DE JOGO EM CARTAS DE ALTA FIDELIDADE
                         // =========================================================
-                        val activePlayer = activePlayerState ?: localParticipants[currentTurnIndex % localParticipants.size]
+                        val activePlayer = localParticipants[currentTurnIndex % localParticipants.size]
                         
                         Column(
                             verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -839,16 +861,18 @@ fun NeverHaveIEverGameScreen(
                                         text = "VEZ DE: ${activePlayer.nickname.uppercase()}",
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Black,
-                                        color = Color.White
+                                        color = Color.White,
+                                        modifier = Modifier.testTag("nhie_active_player_text")
                                     )
                                 }
 
                                 Text(
-                                    text = "Vibe: $selectedVibe",
+                                    text = "Vibe: $selectedVibe · $sessionAtmosphereLabel",
                                     fontSize = 9.sp,
                                     modifier = Modifier
                                         .background(themeColor.copy(alpha = 0.2f), RoundedCornerShape(6.dp))
-                                        .padding(horizontal = 6.dp, vertical = 3.dp),
+                                        .padding(horizontal = 6.dp, vertical = 3.dp)
+                                        .testTag("nhie_atmosphere_badge"),
                                     color = themeColor,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -1092,12 +1116,12 @@ fun NeverHaveIEverGameScreen(
                                             }
                                         },
                                         colors = ButtonDefaults.buttonColors(containerColor = RichRose),
-                                        modifier = Modifier.weight(1f).height(46.dp).testTag("nhie_already_done_button")
+                                        modifier = Modifier.weight(1f).height(48.dp).testTag("nhie_already_done_button")
                                     ) {
                                         Text("JÁ FIZ 😈", fontWeight = FontWeight.Bold, fontSize = 11.sp, color = Color.White)
                                     }
 
-                                    // NUNCA FIZ KEY (Choose someone to consequence)
+                                    // NUNCA FIZ KEY (Respeita penaltiesEnabled da sessão)
                                     Button(
                                         onClick = {
                                             if (secretModeActive) {
@@ -1105,7 +1129,7 @@ fun NeverHaveIEverGameScreen(
                                                 secretNoCount = 0
                                                 secretVotingIndex = 0
                                                 isSecretVotingInProgress = true
-                                            } else {
+                                            } else if (penaltiesEnabled) {
                                                 // Trigger lúdica consequence generator depends on level
                                                 chosenConsequenceText = when (currentLevelIndex) {
                                                     1 -> listOf(
@@ -1146,34 +1170,47 @@ fun NeverHaveIEverGameScreen(
                                                     accepted = true,
                                                     wasPunished = true
                                                 )
+                                            } else {
+                                                // Punições desativadas nas regras da partida: avança sem castigo
+                                                com.example.ui.gameengine.ExperienceDirectorAI.registerGameAction(
+                                                    playerId = activePlayer.id,
+                                                    playerName = activePlayer.nickname,
+                                                    accepted = true,
+                                                    wasPunished = false
+                                                )
+                                                onSetSuccessMessage("${activePlayer.nickname} nunca fez! Próxima carta (sem punição).")
+                                                currentTurnIndex++
+                                                selectNextQuestion()
                                             }
                                         },
                                         colors = ButtonDefaults.buttonColors(containerColor = DeepViolet),
-                                        modifier = Modifier.weight(1f).height(46.dp).testTag("nhie_never_done_button")
+                                        modifier = Modifier.weight(1f).height(48.dp).testTag("nhie_never_done_button")
                                     ) {
                                         Text("NUNCA FIZ 😇", fontWeight = FontWeight.Bold, fontSize = 11.sp, color = Color.White)
                                     }
 
-                                    // SKIPS / PULAR KEY
-                                    Button(
-                                        onClick = {
-                                            sessionSkips[activePlayer.nickname] = (sessionSkips[activePlayer.nickname] ?: 0) + 1
-                                            
-                                            // Invisible tactical updates with Experience Director
-                                            com.example.ui.gameengine.ExperienceDirectorAI.registerGameAction(
-                                                playerId = activePlayer.id,
-                                                playerName = activePlayer.nickname,
-                                                accepted = false,
-                                                wasPunished = false
-                                            )
+                                    // SKIPS / PULAR KEY (exibido somente quando allowSkip = true)
+                                    if (allowSkip) {
+                                        Button(
+                                            onClick = {
+                                                sessionSkips[activePlayer.nickname] = (sessionSkips[activePlayer.nickname] ?: 0) + 1
+                                                
+                                                // Invisible tactical updates with Experience Director
+                                                com.example.ui.gameengine.ExperienceDirectorAI.registerGameAction(
+                                                    playerId = activePlayer.id,
+                                                    playerName = activePlayer.nickname,
+                                                    accepted = false,
+                                                    wasPunished = false
+                                                )
 
-                                            currentTurnIndex++
-                                            selectNextQuestion()
-                                        },
-                                        colors = ButtonDefaults.buttonColors(containerColor = Color.DarkGray.copy(0.4f)),
-                                        modifier = Modifier.width(76.dp).height(46.dp)
-                                    ) {
-                                        Text("PULAR", fontSize = 9.sp, color = Color.LightGray)
+                                                currentTurnIndex++
+                                                selectNextQuestion()
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = Color.DarkGray.copy(0.4f)),
+                                            modifier = Modifier.width(76.dp).height(48.dp).testTag("nhie_skip_button")
+                                        ) {
+                                            Text("PULAR", fontSize = 9.sp, color = Color.LightGray)
+                                        }
                                     }
                                 }
                             }

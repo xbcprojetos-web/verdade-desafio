@@ -1,5 +1,7 @@
 package com.example
 
+import android.os.Looper
+import androidx.compose.runtime.snapshots.Snapshot
 import com.example.domain.billing.PlayBillingManager
 import com.example.domain.premium.PremiumManager
 import com.example.ui.gameengine.*
@@ -10,6 +12,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 /**
@@ -32,6 +35,9 @@ class GameModalityAndLobbyComprehensiveTest {
     @After
     fun tearDown() {
         LocalRoomSyncEngine.leaveRoom()
+        shadowOf(Looper.getMainLooper()).idle()
+        Snapshot.sendApplyNotifications()
+        shadowOf(Looper.getMainLooper()).idle()
     }
 
     // =========================================================================

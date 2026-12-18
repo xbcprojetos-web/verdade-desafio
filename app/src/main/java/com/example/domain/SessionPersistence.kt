@@ -93,6 +93,9 @@ object SessionPersistence {
             cfgObj.put("timeLimitSeconds", cfg.timeLimitSeconds)
             cfgObj.put("penaltiesEnabled", cfg.penaltiesEnabled)
             cfgObj.put("rewardsEnabled", cfg.rewardsEnabled)
+            cfgObj.put("allowSkip", cfg.allowSkip)
+            cfgObj.put("groupVoting", cfg.groupVoting)
+            cfgObj.put("randomOrder", cfg.randomOrder)
             cfgObj.put("gameplayMode", cfg.gameplayMode.name)
             cfgObj.put("modeId", cfg.modeId ?: "")
             cfgObj.put("sessionProfile", cfg.sessionProfile)
@@ -228,6 +231,9 @@ object SessionPersistence {
                 timeLimitSeconds = cfgObj.optInt("timeLimitSeconds", 45),
                 penaltiesEnabled = cfgObj.optBoolean("penaltiesEnabled", true),
                 rewardsEnabled = cfgObj.optBoolean("rewardsEnabled", true),
+                allowSkip = cfgObj.optBoolean("allowSkip", true),
+                groupVoting = cfgObj.optBoolean("groupVoting", false),
+                randomOrder = cfgObj.optBoolean("randomOrder", false),
                 gameplayMode = gameplayMode,
                 modeId = normalizedModeId,
                 sessionProfile = cfgObj.optString("sessionProfile", "Equilibrado"),

@@ -2,6 +2,8 @@ package com.example
 
 import android.app.Application
 import android.content.Context
+import android.os.Looper
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
@@ -80,6 +82,9 @@ class GameIdentityNavigationSprint22Test {
         PremiumManager.setPremiumStatus(false)
         ContentDirectorAI.clearAllHistory()
         com.example.ui.gameengine.LocalRoomSyncEngine.leaveRoom()
+        org.robolectric.Shadows.shadowOf(Looper.getMainLooper()).idle()
+        Snapshot.sendApplyNotifications()
+        org.robolectric.Shadows.shadowOf(Looper.getMainLooper()).idle()
     }
 
     // =========================================================================

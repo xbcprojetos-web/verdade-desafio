@@ -10,7 +10,8 @@ package com.example.ui.gameengine
  * If no specific time is mentioned in the text, returns defaultSeconds (match setting).
  */
 fun parseChallengeDurationSeconds(challengeText: String, defaultSeconds: Int): Int {
-    if (challengeText.isBlank()) return defaultSeconds.coerceAtLeast(1)
+    if (defaultSeconds <= 0) return 0
+    if (challengeText.isBlank()) return defaultSeconds
     val lower = challengeText.lowercase()
 
     // 1. Check for explicit minutes first (e.g., "1 minuto", "2 minutos", "1 min", "2 mins", "por 1 minuto")

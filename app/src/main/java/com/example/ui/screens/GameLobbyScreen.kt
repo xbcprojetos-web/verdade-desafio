@@ -185,16 +185,21 @@ fun GameLobbyScreen(
         )
     }
 
-    // Regras Rápidas
-    var punishmentEnabled by remember(canonicalGameId, lobbyNonce) { mutableStateOf(true) }
-    var allowSkip by remember(canonicalGameId, lobbyNonce) { mutableStateOf(true) }
-    var timerEnabled by remember(canonicalGameId, lobbyNonce) { mutableStateOf(true) }
+    val capabilities = remember(canonicalGameId) {
+        com.example.domain.GameIdentityContract.capabilitiesFor(canonicalGameId)
+    }
+
+    // Regras Rápidas (conectadas à matriz declarativa de capacidades do jogo)
+    var punishmentEnabled by remember(canonicalGameId, lobbyNonce) { mutableStateOf(capabilities.supportsPenalties) }
+    var allowSkip by remember(canonicalGameId, lobbyNonce) { mutableStateOf(capabilities.supportsAllowSkip) }
+    var timerEnabled by remember(canonicalGameId, lobbyNonce) { mutableStateOf(capabilities.supportsTimer) }
     var groupVoting by remember(canonicalGameId, lobbyNonce) { mutableStateOf(false) }
-    var infiniteRounds by remember(canonicalGameId, lobbyNonce) { mutableStateOf(true) }
     var randomOrder by remember(canonicalGameId, lobbyNonce) { mutableStateOf(true) }
 
     // Tempo (Cronômetro)
-    var selectedTimer by remember(canonicalGameId, lobbyNonce) { mutableStateOf(60) } // 30, 45, 60, 90, 0 (Sem limite)
+    var selectedTimer by remember(canonicalGameId, lobbyNonce) {
+        mutableStateOf(if (capabilities.supportsTimer) 60 else 0)
+    } // 30, 45, 60, 90, 0 (Sem limite)
 
     // SPRINT 11.0 & 11.1 — Local Room / Party Sync State
     var selectedModality by remember(canonicalGameId, lobbyNonce) { mutableStateOf("Presencial") } // "Presencial", "Online", "Híbrido"
@@ -216,6 +221,13 @@ fun GameLobbyScreen(
             com.example.domain.GameIdentityContract.experienceResolverKey(canonicalGameId, effectiveModeId),
             selectedPack.name
         )
+        val effectiveTimerEnabled = capabilities.supportsTimer && timerEnabled && selectedTimer > 0
+        val effectiveTimeLimitSeconds = if (effectiveTimerEnabled) selectedTimer else 0
+        val effectivePenaltiesEnabled = capabilities.supportsPenalties && punishmentEnabled
+        val effectiveAllowSkip = capabilities.supportsAllowSkip && allowSkip
+        val effectiveGroupVoting = capabilities.supportsGroupVoting && groupVoting
+        val effectiveRandomOrder = capabilities.supportsRandomOrder && randomOrder
+
         val contract = com.example.domain.MatchNavigationContract(
             gameId = canonicalGameId,
             modeId = effectiveModeId,
@@ -223,23 +235,23 @@ fun GameLobbyScreen(
             authorizedIntensity = selectedIntensity,
             participants = playerList,
             atmosphere = selectedAtmosphere,
-            timeLimitSeconds = selectedTimer,
-            penaltiesEnabled = punishmentEnabled,
-            allowSkip = allowSkip,
-            timerEnabled = timerEnabled,
-            groupVoting = groupVoting,
-            randomOrder = randomOrder
+            timeLimitSeconds = effectiveTimeLimitSeconds,
+            penaltiesEnabled = effectivePenaltiesEnabled,
+            allowSkip = effectiveAllowSkip,
+            timerEnabled = effectiveTimerEnabled,
+            groupVoting = effectiveGroupVoting,
+            randomOrder = effectiveRandomOrder
         )
         if (onStartMatchContract != null) {
             onStartMatchContract(contract)
         } else {
             val rulesMap = mapOf(
-                "punishment" to punishmentEnabled,
-                "allowSkip" to allowSkip,
-                "timerEnabled" to timerEnabled,
-                "groupVoting" to groupVoting,
-                "infiniteRounds" to infiniteRounds,
-                "randomOrder" to randomOrder
+                "punishment" to effectivePenaltiesEnabled,
+                "allowSkip" to effectiveAllowSkip,
+                "timerEnabled" to effectiveTimerEnabled,
+                "groupVoting" to effectiveGroupVoting,
+                "infiniteRounds" to true,
+                "randomOrder" to effectiveRandomOrder
             )
             onStartMatch(
                 selectedMode,
@@ -248,7 +260,7 @@ fun GameLobbyScreen(
                 selectedIntensity,
                 selectedAtmosphere,
                 rulesMap,
-                selectedTimer
+                effectiveTimeLimitSeconds
             )
         }
     }
@@ -849,7 +861,7 @@ fun GameLobbyScreen(
                                 onValueChange = { newParticipantInput = it },
                                 placeholder = { Text("Nome do Jogador...", color = VDColorPalette.SoftTextSlate, fontSize = 12.sp) },
                                 singleLine = true,
-                                modifier = Modifier.weight(1f).height(48.dp),
+                                modifier = Modifier.weight(1f).height(48.dp).testTag("lobby_participant_input"),
                                 colors = OutlinedTextFieldDefaults.colors(
                                     focusedBorderColor = VDColorPalette.VibrantRed,
                                     unfocusedBorderColor = Color.White.copy(0.2f),
@@ -867,7 +879,7 @@ fun GameLobbyScreen(
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = VDColorPalette.VibrantRed),
                                 shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.height(48.dp)
+                                modifier = Modifier.height(48.dp).testTag("lobby_add_participant_button")
                             ) {
                                 Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
@@ -1295,61 +1307,134 @@ fun GameLobbyScreen(
                 }
 
                 // -------------------------------------------------------------
-                // CARD 5 — REGRAS RÁPIDAS
+                // CARD 5 — REGRAS RÁPIDAS (DIRIGIDO POR CAPACIDADES DO JOGO)
                 // -------------------------------------------------------------
                 LobbyCardContainer(title = "⚡ Card 5 — Regras Rápidas") {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        RuleSwitchRow("☑ Punição", punishmentEnabled) { punishmentEnabled = it }
-                        RuleSwitchRow("☑ Pode Pular", allowSkip) { allowSkip = it }
-                        RuleSwitchRow("☑ Cronômetro", timerEnabled) { timerEnabled = it }
-                        RuleSwitchRow("☑ Votação do Grupo", groupVoting) { groupVoting = it }
-                        RuleSwitchRow("☑ Rodadas Infinitas", infiniteRounds) { infiniteRounds = it }
-                        RuleSwitchRow("☑ Ordem Aleatória", randomOrder) { randomOrder = it }
+                        if (capabilities.supportsPenalties) {
+                            RuleSwitchRow(
+                                label = "☑ Punição",
+                                checked = punishmentEnabled,
+                                testTag = "lobby_rule_penalties"
+                            ) { punishmentEnabled = it }
+                        }
+                        if (capabilities.supportsAllowSkip) {
+                            RuleSwitchRow(
+                                label = "☑ Pode Pular",
+                                checked = allowSkip,
+                                testTag = "lobby_rule_allow_skip"
+                            ) { allowSkip = it }
+                        }
+                        if (capabilities.supportsTimer) {
+                            RuleSwitchRow(
+                                label = "☑ Cronômetro",
+                                checked = timerEnabled,
+                                testTag = "lobby_rule_timer"
+                            ) { enabled ->
+                                timerEnabled = enabled
+                                if (enabled && selectedTimer <= 0) {
+                                    selectedTimer = 60
+                                } else if (!enabled) {
+                                    selectedTimer = 0
+                                }
+                            }
+                        }
+                        if (capabilities.supportsGroupVoting) {
+                            RuleSwitchRow(
+                                label = "☑ Votação do Grupo",
+                                checked = groupVoting,
+                                testTag = "lobby_rule_group_voting"
+                            ) { groupVoting = it }
+                        }
+                        if (capabilities.supportsRandomOrder) {
+                            RuleSwitchRow(
+                                label = "☑ Ordem Aleatória",
+                                checked = randomOrder,
+                                testTag = "lobby_rule_random_order"
+                            ) { randomOrder = it }
+                        }
+                        // Indicador permanente da política oficial de partida contínua (sem switch inócuo)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(VDColorPalette.CarbonBlack.copy(0.28f))
+                                .border(
+                                    width = 1.dp,
+                                    color = VDColorPalette.NeonPurple.copy(alpha = 0.35f),
+                                    shape = RoundedCornerShape(10.dp)
+                                )
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                                .testTag("lobby_continuous_match_indicator"),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "♾️ Partida Contínua — Sem limite de rodadas",
+                                style = VDTypography.BodyDescription,
+                                color = VDColorPalette.SoftTextSlate,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = "ATIVO",
+                                style = VDTypography.MicroText,
+                                color = VDColorPalette.NeonPurple,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.sp
+                            )
+                        }
                     }
                 }
 
                 // -------------------------------------------------------------
-                // CARD 6 — TEMPO (CRONÔMETRO)
+                // CARD 6 — TEMPO (CRONÔMETRO) — EXIBIDO APENAS QUANDO SUPORTADO
                 // -------------------------------------------------------------
-                LobbyCardContainer(title = "⏱️ Card 6 — Tempo por Rodada") {
-                    val timerOptions = listOf(
-                        30 to "30s",
-                        45 to "45s",
-                        60 to "60s",
-                        90 to "90s",
-                        0 to "Sem limite"
-                    )
+                if (capabilities.supportsTimer) {
+                    Box(modifier = Modifier.fillMaxWidth().testTag("lobby_timer_card")) {
+                        LobbyCardContainer(title = "⏱️ Card 6 — Tempo por Rodada") {
+                            val timerOptions = listOf(
+                                30 to "30s",
+                                45 to "45s",
+                                60 to "60s",
+                                90 to "90s",
+                                0 to "Sem limite"
+                            )
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        timerOptions.forEach { (sec, label) ->
-                            val isSelected = selectedTimer == sec
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (isSelected) VDColorPalette.NeonPurple.copy(0.3f) else VDColorPalette.DarkSlate)
-                                    .border(
-                                        width = if (isSelected) 2.dp else 1.dp,
-                                        color = if (isSelected) VDColorPalette.NeonPurple else Color.White.copy(0.12f),
-                                        shape = RoundedCornerShape(10.dp)
-                                    )
-                                    .clickable {
-                                        selectedTimer = sec
-                                        if (sec > 0) timerEnabled = true
-                                    }
-                                    .padding(vertical = 10.dp),
-                                contentAlignment = Alignment.Center
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Text(
-                                    text = label,
-                                    style = VDTypography.MicroText,
-                                    color = if (isSelected) Color.White else VDColorPalette.SoftTextSlate,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                    fontSize = 12.sp
-                                )
+                                timerOptions.forEach { (sec, label) ->
+                                    val isSelected = if (sec == 0) (!timerEnabled || selectedTimer <= 0) else (timerEnabled && selectedTimer == sec)
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(if (isSelected) VDColorPalette.NeonPurple.copy(0.3f) else VDColorPalette.DarkSlate)
+                                            .border(
+                                                width = if (isSelected) 2.dp else 1.dp,
+                                                color = if (isSelected) VDColorPalette.NeonPurple else Color.White.copy(0.12f),
+                                                shape = RoundedCornerShape(10.dp)
+                                            )
+                                            .clickable {
+                                                selectedTimer = sec
+                                                timerEnabled = sec > 0
+                                            }
+                                            .padding(vertical = 10.dp)
+                                            .testTag("lobby_timer_option_$sec"),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            style = VDTypography.MicroText,
+                                            color = if (isSelected) Color.White else VDColorPalette.SoftTextSlate,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                            fontSize = 12.sp
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -1869,15 +1954,18 @@ private fun LobbyCardContainer(
 private fun RuleSwitchRow(
     label: String,
     checked: Boolean,
+    testTag: String? = null,
     onCheckedChange: (Boolean) -> Unit
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(VDColorPalette.CarbonBlack.copy(0.4f))
             .clickable { onCheckedChange(!checked) }
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {

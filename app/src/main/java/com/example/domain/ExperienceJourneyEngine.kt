@@ -203,7 +203,7 @@ object ExperienceJourneyEngine {
                 players = defaultPlayers,
                 playerOrder = defaultPlayers.map { it.id },
                 whoStarts = "thiago",
-                rounds = 8,
+                rounds = 0,
                 timeLimitSeconds = 30,
                 penaltiesEnabled = true,
                 rewardsEnabled = true,

@@ -670,7 +670,7 @@ fun MechanicsEngine(
     var lastTargetPlayerId by remember { mutableStateOf<String?>(null) }
     var localRoundState by remember { mutableStateOf(RoundState.WAITING_ROUND) }
     val maxActionTimerSeconds = gameSession?.config?.timeLimitSeconds ?: session?.config?.timeLimitSeconds ?: 45
-    var actionTimerSeconds by remember { mutableIntStateOf(maxActionTimerSeconds) }
+    var actionTimerSeconds by remember(maxActionTimerSeconds) { mutableIntStateOf(maxActionTimerSeconds.coerceAtLeast(0)) }
     var isTimerRunning by remember { mutableStateOf(false) }
 
     // Spinning Animation states
@@ -697,8 +697,8 @@ fun MechanicsEngine(
     LaunchedEffect(selectedPlayer) {
         selectedPlayer?.let { p ->
             gameSession?.let { gs ->
-                val playerConfig = gs.config.players.find { player -> 
-                    player.name.lowercase() == p.nickname.lowercase() || player.nickname.lowercase() == p.nickname.lowercase() 
+                val playerConfig = gs.config.players.find { player ->
+                    player.id == p.id || player.name.lowercase() == p.nickname.lowercase() || player.nickname.lowercase() == p.nickname.lowercase()
                 }
                 if (playerConfig != null) {
                     GameMasterAI.triggerTurnCall(gs, playerConfig)
@@ -721,17 +721,22 @@ fun MechanicsEngine(
         if (activeRoundState == RoundState.PLAYER_ACTION) {
             com.example.ui.gameengine.SessionConstitution.isPaused = false
             val configuredLimit = gameSession?.config?.timeLimitSeconds ?: session?.config?.timeLimitSeconds ?: 45
-            val challengeDuration = com.example.ui.gameengine.parseChallengeDurationSeconds(activeChallengeText, configuredLimit)
-            
-            actionTimerSeconds = challengeDuration
-            isTimerRunning = true
+            if (configuredLimit <= 0) {
+                actionTimerSeconds = 0
+                isTimerRunning = false
+            } else {
+                val challengeDuration = com.example.ui.gameengine.parseChallengeDurationSeconds(activeChallengeText, configuredLimit)
+                actionTimerSeconds = challengeDuration
+                isTimerRunning = true
+            }
         } else {
             isTimerRunning = false
         }
     }
 
     LaunchedEffect(activeRoundState, isTimerRunning) {
-        if (activeRoundState == RoundState.PLAYER_ACTION && isTimerRunning) {
+        val configuredLimit = gameSession?.config?.timeLimitSeconds ?: session?.config?.timeLimitSeconds ?: 45
+        if (activeRoundState == RoundState.PLAYER_ACTION && isTimerRunning && configuredLimit > 0) {
             com.example.ui.gameengine.SessionConstitution.isPaused = false
             while (actionTimerSeconds > 0 && isTimerRunning) {
                 delay(1000)
@@ -742,11 +747,17 @@ fun MechanicsEngine(
             if (isTimerRunning && !com.example.ui.gameengine.SessionConstitution.isPaused && activeRoundState == RoundState.PLAYER_ACTION && actionTimerSeconds == 0) {
                 // AUTOMATIC TIMEOUT TREATMENT (PACING AUDIT - ETAPA 20)
                 val pActive = selectedPlayer
-                val activeSessionState = session
+                val activeSessionState = gameSession ?: session
                 if (pActive != null && activeSessionState != null) {
+                    val penaltiesEnabled = activeSessionState.config.penaltiesEnabled
                     userVotedOutcome = "arregou"
-                    isPunishedActive = true
-                    punishmentText = "Tempo Esgotado! Prenda/Castigo automático: " + PunishmentSystem.drawPunishment(activeSessionState.baseIntensity)
+                    if (penaltiesEnabled) {
+                        isPunishedActive = true
+                        punishmentText = "Tempo Esgotado! Prenda/Castigo automático: " + PunishmentSystem.drawPunishment(activeSessionState.baseIntensity)
+                    } else {
+                        isPunishedActive = false
+                        punishmentText = ""
+                    }
                     
                     val pId = pActive.id
                     activeSessionState.refusalsCount[pId] = (activeSessionState.refusalsCount[pId] ?: 0) + 1
@@ -755,13 +766,13 @@ fun MechanicsEngine(
                         playerId = pActive.id,
                         playerName = pActive.nickname,
                         accepted = false,
-                        wasPunished = true
+                        wasPunished = penaltiesEnabled
                     )
 
                     gameSession?.let { gs ->
                         gs.historySkippedCount++
-                        val playerConfig = gs.config.players.find { player -> 
-                            player.name.lowercase() == pActive.nickname.lowercase() || player.nickname.lowercase() == pActive.nickname.lowercase() 
+                        val playerConfig = gs.config.players.find { player ->
+                            player.id == pActive.id || player.name.lowercase() == pActive.nickname.lowercase() || player.nickname.lowercase() == pActive.nickname.lowercase()
                         }
                         playerConfig?.let { pc ->
                             GameMasterAI.triggerReactionComment(gs, pc, false, turnActionSelected ?: "")
@@ -3657,13 +3668,23 @@ fun MechanicsEngine(
                                                 val numSlices = participants.size
                                                 val currentSliceDegrees = 360f / numSlices.coerceAtLeast(1)
 
-                                                // 1. Smart Anti-Repetitive Pair Selection
-                                                val (chosenPara, chosenDe) = selectNextGroupPair(
-                                                    participants = participants,
-                                                    lastDeId = lastSelectedPlayerId,
-                                                    lastParaId = lastTargetPlayerId,
-                                                    participationMap = activeSession.historicalParticipation
-                                                )
+                                                // 1. Respect configured turn order (deterministic when randomOrder = false, anti-repetitive pair when randomOrder = true)
+                                                val (chosenPara, chosenDe) = if (!activeSession.config.randomOrder) {
+                                                    val orderedPara = participants[activeSession.activeTurnIndex % participants.size]
+                                                    val orderedDe = if (participants.size > 1) {
+                                                        participants[(activeSession.activeTurnIndex + 1) % participants.size]
+                                                    } else {
+                                                        orderedPara
+                                                    }
+                                                    Pair(orderedPara, orderedDe)
+                                                } else {
+                                                    selectNextGroupPair(
+                                                        participants = participants,
+                                                        lastDeId = lastSelectedPlayerId,
+                                                        lastParaId = lastTargetPlayerId,
+                                                        participationMap = activeSession.historicalParticipation
+                                                    )
+                                                }
 
                                                 lastSelectedPlayerId = chosenPara.id
                                                 lastTargetPlayerId = chosenDe.id
@@ -3714,10 +3735,16 @@ fun MechanicsEngine(
                                                 val rawNormalizedAnglePara = (90f - spinAngle) % 360f
                                                 val posNormalizedAnglePara = if (rawNormalizedAnglePara < 0) rawNormalizedAnglePara + 360f else rawNormalizedAnglePara
                                                 val indexPara = ((posNormalizedAnglePara / sliceDegrees).toInt()) % activeSession.participants.size
-                                                val winnerPara = activeSession.participants[indexPara]
+                                                val winnerPara = if (!activeSession.config.randomOrder) chosenPara else activeSession.participants[indexPara]
                                                 
                                                 selectedPlayer = winnerPara
-                                                targetPlayer = if (winnerPergunta.id != winnerPara.id) winnerPergunta else chosenDe
+                                                targetPlayer = if (!activeSession.config.randomOrder) {
+                                                    chosenDe
+                                                } else if (winnerPergunta.id != winnerPara.id) {
+                                                    winnerPergunta
+                                                } else {
+                                                    chosenDe
+                                                }
                                                 
                                                 activeSession.historicalParticipation[winnerPara.id] = (activeSession.historicalParticipation[winnerPara.id] ?: 0) + 1
                                                 val oldTension = activeSession.tensionLevel
@@ -3742,8 +3769,8 @@ fun MechanicsEngine(
                                         themeColor = stateThemeColor,
                                         onContinue = {
                                             gameSession?.let { gs ->
-                                                val playerConfig = gs.config.players.find { player -> 
-                                                    player.name.lowercase() == pActive.nickname.lowercase() || player.nickname.lowercase() == pActive.nickname.lowercase() 
+                                                val playerConfig = gs.config.players.find { player ->
+                                                    player.id == pActive.id || player.name.lowercase() == pActive.nickname.lowercase() || player.nickname.lowercase() == pActive.nickname.lowercase()
                                                 }
                                                 if (playerConfig != null) {
                                                     GameMasterAI.triggerTurnCall(gs, playerConfig)
@@ -3854,34 +3881,47 @@ fun MechanicsEngine(
                                         themeColor = stateThemeColor,
                                         activePlayers = listOfNotNull(selectedPlayer?.nickname, targetPlayer?.nickname),
                                         onAccept = {
-                                            val configuredLimit = gameSession?.config?.timeLimitSeconds ?: session?.config?.timeLimitSeconds ?: 45
-                                            val duration = com.example.ui.gameengine.parseChallengeDurationSeconds(activeChallengeText, configuredLimit)
-                                            actionTimerSeconds = duration
+                                            val configuredLimit = activeSession.config.timeLimitSeconds
+                                            actionTimerSeconds = if (configuredLimit <= 0) {
+                                                0
+                                            } else {
+                                                com.example.ui.gameengine.parseChallengeDurationSeconds(activeChallengeText, configuredLimit)
+                                            }
                                             setRoundState(RoundState.PLAYER_ACTION)
                                         }
                                     )
                                 }
 
                                 RoundState.PLAYER_ACTION -> {
-                                    val configuredLimit = gameSession?.config?.timeLimitSeconds ?: session?.config?.timeLimitSeconds ?: 45
-                                    val maxSecs = com.example.ui.gameengine.parseChallengeDurationSeconds(activeChallengeText, configuredLimit)
+                                    val configuredLimit = activeSession.config.timeLimitSeconds
+                                    val isTimerEnabled = configuredLimit > 0
+                                    val maxSecs = if (isTimerEnabled) {
+                                        com.example.ui.gameengine.parseChallengeDurationSeconds(activeChallengeText, configuredLimit)
+                                    } else {
+                                        0
+                                    }
                                     PlayerActionStateView(
                                         activeChallengeText = activeChallengeText,
                                         actionTimerSeconds = actionTimerSeconds,
                                         maxActionTimerSeconds = maxSecs,
-                                        isTimerRunning = isTimerRunning,
+                                        isTimerEnabled = isTimerEnabled,
+                                        isTimerRunning = isTimerRunning && isTimerEnabled,
                                         onStartTimer = {
-                                            isTimerRunning = true
-                                            com.example.ui.gameengine.SessionConstitution.isPaused = false
+                                            if (isTimerEnabled) {
+                                                isTimerRunning = true
+                                                com.example.ui.gameengine.SessionConstitution.isPaused = false
+                                            }
                                         },
                                         onPauseTimer = {
                                             isTimerRunning = false
                                             com.example.ui.gameengine.SessionConstitution.isPaused = true
                                         },
                                         onResetTimer = {
-                                            actionTimerSeconds = maxSecs
-                                            isTimerRunning = false
-                                            com.example.ui.gameengine.SessionConstitution.isPaused = true
+                                            if (isTimerEnabled) {
+                                                actionTimerSeconds = maxSecs
+                                                isTimerRunning = false
+                                                com.example.ui.gameengine.SessionConstitution.isPaused = true
+                                            }
                                         },
                                         themeColor = stateThemeColor,
                                         activePlayers = listOfNotNull(selectedPlayer?.nickname, targetPlayer?.nickname),
@@ -3900,6 +3940,7 @@ fun MechanicsEngine(
                                     ResultProcessingStateView(
                                         themeColor = stateThemeColor,
                                         turnActionSelected = turnActionSelected,
+                                        groupVotingEnabled = activeSession.config.groupVoting,
                                         onComplete = {
                                             userVotedOutcome = "completou"
                                             val xp = RewardSystem.calculateXp(
@@ -3925,8 +3966,8 @@ fun MechanicsEngine(
 
                                             gameSession?.let { gs ->
                                                 gs.historyAcceptedCount++
-                                                val playerConfig = gs.config.players.find { player -> 
-                                                    player.name.lowercase() == selectedPlayer!!.nickname.lowercase() || player.nickname.lowercase() == selectedPlayer!!.nickname.lowercase() 
+                                                val playerConfig = gs.config.players.find { player ->
+                                                    player.id == selectedPlayer!!.id || player.name.lowercase() == selectedPlayer!!.nickname.lowercase() || player.nickname.lowercase() == selectedPlayer!!.nickname.lowercase()
                                                 }
                                                 playerConfig?.let { pc ->
                                                     GameMasterAI.triggerReactionComment(gs, pc, true, turnActionSelected ?: "")
@@ -3943,9 +3984,15 @@ fun MechanicsEngine(
                                             showRefusalDialog = true
                                         },
                                         onLied = {
+                                            val penaltiesEnabled = activeSession.config.penaltiesEnabled
                                             userVotedOutcome = "mentiu"
-                                            isPunishedActive = true
-                                            punishmentText = "MENTIRA CONFESSADA! Castigo Duplo: ${PunishmentSystem.drawPunishment(5)}"
+                                            if (penaltiesEnabled) {
+                                                isPunishedActive = true
+                                                punishmentText = "MENTIRA CONFESSADA! Castigo Duplo: ${PunishmentSystem.drawPunishment(5)}"
+                                            } else {
+                                                isPunishedActive = false
+                                                punishmentText = ""
+                                            }
                                             
                                             val pId = selectedPlayer!!.id
                                             activeSession.refusalsCount[pId] = (activeSession.refusalsCount[pId] ?: 0) + 1
@@ -3954,13 +4001,13 @@ fun MechanicsEngine(
                                                 playerId = selectedPlayer!!.id,
                                                 playerName = selectedPlayer!!.nickname,
                                                 accepted = false,
-                                                wasPunished = true
+                                                wasPunished = penaltiesEnabled
                                             )
 
                                             gameSession?.let { gs ->
                                                 gs.historySkippedCount++
-                                                val playerConfig = gs.config.players.find { player -> 
-                                                    player.name.lowercase() == selectedPlayer!!.nickname.lowercase() || player.nickname.lowercase() == selectedPlayer!!.nickname.lowercase() 
+                                                val playerConfig = gs.config.players.find { player ->
+                                                    player.id == selectedPlayer!!.id || player.name.lowercase() == selectedPlayer!!.nickname.lowercase() || player.nickname.lowercase() == selectedPlayer!!.nickname.lowercase()
                                                 }
                                                 playerConfig?.let { pc ->
                                                     GameMasterAI.triggerReactionComment(gs, pc, false, turnActionSelected ?: "")
@@ -4115,13 +4162,17 @@ fun MechanicsEngine(
                         val activePId = selectedPlayer?.id ?: "p0"
                         val swapsUsed = playerSwapCardUsesCount[activePId] ?: 0
                         val swapsRemaining = (2 - swapsUsed).coerceAtLeast(0)
+                        val allowSkipEnabled = activeSession.config.allowSkip
+                        val penaltiesEnabled = activeSession.config.penaltiesEnabled
 
                         RefusalDecisionModal(
                             playerNickname = selectedPlayer?.nickname ?: "Jogador",
                             themeColor = localThemeColor,
                             swapsRemaining = swapsRemaining,
+                            allowSkip = allowSkipEnabled,
+                            penaltiesEnabled = penaltiesEnabled,
                             onSwapCard = {
-                                if (swapsRemaining > 0) {
+                                if (allowSkipEnabled && swapsRemaining > 0) {
                                     val pId = selectedPlayer?.id ?: "p0"
                                     playerSwapCardUsesCount[pId] = swapsUsed + 1
                                     com.example.ui.gameengine.ExperienceDirectorAI.registerGameAction(
@@ -4160,21 +4211,26 @@ fun MechanicsEngine(
                             onTakeConsequence = {
                                 val pId = selectedPlayer?.id ?: "p0"
                                 userVotedOutcome = "arregou"
-                                isPunishedActive = true
-                                punishmentText = PunishmentSystem.drawPunishment(activeSession.baseIntensity)
+                                if (penaltiesEnabled) {
+                                    isPunishedActive = true
+                                    punishmentText = PunishmentSystem.drawPunishment(activeSession.baseIntensity)
+                                } else {
+                                    isPunishedActive = false
+                                    punishmentText = ""
+                                }
                                 activeSession.refusalsCount[pId] = (activeSession.refusalsCount[pId] ?: 0) + 1
                                 
                                 com.example.ui.gameengine.ExperienceDirectorAI.registerGameAction(
                                     playerId = pId,
                                     playerName = selectedPlayer?.nickname ?: "",
                                     accepted = false,
-                                    wasPunished = true
+                                    wasPunished = penaltiesEnabled
                                 )
 
                                 gameSession?.let { gs ->
                                     gs.historySkippedCount++
-                                    val playerConfig = gs.config.players.find { player -> 
-                                        player.name.lowercase() == (selectedPlayer?.nickname ?: "").lowercase() || player.nickname.lowercase() == (selectedPlayer?.nickname ?: "").lowercase() 
+                                    val playerConfig = gs.config.players.find { player ->
+                                        player.id == pId || player.name.lowercase() == (selectedPlayer?.nickname ?: "").lowercase() || player.nickname.lowercase() == (selectedPlayer?.nickname ?: "").lowercase()
                                     }
                                     playerConfig?.let { pc ->
                                         GameMasterAI.triggerReactionComment(gs, pc, false, turnActionSelected ?: "")
@@ -5596,6 +5652,7 @@ fun PlayerActionStateView(
     activeChallengeText: String,
     actionTimerSeconds: Int,
     maxActionTimerSeconds: Int = 45,
+    isTimerEnabled: Boolean = maxActionTimerSeconds > 0,
     isTimerRunning: Boolean = true,
     onStartTimer: () -> Unit = {},
     onPauseTimer: () -> Unit = {},
@@ -5608,8 +5665,8 @@ fun PlayerActionStateView(
     val context = LocalContext.current
     var showShareDialog by remember { mutableStateOf(false) }
 
-    LaunchedEffect(actionTimerSeconds, isTimerRunning) {
-        if (isTimerRunning && actionTimerSeconds in 1..5) {
+    LaunchedEffect(actionTimerSeconds, isTimerRunning, isTimerEnabled) {
+        if (isTimerEnabled && isTimerRunning && actionTimerSeconds in 1..5) {
             AdvancedHaptics.vibrate(context, HapticVibePattern.TIMER_WARNING)
         }
     }
@@ -5636,8 +5693,8 @@ fun PlayerActionStateView(
         label = "timerColorAnimation"
     )
 
-    val isLast5Seconds = actionTimerSeconds in 1..5 && isTimerRunning
-    val isUrgent = actionTimerSeconds in 6..15 && isTimerRunning
+    val isLast5Seconds = isTimerEnabled && actionTimerSeconds in 1..5 && isTimerRunning
+    val isUrgent = isTimerEnabled && actionTimerSeconds in 6..15 && isTimerRunning
 
     val infiniteTransition = rememberInfiniteTransition(label = "pulseTransition")
     
@@ -5683,105 +5740,136 @@ fun PlayerActionStateView(
             .fillMaxWidth()
             .padding(vertical = 12.dp)
     ) {
-        // Cabeçalho de Status do Cronômetro
-        Text(
-            text = when {
-                !isTimerRunning -> "⏸️ CRONÔMETRO PAUSADO"
-                isLast5Seconds -> "🚨 ÚLTIMOS 5 SEGUNDOS! ACELERA!"
-                isUrgent -> "⚡ POUCOS SEGUNDOS RESTANTES!"
-                else -> "⏱️ CRONÔMETRO EM ANDAMENTO"
-            },
-            style = MaterialTheme.typography.labelMedium.copy(
-                fontWeight = FontWeight.Black,
-                color = if (isLast5Seconds) Color(0xFFEF4444) else if (!isTimerRunning) GoldAccent else activeTimerColor,
-                letterSpacing = 1.5.sp
-            ),
-            textAlign = TextAlign.Center
-        )
-
-        // Círculo do Cronômetro com Animações de Cor e Pulsar
-        Box(
-            modifier = Modifier
-                .size(140.dp)
-                .graphicsLayer {
-                    translationX = shakeOffset
-                    translationY = shakeOffset
-                    scaleX = pulseScale
-                    scaleY = pulseScale
-                }
-                .mgfPulsingGlow(
-                    color = activeTimerColor,
-                    maxAlpha = glowAlpha
-                ),
-            contentAlignment = Alignment.Center
-        ) {
-            CircularProgressIndicator(
-                progress = { animatedProgress },
-                color = activeTimerColor,
-                strokeWidth = 9.dp,
-                modifier = Modifier.fillMaxSize(),
-                trackColor = Color.White.copy(alpha = 0.10f)
-            )
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
+        if (!isTimerEnabled) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = Color(0xFF1F1638),
+                border = BorderStroke(1.dp, themeColor.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .padding(horizontal = 16.dp)
+                    .testTag("timer_disabled_indicator")
             ) {
-                val formattedTime = if (actionTimerSeconds >= 60) {
-                    val m = actionTimerSeconds / 60
-                    val s = actionTimerSeconds % 60
-                    if (s == 0) "${m}m" else "${m}m ${s}s"
-                } else {
-                    "${actionTimerSeconds}s"
-                }
-                Text(
-                    text = formattedTime,
-                    style = MaterialTheme.typography.headlineMedium.copy(
-                        fontWeight = FontWeight.Black,
-                        color = activeTimerColor,
-                        fontSize = if (actionTimerSeconds >= 60) 24.sp else 34.sp
-                    )
-                )
-                if (!isTimerRunning) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text("♾️", fontSize = 18.sp)
                     Text(
-                        text = "PAUSADO",
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White.copy(0.7f),
-                        letterSpacing = 1.sp
+                        text = "SEM LIMITE DE TEMPO",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = FontWeight.Black,
+                            color = Color.White,
+                            letterSpacing = 1.5.sp
+                        )
                     )
                 }
             }
-        }
-
-        // CONTROLES DO CRONÔMETRO
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            OutlinedButton(
-                onClick = {
-                    if (isTimerRunning) onPauseTimer() else onStartTimer()
+        } else {
+            // Cabeçalho de Status do Cronômetro
+            Text(
+                text = when {
+                    !isTimerRunning -> "⏸️ CRONÔMETRO PAUSADO"
+                    isLast5Seconds -> "🚨 ÚLTIMOS 5 SEGUNDOS! ACELERA!"
+                    isUrgent -> "⚡ POUCOS SEGUNDOS RESTANTES!"
+                    else -> "⏱️ CRONÔMETRO EM ANDAMENTO"
                 },
-                border = BorderStroke(1.dp, activeTimerColor.copy(alpha = 0.5f)),
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = FontWeight.Black,
+                    color = if (isLast5Seconds) Color(0xFFEF4444) else if (!isTimerRunning) GoldAccent else activeTimerColor,
+                    letterSpacing = 1.5.sp
+                ),
+                textAlign = TextAlign.Center,
+                modifier = Modifier.testTag("timer_active_indicator")
+            )
+
+            // Círculo do Cronômetro com Animações de Cor e Pulsar
+            Box(
+                modifier = Modifier
+                    .size(140.dp)
+                    .graphicsLayer {
+                        translationX = shakeOffset
+                        translationY = shakeOffset
+                        scaleX = pulseScale
+                        scaleY = pulseScale
+                    }
+                    .mgfPulsingGlow(
+                        color = activeTimerColor,
+                        maxAlpha = glowAlpha
+                    ),
+                contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = if (isTimerRunning) "⏸️ Pausar" else "▶ Continuar",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold
+                CircularProgressIndicator(
+                    progress = { animatedProgress },
+                    color = activeTimerColor,
+                    strokeWidth = 9.dp,
+                    modifier = Modifier.fillMaxSize(),
+                    trackColor = Color.White.copy(alpha = 0.10f)
                 )
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    val formattedTime = if (actionTimerSeconds >= 60) {
+                        val m = actionTimerSeconds / 60
+                        val s = actionTimerSeconds % 60
+                        if (s == 0) "${m}m" else "${m}m ${s}s"
+                    } else {
+                        "${actionTimerSeconds}s"
+                    }
+                    Text(
+                        text = formattedTime,
+                        style = MaterialTheme.typography.headlineMedium.copy(
+                            fontWeight = FontWeight.Black,
+                            color = activeTimerColor,
+                            fontSize = if (actionTimerSeconds >= 60) 24.sp else 34.sp
+                        ),
+                        modifier = Modifier.testTag("timer_value_text")
+                    )
+                    if (!isTimerRunning) {
+                        Text(
+                            text = "PAUSADO",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White.copy(0.7f),
+                            letterSpacing = 1.sp
+                        )
+                    }
+                }
             }
 
-            OutlinedButton(
-                onClick = {
-                    onResetTimer()
-                },
-                border = BorderStroke(1.dp, Color.White.copy(0.2f)),
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
+            // CONTROLES DO CRONÔMETRO
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("🔄 Reiniciar", fontSize = 12.sp)
+                OutlinedButton(
+                    onClick = {
+                        if (isTimerRunning) onPauseTimer() else onStartTimer()
+                    },
+                    border = BorderStroke(1.dp, activeTimerColor.copy(alpha = 0.5f)),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                    modifier = Modifier.testTag("timer_pause_resume_button")
+                ) {
+                    Text(
+                        text = if (isTimerRunning) "⏸️ Pausar" else "▶ Continuar",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        onResetTimer()
+                    },
+                    border = BorderStroke(1.dp, Color.White.copy(0.2f)),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                    modifier = Modifier.testTag("timer_reset_button")
+                ) {
+                    Text("🔄 Reiniciar", fontSize = 12.sp)
+                }
             }
         }
 
@@ -5873,6 +5961,7 @@ fun PlayerActionStateView(
 fun ResultProcessingStateView(
     themeColor: Color,
     turnActionSelected: String?,
+    groupVotingEnabled: Boolean = false,
     onComplete: () -> Unit,
     onForfeit: () -> Unit,
     onLied: () -> Unit
@@ -5885,12 +5974,25 @@ fun ResultProcessingStateView(
             .padding(vertical = 12.dp)
     ) {
         Text(
-            text = "REGISTRO DE RESULTADOS",
+            text = if (groupVotingEnabled) "🗳️ VOTAÇÃO DO GRUPO" else "REGISTRO DE RESULTADOS",
             style = MaterialTheme.typography.labelMedium.copy(
                 color = GoldAccent,
                 fontWeight = FontWeight.Black,
                 letterSpacing = 2.sp
+            ),
+            modifier = Modifier.testTag(
+                if (groupVotingEnabled) "group_voting_header" else "direct_result_header"
             )
+        )
+        Text(
+            text = if (groupVotingEnabled) {
+                "A mesa decide coletivamente o resultado desta rodada."
+            } else {
+                "Confirmação direta da rodada (votação em grupo desativada)."
+            },
+            color = SoftText,
+            fontSize = 12.sp,
+            textAlign = TextAlign.Center
         )
 
         Column(
@@ -5932,7 +6034,7 @@ fun ResultProcessingStateView(
                             fontSize = 14.sp
                         )
                         Text(
-                            text = "O jogador cumpriu a tarefa com maestria",
+                            text = if (groupVotingEnabled) "O grupo aprovou o cumprimento da tarefa" else "O jogador cumpriu a tarefa com maestria",
                             color = SoftText,
                             fontSize = 12.sp
                         )
@@ -5969,13 +6071,13 @@ fun ResultProcessingStateView(
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "RECUOU OU REPROVOU",
+                            text = if (groupVotingEnabled) "REPROVADO PELO GRUPO" else "RECUOU OU DESISTIU",
                             color = Color.White,
                             fontWeight = FontWeight.Black,
                             fontSize = 14.sp
                         )
                         Text(
-                            text = "O jogador hesitou e sofrerá as consequências",
+                            text = if (groupVotingEnabled) "A mesa rejeitou a resposta ou execução" else "O jogador hesitou ou desistiu da rodada",
                             color = SoftText,
                             fontSize = 12.sp
                         )
@@ -5983,7 +6085,7 @@ fun ResultProcessingStateView(
                 }
             }
 
-            if (turnActionSelected == "truth") {
+            if (groupVotingEnabled && turnActionSelected == "truth") {
                 com.example.ui.gameengine.MgfPremiumCard(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -6813,11 +6915,13 @@ fun RefusalDecisionModal(
     playerNickname: String,
     themeColor: Color,
     swapsRemaining: Int = 2,
+    allowSkip: Boolean = true,
+    penaltiesEnabled: Boolean = true,
     onSwapCard: () -> Unit,
     onTakeConsequence: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    val isSwapLocked = swapsRemaining <= 0
+    val isSwapLocked = !allowSkip || swapsRemaining <= 0
 
     androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
         Surface(
@@ -6862,45 +6966,55 @@ fun RefusalDecisionModal(
 
                 Spacer(modifier = Modifier.height(4.dp))
 
-                // Option 1: Swap Card
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = if (isSwapLocked) Color(0xFF1B1429) else Color(0xFF23183D),
-                    border = BorderStroke(
-                        1.5.dp,
-                        if (isSwapLocked) Color.Gray.copy(alpha = 0.3f) else Color(0xFF00E5FF)
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .clickable(enabled = !isSwapLocked) { onSwapCard() }
-                        .graphicsLayer { if (isSwapLocked) alpha = 0.5f }
-                        .testTag("refusal_swap_card")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                // Option 1: Swap Card (somente quando allowSkip = true)
+                if (allowSkip) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (isSwapLocked) Color(0xFF1B1429) else Color(0xFF23183D),
+                        border = BorderStroke(
+                            1.5.dp,
+                            if (isSwapLocked) Color.Gray.copy(alpha = 0.3f) else Color(0xFF00E5FF)
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable(enabled = !isSwapLocked) { onSwapCard() }
+                            .graphicsLayer { if (isSwapLocked) alpha = 0.5f }
+                            .testTag("refusal_swap_card")
                     ) {
-                        Text(if (isSwapLocked) "🔒" else "🎴", fontSize = 26.sp)
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (isSwapLocked) "PEDIR OUTRA CARTA (ESGOTADO)" else "PEDIR OUTRA CARTA (TROCAR)",
-                                fontWeight = FontWeight.Black,
-                                fontSize = 13.sp,
-                                color = if (isSwapLocked) Color.LightGray else Color.White
-                            )
-                            Text(
-                                text = if (isSwapLocked) "Limite de 2 trocas atingido nesta sessão!" else "Troca de carta sem castigo ($swapsRemaining/2 restantes)",
-                                fontSize = 11.sp,
-                                color = if (isSwapLocked) Color(0xFFFF5252) else SoftText,
-                                fontWeight = if (isSwapLocked) FontWeight.Bold else FontWeight.Normal
-                            )
+                        Row(
+                            modifier = Modifier.padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            Text(if (isSwapLocked) "🔒" else "🎴", fontSize = 26.sp)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (isSwapLocked) "PEDIR OUTRA CARTA (ESGOTADO)" else "PEDIR OUTRA CARTA (TROCAR)",
+                                    fontWeight = FontWeight.Black,
+                                    fontSize = 13.sp,
+                                    color = if (isSwapLocked) Color.LightGray else Color.White
+                                )
+                                Text(
+                                    text = if (isSwapLocked) "Limite de 2 trocas atingido nesta sessão!" else "Troca de carta sem castigo ($swapsRemaining/2 restantes)",
+                                    fontSize = 11.sp,
+                                    color = if (isSwapLocked) Color(0xFFFF5252) else SoftText,
+                                    fontWeight = if (isSwapLocked) FontWeight.Bold else FontWeight.Normal
+                                )
+                            }
                         }
                     }
+                } else {
+                    Text(
+                        text = "🚫 Pular/trocar carta está desativado nas regras desta partida.",
+                        fontSize = 11.sp,
+                        color = SoftText,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.testTag("refusal_skip_disabled_notice")
+                    )
                 }
 
-                // Option 2: Cumprir Consequência
+                // Option 2: Cumprir Consequência ou Passar sem Castigo
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = Color(0xFF2A1422),
@@ -6916,16 +7030,16 @@ fun RefusalDecisionModal(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        Text("🚨", fontSize = 26.sp)
+                        Text(if (penaltiesEnabled) "🚨" else "⏭️", fontSize = 26.sp)
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "CUMPRIR CONSEQUÊNCIA",
+                                text = if (penaltiesEnabled) "CUMPRIR CONSEQUÊNCIA" else "ENCERRAR TURNO SEM CASTIGO",
                                 fontWeight = FontWeight.Black,
                                 fontSize = 13.sp,
                                 color = Color(0xFFFF5252)
                             )
                             Text(
-                                text = "Assume a prenda sorteada pelo Mestre.",
+                                text = if (penaltiesEnabled) "Assume a prenda sorteada pelo Mestre." else "Punições desativadas nas regras desta partida.",
                                 fontSize = 11.sp,
                                 color = SoftText
                             )

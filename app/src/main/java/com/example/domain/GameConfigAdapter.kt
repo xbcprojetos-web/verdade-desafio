@@ -44,8 +44,8 @@ object GameConfigAdapter {
             }
         }
 
-        // Map rounds based on duration
-        val rounds = if (experienceConfig.durationMinutes <= 10) 5 else 10
+        // Política de partida contínua (Micro-Sprint 2.1 / 2.2.3): sem limite artificial de rodadas
+        val rounds = 0
 
         return GameSessionConfig(
             players = players,
@@ -104,7 +104,8 @@ object GameConfigAdapter {
             }
         }
 
-        val rounds = if (blueprint.estimatedDuration <= 15) 6 else 10
+        // Política de partida contínua (Micro-Sprint 2.1 / 2.2.3): sem limite artificial de rodadas
+        val rounds = 0
 
         return GameSessionConfig(
             players = players,

@@ -52,6 +52,9 @@ data class GameSessionConfig(
     val timeLimitSeconds: Int = 30,
     val penaltiesEnabled: Boolean = true,
     val rewardsEnabled: Boolean = true,
+    val allowSkip: Boolean = true,
+    val groupVoting: Boolean = false,
+    val randomOrder: Boolean = false,
     val gameplayMode: GameplayMode = GameplayMode.CASAL,
     val modeId: String? = null,
     val sessionProfile: String = "Equilibrado",
@@ -124,16 +127,35 @@ data class GameSession(
         get() = sessionCurrentEnergy
         set(value) { sessionCurrentEnergy = value }
 
+    fun orderedPlayers(): List<PlayerConfig> {
+        if (config.players.isEmpty()) return emptyList()
+        if (config.playerOrder.isEmpty()) return config.players
+        val playersById = config.players.associateBy { it.id }
+        val ordered = mutableListOf<PlayerConfig>()
+        val seenIds = mutableSetOf<String>()
+        config.playerOrder.forEach { id ->
+            val player = playersById[id]
+            if (player != null && seenIds.add(id)) {
+                ordered.add(player)
+            }
+        }
+        config.players.forEach { player ->
+            if (seenIds.add(player.id)) {
+                ordered.add(player)
+            }
+        }
+        return ordered
+    }
+
     val currentPlayer: PlayerConfig?
         get() {
-            if (config.players.isEmpty()) return null
-            val effectiveOrder = config.playerOrder.ifEmpty { config.players.map { it.id } }
-            val currentId = effectiveOrder[activeTurnIndex % effectiveOrder.size]
-            return config.players.find { it.id == currentId } ?: config.players.firstOrNull()
+            val ordered = orderedPlayers()
+            if (ordered.isEmpty()) return null
+            return ordered[activeTurnIndex % ordered.size]
         }
 
     val participants: List<Participant>
-        get() = config.players.map { p ->
+        get() = orderedPlayers().map { p ->
             Participant(
                 id = p.id,
                 nickname = p.nickname,

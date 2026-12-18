@@ -1,15 +1,19 @@
 package com.example
 
+import android.os.Looper
+import androidx.compose.runtime.snapshots.Snapshot
 import com.example.ui.gameengine.UniversalContentLibrary
 import com.example.ui.gameengine.ContentDirectorAI
 import com.example.ui.gameengine.ExperienceDirectorAI
 import com.example.ui.gameengine.ExperienceDesignSystem
 import com.example.ui.gameengine.ExperiencePackManager
+import org.junit.After
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.File
 import kotlin.random.Random
@@ -17,6 +21,13 @@ import kotlin.random.Random
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
 class PipelineSelectionAuditTest {
+
+    @After
+    fun tearDown() {
+        shadowOf(Looper.getMainLooper()).idle()
+        Snapshot.sendApplyNotifications()
+        shadowOf(Looper.getMainLooper()).idle()
+    }
 
     @Test
     fun executeAuditAndSimulation() {

@@ -350,16 +350,63 @@ object GameIdentityContract {
     }
 
     /**
+     * Matriz declarativa de capacidades de configuração por jogo canônico (Micro-Sprint 2.2.3).
+     * Fonte única de verdade para o Lobby, construção da sessão, motores e testes.
+     */
+    data class GameConfigCapabilities(
+        val gameId: String,
+        val supportsPenalties: Boolean,
+        val supportsAllowSkip: Boolean,
+        val supportsTimer: Boolean,
+        val supportsGroupVoting: Boolean,
+        val supportsRandomOrder: Boolean,
+        val supportsAuthorizedIntensity: Boolean = true,
+        val supportsAtmosphere: Boolean = true,
+        val isContinuous: Boolean = true
+    )
+
+    fun capabilitiesFor(gameId: String): GameConfigCapabilities {
+        return when (normalizeGameId(gameId)) {
+            CanonicalGameId.NEVER_HAVE_I_EVER -> GameConfigCapabilities(
+                gameId = CanonicalGameId.NEVER_HAVE_I_EVER,
+                supportsPenalties = true,
+                supportsAllowSkip = true,
+                supportsTimer = false,
+                supportsGroupVoting = false,
+                supportsRandomOrder = true
+            )
+            CanonicalGameId.DESIRE_AUCTION -> GameConfigCapabilities(
+                gameId = CanonicalGameId.DESIRE_AUCTION,
+                supportsPenalties = false,
+                supportsAllowSkip = false,
+                supportsTimer = false,
+                supportsGroupVoting = false,
+                supportsRandomOrder = true
+            )
+            else -> GameConfigCapabilities(
+                gameId = CanonicalGameId.TRUTH_OR_DARE,
+                supportsPenalties = true,
+                supportsAllowSkip = true,
+                supportsTimer = true,
+                supportsGroupVoting = true,
+                supportsRandomOrder = true
+            )
+        }
+    }
+
+    /**
      * Constrói um [GameSession] consistente a partir do contrato canônico de navegação.
      */
     fun createSessionFromContract(
         contract: MatchNavigationContract,
         isPremium: Boolean = PremiumManager.isPremiumUser(),
-        hostLevel: Int = PlayerProfileManager.statistics.value.level.coerceAtLeast(1)
+        hostLevel: Int = PlayerProfileManager.statistics.value.level.coerceAtLeast(1),
+        random: kotlin.random.Random = kotlin.random.Random.Default
     ): GameSession {
         val canonicalGame = contract.canonicalGameId
         val canonicalMode = contract.canonicalModeId
         val canonicalPack = normalizePackId(contract.packId, canonicalGame, canonicalMode)
+        val capabilities = capabilitiesFor(canonicalGame)
 
         val participantNames = contract.participants
             .map { it.trim() }
@@ -368,7 +415,7 @@ object GameIdentityContract {
 
         val players = participantNames.mapIndexed { idx, name ->
             PlayerConfig(
-                id = name,
+                id = "player_${idx + 1}",
                 name = name,
                 nickname = name,
                 gender = if (idx % 2 == 0) "Masculino" else "Feminino",
@@ -376,6 +423,23 @@ object GameIdentityContract {
                 playerLevel = if (idx == 0) hostLevel else 1
             )
         }
+
+        val effectiveRandomOrder = capabilities.supportsRandomOrder && contract.randomOrder
+        val baseOrder = players.map { it.id }
+        val resolvedPlayerOrder = if (effectiveRandomOrder && baseOrder.size > 1) {
+            baseOrder.shuffled(random)
+        } else {
+            baseOrder
+        }
+
+        val effectiveTimeLimitSeconds = if (capabilities.supportsTimer && contract.timerEnabled && contract.timeLimitSeconds > 0) {
+            contract.timeLimitSeconds
+        } else {
+            0
+        }
+        val effectivePenaltiesEnabled = capabilities.supportsPenalties && contract.penaltiesEnabled
+        val effectiveAllowSkip = capabilities.supportsAllowSkip && contract.allowSkip
+        val effectiveGroupVoting = capabilities.supportsGroupVoting && contract.groupVoting
 
         val gameplayMode = toGameplayMode(canonicalGame, canonicalMode, players.size)
         val safeIntensity = MatchProgressionPolicy.resolveAuthorizedIntensity(
@@ -387,12 +451,15 @@ object GameIdentityContract {
 
         val config = GameSessionConfig(
             players = players,
-            playerOrder = players.map { it.id },
-            whoStarts = players.first().id,
+            playerOrder = resolvedPlayerOrder,
+            whoStarts = resolvedPlayerOrder.first(),
             rounds = 0, // Partida contínua (Micro-Sprint 2.1)
-            timeLimitSeconds = if (contract.timerEnabled) contract.timeLimitSeconds else 0,
-            penaltiesEnabled = contract.penaltiesEnabled,
+            timeLimitSeconds = effectiveTimeLimitSeconds,
+            penaltiesEnabled = effectivePenaltiesEnabled,
             rewardsEnabled = true,
+            allowSkip = effectiveAllowSkip,
+            groupVoting = effectiveGroupVoting,
+            randomOrder = effectiveRandomOrder,
             gameplayMode = gameplayMode,
             modeId = canonicalMode,
             sessionProfile = contract.atmosphere,
@@ -431,7 +498,10 @@ object GameIdentityContract {
             atmosphere = session.config.sessionProfile,
             timeLimitSeconds = session.config.timeLimitSeconds,
             penaltiesEnabled = session.config.penaltiesEnabled,
-            timerEnabled = session.config.timeLimitSeconds > 0
+            allowSkip = session.config.allowSkip,
+            timerEnabled = session.config.timeLimitSeconds > 0,
+            groupVoting = session.config.groupVoting,
+            randomOrder = session.config.randomOrder
         )
     }
 
