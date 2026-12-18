@@ -194,7 +194,7 @@ fun GameLobbyScreen(
     var allowSkip by remember(canonicalGameId, lobbyNonce) { mutableStateOf(capabilities.supportsAllowSkip) }
     var timerEnabled by remember(canonicalGameId, lobbyNonce) { mutableStateOf(capabilities.supportsTimer) }
     var groupVoting by remember(canonicalGameId, lobbyNonce) { mutableStateOf(false) }
-    var randomOrder by remember(canonicalGameId, lobbyNonce) { mutableStateOf(true) }
+    var randomOrder by remember(canonicalGameId, lobbyNonce) { mutableStateOf(false) }
 
     // Tempo (Cronômetro)
     var selectedTimer by remember(canonicalGameId, lobbyNonce) {

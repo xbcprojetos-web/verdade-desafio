@@ -71,7 +71,8 @@ data class MatchNavigationContract(
     val allowSkip: Boolean = true,
     val timerEnabled: Boolean = true,
     val groupVoting: Boolean = false,
-    val randomOrder: Boolean = false
+    val randomOrder: Boolean = false,
+    val preservedPlayerOrder: List<String> = emptyList()
 ) {
     val canonicalGameId: String
         get() = GameIdentityContract.normalizeGameId(gameId)
@@ -426,10 +427,15 @@ object GameIdentityContract {
 
         val effectiveRandomOrder = capabilities.supportsRandomOrder && contract.randomOrder
         val baseOrder = players.map { it.id }
-        val resolvedPlayerOrder = if (effectiveRandomOrder && baseOrder.size > 1) {
-            baseOrder.shuffled(random)
-        } else {
-            baseOrder
+        val baseOrderSet = baseOrder.toSet()
+        val validPreservedOrder = contract.preservedPlayerOrder
+            .filter { it in baseOrderSet }
+            .distinct()
+            .takeIf { it.size == baseOrder.size }
+        val resolvedPlayerOrder = when {
+            validPreservedOrder != null -> validPreservedOrder
+            effectiveRandomOrder && baseOrder.size > 1 -> baseOrder.shuffled(random)
+            else -> baseOrder
         }
 
         val effectiveTimeLimitSeconds = if (capabilities.supportsTimer && contract.timerEnabled && contract.timeLimitSeconds > 0) {
@@ -489,6 +495,11 @@ object GameIdentityContract {
             activePackIds = session.config.activePackIds
         )
         val packId = normalizePackId(session.config.activePackIds.firstOrNull(), canonicalGame, canonicalMode)
+        val canonicalIdByOriginalId = session.config.players
+            .mapIndexed { idx, player -> player.id to "player_${idx + 1}" }
+            .toMap()
+        val preservedOrder = session.config.orderedPlayers()
+            .mapNotNull { player -> canonicalIdByOriginalId[player.id] }
         return MatchNavigationContract(
             gameId = canonicalGame,
             modeId = canonicalMode,
@@ -501,8 +512,18 @@ object GameIdentityContract {
             allowSkip = session.config.allowSkip,
             timerEnabled = session.config.timeLimitSeconds > 0,
             groupVoting = session.config.groupVoting,
-            randomOrder = session.config.randomOrder
+            randomOrder = session.config.randomOrder,
+            preservedPlayerOrder = preservedOrder
         )
+    }
+
+    /**
+     * Prepara um contrato para iniciar uma NOVA partida ("Jogar Novamente"),
+     * descartando eventual ordem congelada de retomada para que `randomOrder = true`
+     * sorteie uma nova ordem e `randomOrder = false` preserve a ordem de cadastro.
+     */
+    fun prepareReplayContract(contract: MatchNavigationContract): MatchNavigationContract {
+        return contract.copy(preservedPlayerOrder = emptyList())
     }
 
     /**

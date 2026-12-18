@@ -65,6 +65,26 @@ data class GameSessionConfig(
 ) {
     val isContinuous: Boolean
         get() = rounds <= 0
+
+    fun orderedPlayers(): List<PlayerConfig> {
+        if (players.isEmpty()) return emptyList()
+        if (playerOrder.isEmpty()) return players
+        val playersById = players.associateBy { it.id }
+        val ordered = mutableListOf<PlayerConfig>()
+        val seenIds = mutableSetOf<String>()
+        playerOrder.forEach { id ->
+            val player = playersById[id]
+            if (player != null && seenIds.add(id)) {
+                ordered.add(player)
+            }
+        }
+        players.forEach { player ->
+            if (seenIds.add(player.id)) {
+                ordered.add(player)
+            }
+        }
+        return ordered
+    }
 }
 
 // =========================================================================
@@ -127,25 +147,7 @@ data class GameSession(
         get() = sessionCurrentEnergy
         set(value) { sessionCurrentEnergy = value }
 
-    fun orderedPlayers(): List<PlayerConfig> {
-        if (config.players.isEmpty()) return emptyList()
-        if (config.playerOrder.isEmpty()) return config.players
-        val playersById = config.players.associateBy { it.id }
-        val ordered = mutableListOf<PlayerConfig>()
-        val seenIds = mutableSetOf<String>()
-        config.playerOrder.forEach { id ->
-            val player = playersById[id]
-            if (player != null && seenIds.add(id)) {
-                ordered.add(player)
-            }
-        }
-        config.players.forEach { player ->
-            if (seenIds.add(player.id)) {
-                ordered.add(player)
-            }
-        }
-        return ordered
-    }
+    fun orderedPlayers(): List<PlayerConfig> = config.orderedPlayers()
 
     val currentPlayer: PlayerConfig?
         get() {

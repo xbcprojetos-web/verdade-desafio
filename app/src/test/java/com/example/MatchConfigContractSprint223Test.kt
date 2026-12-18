@@ -389,4 +389,148 @@ class MatchConfigContractSprint223Test {
         assertEquals("Provocante", resolveNeverHaveIEverVibe("🔥 Sensual"))
         assertEquals("Casual", resolveNeverHaveIEverVibe("😂 Divertido"))
     }
+
+    @Test
+    fun randomOrderSessionPreservesExactOrderAcrossContractReconstructionAndResumeWithoutReshuffling() {
+        val participants = listOf("Ana", "Bruno", "Carlos", "Diego")
+        val initialContract = MatchNavigationContract(
+            gameId = CanonicalGameId.TRUTH_OR_DARE,
+            modeId = TruthOrDareModeId.GRUPO,
+            packId = "pack_party",
+            authorizedIntensity = 2,
+            participants = participants,
+            atmosphere = "🎉 Festa",
+            timeLimitSeconds = 45,
+            penaltiesEnabled = true,
+            allowSkip = true,
+            timerEnabled = true,
+            groupVoting = true,
+            randomOrder = true
+        )
+
+        // 1-2. Cria sessão com Ana, Bruno, Carlos e Diego aplicando ordem aleatória determinística
+        val originalSession = GameIdentityContract.createSessionFromContract(
+            contract = initialContract,
+            isPremium = false,
+            random = Random(2026)
+        )
+        val linearOrder = listOf("player_1", "player_2", "player_3", "player_4")
+        assertNotEquals(
+            "Seed determinística deve produzir ordem embaralhada distinta da linear",
+            linearOrder,
+            originalSession.config.playerOrder
+        )
+
+        // 3. Registra playerOrder, whoStarts e ordem efetiva dos jogadores
+        val originalPlayerOrder = originalSession.config.playerOrder.toList()
+        val originalWhoStarts = originalSession.config.whoStarts
+        val originalOrderedNames = originalSession.config.orderedPlayers().map { it.nickname }
+        assertEquals(originalPlayerOrder.first(), originalWhoStarts)
+        assertEquals(originalOrderedNames, originalSession.orderedPlayers().map { it.nickname })
+        assertEquals(originalWhoStarts, originalSession.currentPlayer?.id)
+
+        // 4. Gera MatchNavigationContract a partir da sessão
+        val extractedContract = GameIdentityContract.contractFromSession(originalSession)
+        assertTrue(extractedContract.randomOrder)
+        assertEquals(originalPlayerOrder, extractedContract.preservedPlayerOrder)
+
+        // 5A. Reconstrução direta via contrato usando seed diferente (prova ausência de novo embaralhamento)
+        val reconstructedFromContract = GameIdentityContract.createSessionFromContract(
+            contract = extractedContract,
+            isPremium = false,
+            random = Random(999999)
+        )
+        assertEquals(originalPlayerOrder, reconstructedFromContract.config.playerOrder)
+        assertEquals(originalWhoStarts, reconstructedFromContract.config.whoStarts)
+        assertEquals(originalOrderedNames, reconstructedFromContract.config.orderedPlayers().map { it.nickname })
+        assertEquals(originalWhoStarts, reconstructedFromContract.currentPlayer?.id)
+        assertTrue(reconstructedFromContract.config.randomOrder)
+
+        // 5B. Caminho real de Retomada na navegação (SessionPersistence -> SessionConstitution.activeSession -> contractFromSession)
+        SessionPersistence.saveActiveGameSession(context, originalSession)
+        val resumedSession = SessionPersistence.loadActiveGameSession(context)
+        assertNotNull(resumedSession)
+        SessionConstitution.activeSession = resumedSession
+        assertEquals(originalPlayerOrder, resumedSession!!.config.playerOrder)
+        assertEquals(originalWhoStarts, resumedSession.config.whoStarts)
+        assertEquals(originalOrderedNames, resumedSession.config.orderedPlayers().map { it.nickname })
+        assertEquals(originalWhoStarts, resumedSession.currentPlayer?.id)
+        assertTrue(resumedSession.config.randomOrder)
+
+        // Contrato sincronizado na retomada também preserva a ordem sem reembaralhar caso reconstruído
+        val syncedContract = GameIdentityContract.contractFromSession(resumedSession)
+        assertEquals(originalPlayerOrder, syncedContract.preservedPlayerOrder)
+        assertTrue(syncedContract.randomOrder)
+
+        val rebuiltFromSynced = GameIdentityContract.createSessionFromContract(
+            contract = syncedContract,
+            isPremium = false,
+            random = Random(777777)
+        )
+        assertEquals(originalPlayerOrder, rebuiltFromSynced.config.playerOrder)
+        assertEquals(originalWhoStarts, rebuiltFromSynced.config.whoStarts)
+        assertEquals(originalOrderedNames, rebuiltFromSynced.config.orderedPlayers().map { it.nickname })
+        assertEquals(originalWhoStarts, rebuiltFromSynced.currentPlayer?.id)
+    }
+
+    @Test
+    fun playAgainDrawsFreshOrderWhenRandomOrderEnabledAndPreservesRegistrationOrderWhenDisabled() {
+        val participants = listOf("Ana", "Bruno", "Carlos", "Diego")
+
+        // Cenário A: randomOrder = true — "Jogar Novamente" inicia NOVA partida e sorteia nova ordem
+        val randomMatch = GameIdentityContract.createSessionFromContract(
+            contract = MatchNavigationContract(
+                gameId = CanonicalGameId.TRUTH_OR_DARE,
+                modeId = TruthOrDareModeId.GRUPO,
+                participants = participants,
+                randomOrder = true
+            ),
+            isPremium = false,
+            random = Random(2026)
+        )
+        val resumedContract = GameIdentityContract.contractFromSession(randomMatch)
+        assertEquals(randomMatch.config.playerOrder, resumedContract.preservedPlayerOrder)
+
+        val replayContractRandom = GameIdentityContract.prepareReplayContract(resumedContract)
+        assertTrue(replayContractRandom.randomOrder)
+        assertTrue(replayContractRandom.preservedPlayerOrder.isEmpty())
+
+        // Seed distinta garante que uma nova ordem pode ser sorteada no replay (não fica presa à anterior)
+        val replayRandomSession = GameIdentityContract.createSessionFromContract(
+            contract = replayContractRandom,
+            isPremium = false,
+            random = Random(123456)
+        )
+        assertTrue(replayRandomSession.config.randomOrder)
+        assertNotEquals(
+            "Jogar Novamente com randomOrder=true deve permitir novo sorteio em nova partida",
+            randomMatch.config.playerOrder,
+            replayRandomSession.config.playerOrder
+        )
+        assertEquals(replayRandomSession.config.playerOrder.first(), replayRandomSession.config.whoStarts)
+        assertEquals(replayRandomSession.config.whoStarts, replayRandomSession.currentPlayer?.id)
+
+        // Cenário B: randomOrder = false — "Jogar Novamente" preserva exatamente a ordem de cadastro
+        val orderedMatch = GameIdentityContract.createSessionFromContract(
+            contract = MatchNavigationContract(
+                gameId = CanonicalGameId.TRUTH_OR_DARE,
+                modeId = TruthOrDareModeId.GRUPO,
+                participants = participants,
+                randomOrder = false
+            ),
+            isPremium = false
+        )
+        val replayContractOrdered = GameIdentityContract.prepareReplayContract(
+            GameIdentityContract.contractFromSession(orderedMatch)
+        )
+        val replayOrderedSession = GameIdentityContract.createSessionFromContract(
+            contract = replayContractOrdered,
+            isPremium = false,
+            random = Random(123456)
+        )
+        assertFalse(replayOrderedSession.config.randomOrder)
+        assertEquals(listOf("player_1", "player_2", "player_3", "player_4"), replayOrderedSession.config.playerOrder)
+        assertEquals("player_1", replayOrderedSession.config.whoStarts)
+        assertEquals(participants, replayOrderedSession.config.orderedPlayers().map { it.nickname })
+    }
 }

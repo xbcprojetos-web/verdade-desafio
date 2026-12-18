@@ -136,6 +136,33 @@ class MatchConfigEnginesUiSprint223Test {
     }
 
     @Test
+    fun lobbyDefaultsRandomOrderToFalsePreservingPreviousBehavior() {
+        var dispatched: MatchNavigationContract? = null
+
+        composeTestRule.setContent {
+            GameLobbyScreen(
+                selectedGameId = CanonicalGameId.TRUTH_OR_DARE,
+                selectedModeId = TruthOrDareModeId.CASAL,
+                enableAutoRoomCreation = false,
+                enablePulseAnimations = false,
+                onStartMatch = { _, _, _, _, _, _, _ -> },
+                onStartMatchContract = { dispatched = it },
+                onBack = {}
+            )
+        }
+
+        composeTestRule.onNodeWithTag("lobby_participant_input").performScrollTo().performTextInput("Ana")
+        composeTestRule.onNodeWithTag("lobby_add_participant_button").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("lobby_participant_input").performScrollTo().performTextInput("Bruno")
+        composeTestRule.onNodeWithTag("lobby_add_participant_button").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("btn_start_match_lobby").performScrollTo().performClick()
+
+        composeTestRule.waitForIdle()
+        assertNotNull(dispatched)
+        assertFalse(dispatched!!.randomOrder)
+    }
+
+    @Test
     fun lobbyDispatchesExactContractWhenRulesAreToggledOffAndOn() {
         var dispatched: MatchNavigationContract? = null
 
@@ -171,7 +198,7 @@ class MatchConfigEnginesUiSprint223Test {
         assertFalse(dispatched!!.timerEnabled)
         assertEquals(0, dispatched!!.timeLimitSeconds)
         assertTrue(dispatched!!.groupVoting)
-        assertFalse(dispatched!!.randomOrder)
+        assertTrue(dispatched!!.randomOrder)
     }
 
     @Test

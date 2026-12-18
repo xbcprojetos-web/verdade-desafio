@@ -428,7 +428,7 @@ class MainActivity : ComponentActivity() {
                                         vm.addXp(150)
                                     },
                                     onPlayAgain = {
-                                        val replayContract = vm.activeNavigationContract.value ?: completedSummary?.let {
+                                        val baseReplayContract = vm.activeNavigationContract.value ?: completedSummary?.let {
                                             com.example.domain.MatchNavigationContract(
                                                 gameId = it.gameId,
                                                 modeId = it.modeId,
@@ -441,6 +441,7 @@ class MainActivity : ComponentActivity() {
                                             gameId = vm.selectedGameId.value,
                                             modeId = vm.selectedModeId.value
                                         )
+                                        val replayContract = com.example.domain.GameIdentityContract.prepareReplayContract(baseReplayContract)
                                         val newSession = com.example.domain.GameIdentityContract.createSessionFromContract(replayContract)
                                         com.example.ui.gameengine.GameExperienceController.prepareExperience(
                                             com.example.domain.GameIdentityContract.experienceResolverKey(
