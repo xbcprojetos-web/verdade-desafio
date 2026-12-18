@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.PipelineSelectionAuditTest" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-12-18T22:42:49.582Z" hostname="localhost" time="10.953">
+  <properties/>
+  <testcase name="executeAuditAndSimulation" classname="com.example.PipelineSelectionAuditTest" time="10.95"/>
+  <system-out><![CDATA[Relatório gerado com sucesso!
+]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

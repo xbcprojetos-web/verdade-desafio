@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.WebGuestServerAndQrTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-12-18T22:43:03.772Z" hostname="localhost" time="0.17">
+  <properties/>
+  <testcase name="testProtocolParsesBothNativeAndHttpWebGuestUrls" classname="com.example.WebGuestServerAndQrTest" time="0.053"/>
+  <testcase name="testEndToEndIphoneSafariWebGuestFlow" classname="com.example.WebGuestServerAndQrTest" time="0.079"/>
+  <testcase name="testQrCodeMatrixGeneratorIsoCompliance" classname="com.example.WebGuestServerAndQrTest" time="0.034"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=utf-8"/>
+<meta http-equiv="x-ua-compatible" content="IE=edge"/>
+<title>Test results - backFromLobbyAndSwitchingGames_clearsStaleDraftAndPreventsStateLeak</title>
+<link href="../css/base-style.css" rel="stylesheet" type="text/css"/>
+<link href="../css/style.css" rel="stylesheet" type="text/css"/>
+<script src="../js/report.js" type="text/javascript"></script>
+</head>
+<body>
+<div id="content">
+<div class="breadcrumbs">
+<a class="breadcrumb" href="../index.html">all</a> &gt; 
+<a class="breadcrumb" href="index.html">com.example.GameIdentityNavigationSprint22Test</a> &gt; 
+<span class="breadcrumb">backFromLobbyAndSwitchingGames_clearsStaleDraftAndPreventsStateLeak</span>
+</div>
+<div class="tab-container">
+<ul class="tabLinks">
+<li>
+<a class="successGroup" href="#">Gradle Test Run :app:testDebugUnitTest</a>
+</li>
+</ul>
+<div class="tab">
+<h2>Gradle Test Run :app:testDebugUnitTest</h2>
+<h1>backFromLobbyAndSwitchingGames_clearsStaleDraftAndPreventsStateLeak</h1>
+<div class="tab-container">
+<ul class="tabLinks">
+<li>
+<a class="" href="#">summary</a>
+</li>
+<li>
+<a class="" href="#">error output</a>
+</li>
+</ul>
+<div class="tab">
+<h2>summary</h2>
+<div>
+<div class="summary">
+<table>
+<tr>
+<td>
+<div class="summaryGroup">
+<table>
+<tr>
+<td>
+<div class="infoBox">
+<div class="counter">1</div>
+<p>tests</p>
+</div>
+</td>
+<td>
+<div class="infoBox">
+<div class="counter">0</div>
+<p>failures</p>
+</div>
+</td>
+<td>
+<div class="infoBox">
+<div class="counter">0</div>
+<p>skipped</p>
+</div>
+</td>
+<td>
+<div class="infoBox duration">
+<div class="counter">0.073s</div>
+<p>duration</p>
+</div>
+</td>
+</tr>
+</table>
+</div>
+</td>
+<td>
+<div class="infoBox success successRate">
+<div class="percent">100%</div>
+<p>successful</p>
+</div>
+</td>
+</tr>
+</table>
+</div>
+</div>
+</div>
+<div class="tab">
+<h2>error output</h2>
+<span class="code">
+<pre id="root-0-test-stderr-backFromLobbyAndSwitchingGames_clearsStaleDraftAndPreventsStateLeak">Exception in thread &quot;SDK 36 Main Thread @coroutine#6&quot; java.lang.IllegalStateException: Cannot perform this operation because the connection pool has been closed.
+	at android.database.sqlite.SQLiteConnectionPool.throwIfClosedLocked(SQLiteConnectionPool.java:1110)
+	at android.database.sqlite.SQLiteConnectionPool.waitForConnection(SQLiteConnectionPool.java:723)
+	at android.database.sqlite.SQLiteConnectionPool.acquireConnection(SQLiteConnectionPool.java:406)
+	at android.database.sqlite.SQLiteSession.acquireConnection(SQLiteSession.java:931)
+	at android.database.sqlite.SQLiteSession.executeForCursorWindow(SQLiteSession.java:871)
+	at android.database.sqlite.SQLiteQuery.fillWindow(SQLiteQuery.java:62)
+	at android.database.sqlite.SQLiteCursor.fillWindow(SQLiteCursor.java:145)
+	at android.database.sqlite.SQLiteCursor.getCount(SQLiteCursor.java:132)
+	at android.database.AbstractCursor.moveToPosition(AbstractCursor.java:252)
+	at android.database.AbstractCursor.moveToNext(AbstractCursor.java:301)
+	at androidx.room.driver.SupportSQLiteStatement$SupportAndroidSQLiteStatement.step(SupportSQLiteStatement.android.kt:183)
+	at com.example.data.db.RelationshipDao_Impl.getProfileDirect$lambda$5(RelationshipDao_Impl.kt:197)
+	at androidx.room.util.DBUtil__DBUtil_androidKt$performSuspending$lambda$1$$inlined$internalPerform$1.invokeSuspend(DBUtil.kt:68)
+	at androidx.room.util.DBUtil__DBUtil_androidKt$performSuspending$lambda$1$$inlined$internalPerform$1.invoke(DBUtil.kt)
+	at androidx.room.driver.SupportSQLiteConnectionPool.useConnection(SupportSQLiteConnectionPool.android.kt:42)
+	at androidx.room.RoomConnectionManager.useConnection(RoomConnectionManager.android.kt:126)
+	at androidx.room.RoomDatabase.useConnection$room_runtime_release(RoomDatabase.android.kt:588)
+	at androidx.room.util.DBUtil__DBUtil_androidKt$performSuspending$$inlined$compatCoroutineExecute$DBUtil__DBUtil_androidKt$1.invokeSuspend(DBUtil.android.kt:109)
+	at _COROUTINE._BOUNDARY._(CoroutineDebugging.kt:42)
+	at androidx.room.util.DBUtil__DBUtil_androidKt.performSuspending(DBUtil.android.kt:247)
+	at com.example.data.repository.RelationshipRepository.seedDatabase(RelationshipRepository.kt:101)
+	at com.example.ui.viewmodel.RelationshipViewModel$1.invokeSuspend(RelationshipViewModel.kt:201)
+	Suppressed: kotlinx.coroutines.internal.DiagnosticCoroutineContextException: [CoroutineId(6), &quot;coroutine#6&quot;:StandaloneCoroutine{Cancelling}@1ff63222, Dispatchers.Main.immediate]
+Caused by: java.lang.IllegalStateException: Cannot perform this operation because the connection pool has been closed.
+	at android.database.sqlite.SQLiteConnectionPool.throwIfClosedLocked(SQLiteConnectionPool.java:1110)
+	at android.database.sqlite.SQLiteConnectionPool.waitForConnection(SQLiteConnectionPool.java:723)
+	at android.database.sqlite.SQLiteConnectionPool.acquireConnection(SQLiteConnectionPool.java:406)
+	at android.database.sqlite.SQLiteSession.acquireConnection(SQLiteSession.java:931)
+	at android.database.sqlite.SQLiteSession.executeForCursorWindow(SQLiteSession.java:871)
+	at android.database.sqlite.SQLiteQuery.fillWindow(SQLiteQuery.java:62)
+	at android.database.sqlite.SQLiteCursor.fillWindow(SQLiteCursor.java:145)
+	at android.database.sqlite.SQLiteCursor.getCount(SQLiteCursor.java:132)
+	at android.database.AbstractCursor.moveToPosition(AbstractCursor.java:252)
+	at android.database.AbstractCursor.moveToNext(AbstractCursor.java:301)
+	at androidx.room.driver.SupportSQLiteStatement$SupportAndroidSQLiteStatement.step(SupportSQLiteStatement.android.kt:183)
+	at com.example.data.db.RelationshipDao_Impl.getProfileDirect$lambda$5(RelationshipDao_Impl.kt:197)
+	at androidx.room.util.DBUtil__DBUtil_androidKt$performSuspending$lambda$1$$inlined$internalPerform$1.invokeSuspend(DBUtil.kt:68)
+	at androidx.room.util.DBUtil__DBUtil_androidKt$performSuspending$lambda$1$$inlined$internalPerform$1.invoke(DBUtil.kt)
+	at androidx.room.driver.SupportSQLiteConnectionPool.useConnection(SupportSQLiteConnectionPool.android.kt:42)
+	at androidx.room.RoomConnectionManager.useConnection(RoomConnectionManager.android.kt:126)
+	at androidx.room.RoomDatabase.useConnection$room_runtime_release(RoomDatabase.android.kt:588)
+	at androidx.room.util.DBUtil__DBUtil_androidKt$performSuspending$$inlined$compatCoroutineExecute$DBUtil__DBUtil_androidKt$1.invokeSuspend(DBUtil.android.kt:109)
+	at kotlin.coroutines.jvm.internal.BaseContinuationImpl.resumeWith(ContinuationImpl.kt:33)
+	at kotlinx.coroutines.DispatchedTask.run(DispatchedTask.kt:100)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1144)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:642)
+	at java.base/java.lang.Thread.run(Thread.java:1583)
+Caused by: java.lang.Exception: SQLiteConnectionPool.close()
+	at android.database.sqlite.SQLiteConnectionPool.$$robo$$android_database_sqlite_SQLiteConnectionPool$dispose(SQLiteConnectionPool.java:274)
+	at android.database.sqlite.SQLiteConnectionPool.dispose(SQLiteConnectionPool.java)
+	at android.database.sqlite.SQLiteConnectionPool.$$robo$$android_database_sqlite_SQLiteConnectionPool$close(SQLiteConnectionPool.java:254)
+	at android.database.sqlite.SQLiteConnectionPool.close(SQLiteConnectionPool.java)
+	at android.database.sqlite.SQLiteDatabase.$$robo$$android_database_sqlite_SQLiteDatabase$dispose(SQLiteDatabase.java:559)
+	at android.database.sqlite.SQLiteDatabase.dispose(SQLiteDatabase.java)
+	at android.database.sqlite.SQLiteDatabase.$$robo$$android_database_sqlite_SQLiteDatabase$onAllReferencesReleased(SQLiteDatabase.java:536)
+	at android.database.sqlite.SQLiteDatabase.onAllReferencesReleased(SQLiteDatabase.java)
+	at android.database.sqlite.SQLiteClosable.$$robo$$android_database_sqlite_SQLiteClosable$releaseReference(SQLiteClosable.java:92)
+	at android.database.sqlite.SQLiteClosable.releaseReference(SQLiteClosable.java)
+	at android.database.sqlite.SQLiteDatabase.$$robo$$android_database_sqlite_SQLiteDatabase$rawQueryWithFactory(SQLiteDatabase.java:1854)
+	at android.database.sqlite.SQLiteDatabase.rawQueryWithFactory(SQLiteDatabase.java)
+	at android.database.sqlite.SQLiteDatabase.$$robo$$android_database_sqlite_SQLiteDatabase$rawQueryWithFactory(SQLiteDatabase.java:1823)
+	at android.database.sqlite.SQLiteDatabase.rawQueryWithFactory(SQLiteDatabase.java)
+	at androidx.sqlite.db.framework.FrameworkSQLiteDatabase.query(FrameworkSQLiteDatabase.android.kt:179)
+	at androidx.room.driver.SupportSQLiteStatement$SupportAndroidSQLiteStatement.ensureCursor(SupportSQLiteStatement.android.kt:241)
+	at androidx.room.driver.SupportSQLiteStatement$SupportAndroidSQLiteStatement.getColumnCount(SupportSQLiteStatement.android.kt:160)
+	at androidx.room.util.SQLiteStatementUtil__StatementUtilKt.columnIndexOfCommon(StatementUtil.kt:51)
+	at androidx.room.util.SQLiteStatementUtil.columnIndexOfCommon(Unknown Source)
+	at androidx.room.util.SQLiteStatementUtil__StatementUtil_androidKt.columnIndexOf(StatementUtil.android.kt:31)
+	at androidx.room.util.SQLiteStatementUtil.columnIndexOf(Unknown Source)
+	at androidx.room.util.SQLiteStatementUtil__StatementUtilKt.getColumnIndexOrThrow(StatementUtil.kt:33)
+	at androidx.room.util.SQLiteStatementUtil.getColumnIndexOrThrow(Unknown Source)
+	at com.example.data.db.RelationshipDao_Impl.getProfileDirect$lambda$5(RelationshipDao_Impl.kt:187)
+	at androidx.room.util.DBUtil__DBUtil_androidKt$performSuspending$lambda$1$$inlined$internalPerform$1.invokeSuspend(DBUtil.kt:68)
+	at androidx.room.util.DBUtil__DBUtil_androidKt$performSuspending$lambda$1$$inlined$internalPerform$1.invoke(DBUtil.kt)
+	... 10 more
+</pre>
+<button class="clipboard-copy-btn" aria-label="Copy to clipboard" data-copy-element-id="root-0-test-stderr-backFromLobbyAndSwitchingGames_clearsStaleDraftAndPreventsStateLeak">Copy</button>
+</span>
+</div>
+</div>
+</div>
+</div>
+<div id="footer">
+<p>
+<div>
+<label class="hidden" id="label-for-line-wrapping-toggle" for="line-wrapping-toggle">Wrap lines
+<input id="line-wrapping-toggle" type="checkbox" autocomplete="off"/>
+</label>
+</div>Generated by 
+<a href="https://www.gradle.org">Gradle 9.3.1</a> at Dec 18, 2026, 10:43:04 PM</p>
+</div>
+</div>
+</body>
+</html>

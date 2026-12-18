@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.GameModalityAndLobbyComprehensiveTest" tests="13" skipped="0" failures="0" errors="0" timestamp="2026-12-18T22:42:37.719Z" hostname="localhost" time="1.38">
+  <properties/>
+  <testcase name="testLobbyGuestJoinAndReadyStateToggle" classname="com.example.GameModalityAndLobbyComprehensiveTest" time="0.06"/>
+  <testcase name="testGrammarAndPhrasingEnsureVerdadeFormat" classname="com.example.GameModalityAndLobbyComprehensiveTest" time="0.036"/>
+  <testcase name="testPremiumManagerLockRules" classname="com.example.GameModalityAndLobbyComprehensiveTest" time="0.032"/>
+  <testcase name="testLobbyQRPayloadFormat" classname="com.example.GameModalityAndLobbyComprehensiveTest" time="0.056"/>
+  <testcase name="testMechanicsEngineTruthAndDareConvenienceMethods" classname="com.example.GameModalityAndLobbyComprehensiveTest" time="0.334"/>
+  <testcase name="testTruthGenerationAcrossAllIntensitiesAndAtmospheres" classname="com.example.GameModalityAndLobbyComprehensiveTest" time="0.38"/>
+  <testcase name="testDareGenerationAcrossAllIntensitiesAndAtmospheres" classname="com.example.GameModalityAndLobbyComprehensiveTest" time="0.284"/>
+  <testcase name="testUniversalContentLibraryIntegrity" classname="com.example.GameModalityAndLobbyComprehensiveTest" time="0.027"/>
+  <testcase name="testLocalRoomSyncEngineCreationAndPIN" classname="com.example.GameModalityAndLobbyComprehensiveTest" time="0.029"/>
+  <testcase name="testLobbyPacksAndDynamicExperiencePreparation" classname="com.example.GameModalityAndLobbyComprehensiveTest" time="0.035"/>
+  <testcase name="testAllGameModalitiesInRegistry" classname="com.example.GameModalityAndLobbyComprehensiveTest" time="0.033"/>
+  <testcase name="testLobbySettingsUpdateSync" classname="com.example.GameModalityAndLobbyComprehensiveTest" time="0.034"/>
+  <testcase name="testPlayBillingProductIdentifiers" classname="com.example.GameModalityAndLobbyComprehensiveTest" time="0.029"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

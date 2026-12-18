@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.ContentDistributionSprint2Test" tests="8" skipped="0" failures="0" errors="0" timestamp="2026-12-18T22:42:14.332Z" hostname="localhost" time="15.377">
+  <properties/>
+  <testcase name="testUniversalContentLibraryQueryStrictCycleAndReshuffle" classname="com.example.ContentDistributionSprint2Test" time="7.347"/>
+  <testcase name="testPlayerTargetingAndMetadataSeparationInDynamicPromptEngine" classname="com.example.ContentDistributionSprint2Test" time="0.109"/>
+  <testcase name="testExactCardPresentationWithoutUnwantedAutoPrefix" classname="com.example.ContentDistributionSprint2Test" time="2.304"/>
+  <testcase name="testStrictFilteringByGameModeFamilyPackAndIntensity" classname="com.example.ContentDistributionSprint2Test" time="1.278"/>
+  <testcase name="testNoRepetitionAcrossEntireCompatiblePoolInSingleMatch" classname="com.example.ContentDistributionSprint2Test" time="2.454"/>
+  <testcase name="testExhaustionReshufflesCleanlyWithoutImmediateBackToBackRepeat" classname="com.example.ContentDistributionSprint2Test" time="0.17"/>
+  <testcase name="testMatchRestartPreservesCrossMatchHistory" classname="com.example.ContentDistributionSprint2Test" time="0.834"/>
+  <testcase name="testZeroIdCollisionsAndExactInventoryAudit" classname="com.example.ContentDistributionSprint2Test" time="0.469"/>
+  <system-out><![CDATA[=== SPRINT 2.0 INVENTORY AUDIT ===
+TOTAL_DECLARED=501
+TOTAL_REGISTERED_UNIQUE_IDS=501
+ID_COLLISIONS=0
+EXACT_TEXT_DUPLICATES_SKIPPED=0
+NEAR_DUPLICATE_PAIRS_GE_055=3
+  SIMILAR [0.71]: BP01_TRUTH_014 ('[PLAYER], qual foi o momento mais marcante em que você percebeu que es') <-> TRUTH_0101 ('[PLAYER], qual foi o exato momento em que você percebeu que estava com')
+  SIMILAR [0.64]: DARE_3003 ('[PLAYER], deslize a mão suavemente pela cintura de [TARGET] e puxe-o(a') <-> DARE_0308 ('[PLAYER], deslize a mão pela cintura de [TARGET] e puxe-o(a) com vonta')
+  SIMILAR [0.58]: DARE_1004 ('[PLAYER], cante o refrão de uma música brega famosa olhando nos olhos ') <-> DARE_0106 ('[PLAYER], cante o refrão de uma música romântica brega olhando nos olh')
+BY_CATEGORY={Ação Adulta=112, Ação Física=44, Ação Romântica=17, Ação Sensual=33, Carta Especial=13, Castigo=13, Eu Nunca=30, Evento=13, Mini-Game=4, Narrativa=1, Pergunta=181, Power-Up=1, Quebra-Gelo=1, Recompensa=13, Você Prefere=25}
+BY_INTENSITY={1=106, 2=109, 3=84, 4=76, 5=126}
+USABLE[CASAL][VERDADE]: L1=40,L2=81,L3=124,L4=166,L5=206
+USABLE[CASAL][DESAFIO]: L1=30,L2=61,L3=94,L4=124,L5=206
+USABLE[CASAL][CAOS]: L1=37,L2=69,L3=102,L4=132,L5=214
+USABLE[CASAL][EU_NUNCA]: L1=7,L2=16,L3=22,L4=26,L5=30
+USABLE[GRUPO][VERDADE]: L1=23,L2=39,L3=45,L4=47,L5=48
+USABLE[GRUPO][DESAFIO]: L1=15,L2=24,L3=25,L4=26,L5=27
+USABLE[GRUPO][CAOS]: L1=21,L2=41,L3=43,L4=44,L5=45
+USABLE[GRUPO][EU_NUNCA]: L1=5,L2=12,L3=17,L4=19,L5=20
+USABLE[FESTA][VERDADE]: L1=23,L2=39,L3=45,L4=47,L5=48
+USABLE[FESTA][DESAFIO]: L1=15,L2=24,L3=25,L4=26,L5=27
+USABLE[FESTA][CAOS]: L1=21,L2=41,L3=43,L4=44,L5=45
+USABLE[FESTA][EU_NUNCA]: L1=5,L2=12,L3=17,L4=19,L5=20
+STANDALONE_AUCTION_TOTAL=19
+STANDALONE_MINI_CHALLENGES=12
+=== END SPRINT 2.0 INVENTORY AUDIT ===
+]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

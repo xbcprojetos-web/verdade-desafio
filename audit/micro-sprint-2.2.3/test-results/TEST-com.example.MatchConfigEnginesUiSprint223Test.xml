@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.MatchConfigEnginesUiSprint223Test" tests="13" skipped="0" failures="0" errors="0" timestamp="2026-12-18T22:42:46.467Z" hostname="localhost" time="3.109">
+  <properties/>
+  <testcase name="neverHaveIEverEngineShowsSkipButtonWhenAllowSkipEnabled" classname="com.example.MatchConfigEnginesUiSprint223Test" time="0.207"/>
+  <testcase name="lobbyDispatchesExactContractWhenRulesAreToggledOffAndOn" classname="com.example.MatchConfigEnginesUiSprint223Test" time="0.837"/>
+  <testcase name="mechanicsEnginePlayerActionShowsActiveTimerWhenConfigured" classname="com.example.MatchConfigEnginesUiSprint223Test" time="0.215"/>
+  <testcase name="lobbyShowsAllSupportedControlsForTruthOrDareAndRemovesDecorativeInfiniteRoundsSwitch" classname="com.example.MatchConfigEnginesUiSprint223Test" time="0.329"/>
+  <testcase name="desireAuctionEngineRespectsPlayerOrderAtmosphereAndAuthorizedIntensity" classname="com.example.MatchConfigEnginesUiSprint223Test" time="0.232"/>
+  <testcase name="neverHaveIEverEngineRespectsPlayerOrderAtmosphereAllowSkipFalseAndPenaltiesDisabled" classname="com.example.MatchConfigEnginesUiSprint223Test" time="0.145"/>
+  <testcase name="mechanicsEngineResultProcessingRespectsGroupVotingFlag" classname="com.example.MatchConfigEnginesUiSprint223Test" time="0.095"/>
+  <testcase name="lobbyHidesUnsupportedTimerAndGroupVotingForNeverHaveIEver" classname="com.example.MatchConfigEnginesUiSprint223Test" time="0.18"/>
+  <testcase name="mechanicsEngineRefusalModalRespectsAllowSkipAndPenaltiesDisabled" classname="com.example.MatchConfigEnginesUiSprint223Test" time="0.166"/>
+  <testcase name="mechanicsEngineResultProcessingHidesGroupVotingWhenDisabled" classname="com.example.MatchConfigEnginesUiSprint223Test" time="0.08"/>
+  <testcase name="lobbyHidesUnsupportedRulesAndTimerCardForDesireAuction" classname="com.example.MatchConfigEnginesUiSprint223Test" time="0.186"/>
+  <testcase name="mechanicsEnginePlayerActionDisablesTimerWhenTimeLimitZero" classname="com.example.MatchConfigEnginesUiSprint223Test" time="0.089"/>
+  <testcase name="lobbyDefaultsRandomOrderToFalsePreservingPreviousBehavior" classname="com.example.MatchConfigEnginesUiSprint223Test" time="0.339"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>
