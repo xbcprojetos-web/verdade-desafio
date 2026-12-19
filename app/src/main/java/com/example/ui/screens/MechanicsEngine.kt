@@ -664,6 +664,110 @@ fun MechanicsEngine(
     }
     val isPremiumUser by PremiumManager.isPremium.collectAsState()
     var showEndMatchConfirmation by remember { mutableStateOf(false) }
+    var hasEmittedFinish by remember(gameSession, session) { mutableStateOf(false) }
+
+    LaunchedEffect(currentScreen, gameSession, session) {
+        if (currentScreen == "play") {
+            (gameSession ?: session)?.markMatchStarted()
+        }
+    }
+
+    fun computeMechanicsCompletedRounds(targetSession: GameSession): Int {
+        val totalActions = targetSession.historyAcceptedCount + targetSession.historySkippedCount
+        if (totalActions <= 0) return 0
+        val orderSize = targetSession.orderedPlayers().size.coerceAtLeast(1)
+        return (totalActions + orderSize - 1) / orderSize
+    }
+
+    fun creditMechanicsXp(targetSession: GameSession, amount: Int) {
+        if (amount > 0) {
+            onAddXp(amount)
+            targetSession.recordXpEarned(amount)
+        }
+    }
+
+    fun buildMechanicsGameStats(targetSession: GameSession): com.example.ui.gameengine.GameStats {
+        val accepted = targetSession.historyAcceptedCount.coerceAtLeast(0)
+        val refused = targetSession.historySkippedCount.coerceAtLeast(0)
+        val totalActions = accepted + refused
+        val completedRounds = computeMechanicsCompletedRounds(targetSession)
+        targetSession.completedRoundsCount = completedRounds
+        val durationSeconds = targetSession.elapsedDurationSeconds()
+
+        val standings = if (totalActions <= 0) {
+            emptyList()
+        } else {
+            targetSession.orderedPlayers().map { p ->
+                val pts = targetSession.scores[p.id] ?: 0
+                val ok = targetSession.successesCount[p.id] ?: 0
+                val ref = targetSession.refusalsCount[p.id] ?: 0
+                com.example.ui.gameengine.PlayerMatchStanding(
+                    playerId = p.id,
+                    nickname = p.nickname.ifBlank { p.name },
+                    score = pts,
+                    primaryCount = ok,
+                    secondaryCount = ref,
+                    detailLabel = "$pts pts · $ok aceitas · $ref recusas"
+                )
+            }.sortedWith(
+                compareByDescending<com.example.ui.gameengine.PlayerMatchStanding> { it.score }
+                    .thenByDescending { it.primaryCount }
+            )
+        }
+
+        val chaosEvents = maxOf(
+            targetSession.chaosCompletedCount,
+            targetSession.chaosTriggers.values.sum()
+        )
+
+        return com.example.ui.gameengine.GameStats(
+            timePlayedSeconds = durationSeconds,
+            wins = accepted,
+            maxScore = standings.firstOrNull()?.score ?: 0,
+            hasExplicitMetrics = true,
+            roundsCompleted = completedRounds,
+            actionsCompleted = totalActions,
+            primaryPositiveCount = accepted,
+            secondaryCount = refused,
+            xpEarned = targetSession.sessionXpEarned.coerceAtLeast(0),
+            playerStandings = standings,
+            truthOrDareStats = com.example.ui.gameengine.TruthOrDareMatchStats(
+                truthsCompleted = targetSession.truthsCompletedCount.coerceAtLeast(0),
+                daresCompleted = targetSession.daresCompletedCount.coerceAtLeast(0),
+                chaosCompleted = chaosEvents.coerceAtLeast(0),
+                acceptedCount = accepted,
+                refusedCount = refused
+            )
+        )
+    }
+
+    fun finishMechanicsMatch(targetSession: GameSession?) {
+        if (hasEmittedFinish || targetSession?.isFinished == true) return
+        hasEmittedFinish = true
+        val resolvedSession = targetSession ?: gameSession ?: session
+        val stats = if (resolvedSession != null) {
+            // Preserva activeSession até que onFinishGame construa o CompletedMatchSummary
+            com.example.ui.gameengine.SessionConstitution.activeSession = resolvedSession
+            buildMechanicsGameStats(resolvedSession)
+        } else {
+            com.example.ui.gameengine.GameStats(hasExplicitMetrics = true)
+        }
+
+        com.example.ui.gameengine.GameMasterAI.resetSession()
+        com.example.ui.gameengine.ExperienceDirectorAI.resetDirector(3f)
+        com.example.ui.gameengine.ContentDirectorAI.resetDirector()
+
+        if (onFinishGame != null) {
+            onFinishGame.invoke(stats)
+            resolvedSession?.isFinished = true
+        } else {
+            com.example.domain.SessionPersistence.clearActiveGameSession(mechanicsContext)
+            com.example.ui.gameengine.SessionConstitution.activeSession = null
+            resolvedSession?.isFinished = true
+            currentScreen = "summary"
+        }
+    }
+
     var selectedPlayer by remember { mutableStateOf<Participant?>(null) }
     var targetPlayer by remember { mutableStateOf<Participant?>(null) }
     var lastSelectedPlayerId by remember { mutableStateOf<String?>(null) }
@@ -769,14 +873,14 @@ fun MechanicsEngine(
                         wasPunished = penaltiesEnabled
                     )
 
-                    gameSession?.let { gs ->
-                        gs.historySkippedCount++
-                        val playerConfig = gs.config.players.find { player ->
-                            player.id == pActive.id || player.name.lowercase() == pActive.nickname.lowercase() || player.nickname.lowercase() == pActive.nickname.lowercase()
-                        }
-                        playerConfig?.let { pc ->
-                            GameMasterAI.triggerReactionComment(gs, pc, false, turnActionSelected ?: "")
-                        }
+                    activeSessionState.historySkippedCount++
+                    activeSessionState.completedTurnsCount++
+                    activeSessionState.completedRoundsCount = computeMechanicsCompletedRounds(activeSessionState)
+                    val playerConfig = activeSessionState.config.players.find { player ->
+                        player.id == pActive.id || player.name.lowercase() == pActive.nickname.lowercase() || player.nickname.lowercase() == pActive.nickname.lowercase()
+                    }
+                    playerConfig?.let { pc ->
+                        GameMasterAI.triggerReactionComment(activeSessionState, pc, false, turnActionSelected ?: "")
                     }
                 }
                 setRoundState(RoundState.RESULT_PROCESSING)
@@ -3484,13 +3588,7 @@ fun MechanicsEngine(
                                 onDismiss = { showEndMatchDialog = false },
                                 onConfirmEnd = {
                                     showEndMatchDialog = false
-                                    com.example.domain.SessionPersistence.clearActiveGameSession(mechanicsContext)
-                                    onFinishGame?.invoke(
-                                        com.example.ui.gameengine.GameStats(
-                                            timePlayedSeconds = 120L,
-                                            wins = activeSession.historyAcceptedCount
-                                        )
-                                    )
+                                    finishMechanicsMatch(activeSession)
                                 }
                             )
                         }
@@ -3502,7 +3600,7 @@ fun MechanicsEngine(
                                 com.example.ui.gameengine.MiniChallengeCardOverlay(
                                     challenge = challenge,
                                     onComplete = { xp ->
-                                        onAddXp(xp)
+                                        creditMechanicsXp(activeSession, xp)
                                         activeMiniChallenge = null
                                         roundFeedbackMessage = "🎉 Mini Desafio Concluído! +$xp XP"
                                         roundFeedbackIcon = "⭐"
@@ -3589,7 +3687,9 @@ fun MechanicsEngine(
                         val isRoletaStage = activeRoundState == RoundState.SELECTING_PLAYER || activeRoundState == RoundState.WAITING_ROUND
                         GameTableSurface(
                             moodName = selectedClima,
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f),
                             showRedSpotlight = isRoletaStage
                         ) {
                             AnimatedContent(
@@ -3944,18 +4044,26 @@ fun MechanicsEngine(
                                         onComplete = {
                                             userVotedOutcome = "completou"
                                             val xp = RewardSystem.calculateXp(
-                                                activeSession.baseIntensity, 
-                                                activeSession.matchStyle, 
+                                                activeSession.baseIntensity,
+                                                activeSession.matchStyle,
                                                 isChaosEventActive
                                             )
                                             earnedXpThisTurn = xp
-                                            onAddXp(xp)
+                                            creditMechanicsXp(activeSession, xp)
                                             showXpPopup = true
-                                            
+
                                             val pId = selectedPlayer!!.id
                                             activeSession.scores[pId] = (activeSession.scores[pId] ?: 0) + xp
                                             activeSession.successesCount[pId] = (activeSession.successesCount[pId] ?: 0) + 1
-                                            
+                                            activeSession.historyAcceptedCount++
+                                            activeSession.completedTurnsCount++
+                                            when (turnActionSelected) {
+                                                "truth" -> activeSession.truthsCompletedCount++
+                                                "dare" -> activeSession.daresCompletedCount++
+                                                "chaos" -> activeSession.chaosCompletedCount++
+                                            }
+                                            activeSession.completedRoundsCount = computeMechanicsCompletedRounds(activeSession)
+
                                             com.example.ui.gameengine.ExperienceDirectorAI.registerGameAction(
                                                 playerId = selectedPlayer!!.id,
                                                 playerName = selectedPlayer!!.nickname,
@@ -3964,16 +4072,13 @@ fun MechanicsEngine(
                                                 wasPunished = false
                                             )
 
-                                            gameSession?.let { gs ->
-                                                gs.historyAcceptedCount++
-                                                val playerConfig = gs.config.players.find { player ->
-                                                    player.id == selectedPlayer!!.id || player.name.lowercase() == selectedPlayer!!.nickname.lowercase() || player.nickname.lowercase() == selectedPlayer!!.nickname.lowercase()
-                                                }
-                                                playerConfig?.let { pc ->
-                                                    GameMasterAI.triggerReactionComment(gs, pc, true, turnActionSelected ?: "")
-                                                }
+                                            val playerConfig = activeSession.config.players.find { player ->
+                                                player.id == selectedPlayer!!.id || player.name.lowercase() == selectedPlayer!!.nickname.lowercase() || player.nickname.lowercase() == selectedPlayer!!.nickname.lowercase()
                                             }
-                                            
+                                            playerConfig?.let { pc ->
+                                                GameMasterAI.triggerReactionComment(activeSession, pc, true, turnActionSelected ?: "")
+                                            }
+
                                             coroutineScope.launch {
                                                 delay(2000)
                                                 showXpPopup = false
@@ -3993,10 +4098,13 @@ fun MechanicsEngine(
                                                 isPunishedActive = false
                                                 punishmentText = ""
                                             }
-                                            
+
                                             val pId = selectedPlayer!!.id
                                             activeSession.refusalsCount[pId] = (activeSession.refusalsCount[pId] ?: 0) + 1
-                                            
+                                            activeSession.historySkippedCount++
+                                            activeSession.completedTurnsCount++
+                                            activeSession.completedRoundsCount = computeMechanicsCompletedRounds(activeSession)
+
                                             com.example.ui.gameengine.ExperienceDirectorAI.registerGameAction(
                                                 playerId = selectedPlayer!!.id,
                                                 playerName = selectedPlayer!!.nickname,
@@ -4004,14 +4112,11 @@ fun MechanicsEngine(
                                                 wasPunished = penaltiesEnabled
                                             )
 
-                                            gameSession?.let { gs ->
-                                                gs.historySkippedCount++
-                                                val playerConfig = gs.config.players.find { player ->
-                                                    player.id == selectedPlayer!!.id || player.name.lowercase() == selectedPlayer!!.nickname.lowercase() || player.nickname.lowercase() == selectedPlayer!!.nickname.lowercase()
-                                                }
-                                                playerConfig?.let { pc ->
-                                                    GameMasterAI.triggerReactionComment(gs, pc, false, turnActionSelected ?: "")
-                                                }
+                                            val playerConfig = activeSession.config.players.find { player ->
+                                                player.id == selectedPlayer!!.id || player.name.lowercase() == selectedPlayer!!.nickname.lowercase() || player.nickname.lowercase() == selectedPlayer!!.nickname.lowercase()
+                                            }
+                                            playerConfig?.let { pc ->
+                                                GameMasterAI.triggerReactionComment(activeSession, pc, false, turnActionSelected ?: "")
                                             }
                                             setRoundState(RoundState.ROUND_SUMMARY)
                                         }
@@ -4219,7 +4324,10 @@ fun MechanicsEngine(
                                     punishmentText = ""
                                 }
                                 activeSession.refusalsCount[pId] = (activeSession.refusalsCount[pId] ?: 0) + 1
-                                
+                                activeSession.historySkippedCount++
+                                activeSession.completedTurnsCount++
+                                activeSession.completedRoundsCount = computeMechanicsCompletedRounds(activeSession)
+
                                 com.example.ui.gameengine.ExperienceDirectorAI.registerGameAction(
                                     playerId = pId,
                                     playerName = selectedPlayer?.nickname ?: "",
@@ -4227,14 +4335,11 @@ fun MechanicsEngine(
                                     wasPunished = penaltiesEnabled
                                 )
 
-                                gameSession?.let { gs ->
-                                    gs.historySkippedCount++
-                                    val playerConfig = gs.config.players.find { player ->
-                                        player.id == pId || player.name.lowercase() == (selectedPlayer?.nickname ?: "").lowercase() || player.nickname.lowercase() == (selectedPlayer?.nickname ?: "").lowercase()
-                                    }
-                                    playerConfig?.let { pc ->
-                                        GameMasterAI.triggerReactionComment(gs, pc, false, turnActionSelected ?: "")
-                                    }
+                                val playerConfig = activeSession.config.players.find { player ->
+                                    player.id == pId || player.name.lowercase() == (selectedPlayer?.nickname ?: "").lowercase() || player.nickname.lowercase() == (selectedPlayer?.nickname ?: "").lowercase()
+                                }
+                                playerConfig?.let { pc ->
+                                    GameMasterAI.triggerReactionComment(activeSession, pc, false, turnActionSelected ?: "")
                                 }
                                 showRefusalDialog = false
                                 setRoundState(RoundState.ROUND_SUMMARY)
@@ -4656,13 +4761,7 @@ fun MechanicsEngine(
                 Button(
                     onClick = {
                         showEndMatchConfirmation = false
-                        com.example.domain.SessionPersistence.clearActiveGameSession(mechanicsContext)
-                        com.example.ui.gameengine.SessionConstitution.activeSession = null
-                        com.example.ui.gameengine.GameMasterAI.resetSession()
-                        com.example.ui.gameengine.ExperienceDirectorAI.resetDirector(3f)
-                        com.example.ui.gameengine.ContentDirectorAI.resetDirector()
-                        currentScreen = "summary"
-                        onFinishGame?.invoke(com.example.ui.gameengine.GameStats())
+                        finishMechanicsMatch(gameSession ?: session)
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF5252)),
                     shape = RoundedCornerShape(12.dp),

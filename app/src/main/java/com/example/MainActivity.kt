@@ -304,17 +304,23 @@ class MainActivity : ComponentActivity() {
                                         resolvedModeId == com.example.domain.TruthOrDareModeId.HOT
                                 )
 
+                                var hasCompletedCurrentMatch by remember(activeSession) { mutableStateOf(false) }
                                 val finishCurrentMatch: (com.example.ui.gameengine.GameStats) -> Unit = { stats ->
-                                    val completedSummary = com.example.domain.GameIdentityContract.buildCompletedSummary(
-                                        session = com.example.ui.gameengine.SessionConstitution.activeSession,
-                                        stats = stats,
-                                        fallbackContract = vm.activeNavigationContract.value
-                                    )
-                                    vm.recordCompletedMatchSummary(completedSummary)
-                                    com.example.domain.SessionPersistence.clearActiveGameSession(this@MainActivity)
-                                    com.example.ui.gameengine.SessionConstitution.activeSession = null
-                                    isGameplayActive = false
-                                    vm.navigateTo("SUMMARY")
+                                    if (!hasCompletedCurrentMatch) {
+                                        hasCompletedCurrentMatch = true
+                                        val sessionSnapshot = com.example.ui.gameengine.SessionConstitution.activeSession ?: activeSession
+                                        val completedSummary = com.example.domain.GameIdentityContract.buildCompletedSummary(
+                                            session = sessionSnapshot,
+                                            stats = stats,
+                                            fallbackContract = vm.activeNavigationContract.value
+                                        )
+                                        sessionSnapshot?.isFinished = true
+                                        vm.recordCompletedMatchSummary(completedSummary)
+                                        com.example.domain.SessionPersistence.clearActiveGameSession(this@MainActivity)
+                                        com.example.ui.gameengine.SessionConstitution.activeSession = null
+                                        isGameplayActive = false
+                                        vm.navigateTo("SUMMARY")
+                                    }
                                 }
 
                                 LaunchedEffect(resolvedGameId, resolvedModeId) {
@@ -364,7 +370,7 @@ class MainActivity : ComponentActivity() {
                                             userProfile = user,
                                             partnerProfile = partner,
                                             gameSession = activeSession,
-                                            onFinishGame = { finishCurrentMatch(com.example.ui.gameengine.GameStats()) }
+                                            onFinishGame = { stats -> finishCurrentMatch(stats) }
                                         )
                                     }
                                 }

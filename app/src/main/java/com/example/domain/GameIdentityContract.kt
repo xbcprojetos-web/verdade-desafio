@@ -85,7 +85,7 @@ data class MatchNavigationContract(
 }
 
 /**
- * Snapshot fiel da partida encerrada para exibição no SessionSummaryScreen.
+ * Snapshot fiel da partida encerrada para exibição no SessionSummaryScreen e compartilhamento.
  */
 data class CompletedMatchSummary(
     val gameId: String,
@@ -104,7 +104,25 @@ data class CompletedMatchSummary(
     val participants: List<String>,
     val mvpName: String?,
     val durationMinutes: Int,
-    val xpEarned: Int
+    val xpEarned: Int,
+    // Micro-Sprint 2.2.4: métricas reais específicas por jogo, duração exata e ranking
+    val durationSeconds: Long = durationMinutes * 60L,
+    val isMvpTie: Boolean = false,
+    val tiedMvpNames: List<String> = emptyList(),
+    val mvpLabel: String = "MVP da Partida",
+    val mvpScoreLabel: String? = null,
+    val primaryMetricLabel: String = "ACEITAS",
+    val primaryMetricValueText: String = "$acceptedCount ${if (acceptedCount == 1) "concluída" else "concluídas"}",
+    val secondaryMetricLabel: String = "RECUSADAS / PULADAS",
+    val secondaryMetricValueText: String = "$skippedCount ${if (skippedCount == 1) "recusada" else "recusadas"}",
+    val cardsLabel: String = "CARTAS",
+    val cardsValueText: String = "$cardsPlayed ${if (cardsPlayed == 1) "carta" else "cartas"}",
+    val detailMetrics: List<com.example.ui.gameengine.SummaryMetricItem> = emptyList(),
+    val playerStandings: List<com.example.ui.gameengine.PlayerMatchStanding> = emptyList(),
+    val unlockedAchievements: List<com.example.ui.gameengine.MatchAchievementBadge> = emptyList(),
+    val truthOrDareStats: com.example.ui.gameengine.TruthOrDareMatchStats? = null,
+    val neverHaveIEverStats: com.example.ui.gameengine.NeverHaveIEverMatchStats? = null,
+    val desireAuctionStats: com.example.ui.gameengine.DesireAuctionMatchStats? = null
 ) {
     val fullTitle: String
         get() = if (!modeDisplayName.isNullOrBlank()) {
@@ -112,6 +130,9 @@ data class CompletedMatchSummary(
         } else {
             gameDisplayName
         }
+
+    val formattedDuration: String
+        get() = GameIdentityContract.formatDurationLabel(durationSeconds)
 }
 
 object GameIdentityContract {
@@ -527,12 +548,26 @@ object GameIdentityContract {
     }
 
     /**
-     * Gera o snapshot de resumo da partida encerrada com jogo, modo e métricas verdadeiras.
+     * Formata duração real em segundos distinguindo < 1 min, 1 minuto (singular) e > 1 minuto (plural).
+     */
+    fun formatDurationLabel(durationSeconds: Long): String {
+        val safeSeconds = durationSeconds.coerceAtLeast(0L)
+        if (safeSeconds < 60L) {
+            return if (safeSeconds == 0L) "Menos de 1 min" else "Menos de 1 min (${safeSeconds}s)"
+        }
+        val minutes = (safeSeconds / 60L).toInt()
+        return if (minutes == 1) "1 minuto" else "$minutes minutos"
+    }
+
+    /**
+     * Gera o snapshot de resumo da partida encerrada com jogo, modo e métricas estritamente reais.
+     * Mantém compatibilidade retroativa para chamadas legadas sem hasExplicitMetrics.
      */
     fun buildCompletedSummary(
         session: GameSession?,
         stats: GameStats = GameStats(),
-        fallbackContract: MatchNavigationContract? = null
+        fallbackContract: MatchNavigationContract? = null,
+        nowMillis: Long = System.currentTimeMillis()
     ): CompletedMatchSummary {
         val rawGameId = session?.gameId ?: fallbackContract?.gameId ?: CanonicalGameId.TRUTH_OR_DARE
         val canonicalGame = normalizeGameId(rawGameId)
@@ -554,17 +589,352 @@ object GameIdentityContract {
             canonicalMode
         )
 
-        val accepted = session?.historyAcceptedCount ?: stats.wins
-        val skipped = session?.historySkippedCount ?: 0
-        val rounds = session?.currentRound ?: stats.wins.coerceAtLeast(1)
-        val cardsPlayed = maxOf(accepted + skipped, stats.wins, rounds)
-        val participants = session?.config?.players?.map { it.nickname.ifBlank { it.name } }
-            ?: fallbackContract?.participants.orEmpty()
-        val mvp = session?.scores?.maxByOrNull { it.value }?.let { (playerId, _) ->
-            session.config.players.find { it.id == playerId }?.nickname ?: playerId
-        } ?: participants.firstOrNull()
-        val durationMin = ((stats.timePlayedSeconds / 60L).toInt()).coerceAtLeast(1)
-        val xp = (cardsPlayed * 15).coerceAtLeast(30)
+        val orderedSessionPlayers = session?.orderedPlayers().orEmpty()
+        val participants = orderedSessionPlayers.map { it.nickname.ifBlank { it.name } }
+            .ifEmpty { fallbackContract?.participants.orEmpty() }
+
+        // 1. Duração real em segundos (sem mínimo artificial de 1 minuto)
+        val durationSeconds = when {
+            stats.timePlayedSeconds > 0L -> stats.timePlayedSeconds
+            session != null && session.startedAtMillis > 0L -> session.elapsedDurationSeconds(nowMillis)
+            else -> 0L
+        }.coerceAtLeast(0L)
+        val durationMin = (durationSeconds / 60L).toInt()
+
+        // 2. Contadores reais (explícitos vs. compatibilidade legada sem fabricar atividade quando zero)
+        val accepted: Int
+        val skipped: Int
+        val rounds: Int
+        val cardsPlayed: Int
+        val xp: Int
+
+        if (stats.hasExplicitMetrics) {
+            accepted = stats.primaryPositiveCount.coerceAtLeast(0)
+            skipped = stats.secondaryCount.coerceAtLeast(0)
+            cardsPlayed = stats.actionsCompleted.coerceAtLeast(0)
+            rounds = if (cardsPlayed == 0) 0 else stats.roundsCompleted.coerceAtLeast(0)
+            xp = stats.xpEarned.coerceAtLeast(0)
+        } else {
+            val sessionAccepted = (session?.historyAcceptedCount ?: 0).coerceAtLeast(0)
+            val sessionSkipped = (session?.historySkippedCount ?: 0).coerceAtLeast(0)
+            val sessionActions = sessionAccepted + sessionSkipped
+            val legacyWins = stats.wins.coerceAtLeast(0)
+            val hasLegacyActivity = sessionActions > 0 || legacyWins > 0 ||
+                (session?.scores?.values?.any { it > 0 } == true)
+
+            if (!hasLegacyActivity) {
+                accepted = 0
+                skipped = 0
+                rounds = 0
+                cardsPlayed = 0
+                xp = (session?.sessionXpEarned ?: 0).coerceAtLeast(0)
+            } else {
+                accepted = if (session != null && sessionActions > 0) sessionAccepted else legacyWins
+                skipped = sessionSkipped
+                cardsPlayed = maxOf(accepted + skipped, legacyWins)
+                rounds = when {
+                    session != null && session.completedRoundsCount > 0 -> session.completedRoundsCount
+                    session != null && session.currentRound > 0 -> session.currentRound
+                    else -> legacyWins
+                }
+                xp = when {
+                    stats.xpEarned > 0 -> stats.xpEarned
+                    (session?.sessionXpEarned ?: 0) > 0 -> session!!.sessionXpEarned
+                    else -> session?.scores?.values?.sum()?.coerceAtLeast(0) ?: 0
+                }
+            }
+        }
+
+        // 3. Estatísticas específicas por jogo
+        val truthOrDareStats: com.example.ui.gameengine.TruthOrDareMatchStats? =
+            if (canonicalGame == CanonicalGameId.TRUTH_OR_DARE) {
+                stats.truthOrDareStats ?: com.example.ui.gameengine.TruthOrDareMatchStats(
+                    truthsCompleted = (session?.truthsCompletedCount ?: 0).coerceAtLeast(0),
+                    daresCompleted = (session?.daresCompletedCount ?: 0).coerceAtLeast(0),
+                    chaosCompleted = maxOf(
+                        session?.chaosCompletedCount ?: 0,
+                        session?.chaosTriggers?.values?.sum() ?: 0
+                    ).coerceAtLeast(0),
+                    acceptedCount = accepted,
+                    refusedCount = skipped
+                )
+            } else null
+
+        val neverHaveIEverStats: com.example.ui.gameengine.NeverHaveIEverMatchStats? =
+            if (canonicalGame == CanonicalGameId.NEVER_HAVE_I_EVER) {
+                stats.neverHaveIEverStats ?: com.example.ui.gameengine.NeverHaveIEverMatchStats(
+                    confessionsCount = (session?.neverHaveIEverConfessions?.values?.sum() ?: 0)
+                        .takeIf { it > 0 } ?: accepted,
+                    neverDoneCount = (session?.neverHaveIEverNeverDone?.values?.sum() ?: 0).coerceAtLeast(0),
+                    drinksCount = (session?.neverHaveIEverDrinks?.values?.sum() ?: 0).coerceAtLeast(0),
+                    skippedCount = (session?.neverHaveIEverSkips?.values?.sum() ?: 0)
+                        .takeIf { it > 0 } ?: skipped
+                )
+            } else null
+
+        val desireAuctionStats: com.example.ui.gameengine.DesireAuctionMatchStats? =
+            if (canonicalGame == CanonicalGameId.DESIRE_AUCTION) {
+                stats.desireAuctionStats ?: com.example.ui.gameengine.DesireAuctionMatchStats(
+                    lotsWonCount = (session?.auctionLotsWon?.values?.sum() ?: 0)
+                        .takeIf { it > 0 } ?: accepted,
+                    bluffsForfeitedCount = (session?.auctionBluffs?.values?.sum() ?: 0)
+                        .takeIf { it > 0 } ?: skipped,
+                    totalCoinsRemaining = (session?.auctionCoinsRemaining?.values?.sum() ?: 0).coerceAtLeast(0),
+                    itemsConqueredTotal = (session?.auctionLotsWon?.values?.sum() ?: 0)
+                        .takeIf { it > 0 } ?: accepted
+                )
+            } else null
+
+        // 4. Ranking por playerId (nunca inventando vencedor sem ações ou pontuação positiva)
+        val rawStandings: List<com.example.ui.gameengine.PlayerMatchStanding> = when {
+            stats.playerStandings.isNotEmpty() -> stats.playerStandings
+            session != null && cardsPlayed > 0 -> {
+                val basePlayers = orderedSessionPlayers
+                when (canonicalGame) {
+                    CanonicalGameId.NEVER_HAVE_I_EVER -> basePlayers.map { p ->
+                        val confessions = session.neverHaveIEverConfessions[p.id] ?: 0
+                        val drinks = session.neverHaveIEverDrinks[p.id] ?: 0
+                        val neverDone = session.neverHaveIEverNeverDone[p.id] ?: 0
+                        val playerSkips = session.neverHaveIEverSkips[p.id] ?: 0
+                        com.example.ui.gameengine.PlayerMatchStanding(
+                            playerId = p.id,
+                            nickname = p.nickname.ifBlank { p.name },
+                            score = confessions,
+                            primaryCount = confessions,
+                            secondaryCount = playerSkips,
+                            detailLabel = "$confessions confissões · $drinks doses · $neverDone nunca · $playerSkips pulos"
+                        )
+                    }
+                    CanonicalGameId.DESIRE_AUCTION -> basePlayers.map { p ->
+                        val totalValue = session.scores[p.id] ?: 0
+                        val items = session.auctionLotsWon[p.id] ?: 0
+                        val coins = session.auctionCoinsRemaining[p.id] ?: 0
+                        val bluffs = session.auctionBluffs[p.id] ?: 0
+                        com.example.ui.gameengine.PlayerMatchStanding(
+                            playerId = p.id,
+                            nickname = p.nickname.ifBlank { p.name },
+                            score = totalValue,
+                            primaryCount = items,
+                            secondaryCount = bluffs,
+                            detailLabel = "$totalValue pts · $items itens · $coins moedas"
+                        )
+                    }
+                    else -> basePlayers.map { p ->
+                        val pts = session.scores[p.id] ?: 0
+                        val ok = session.successesCount[p.id] ?: 0
+                        val ref = session.refusalsCount[p.id] ?: 0
+                        com.example.ui.gameengine.PlayerMatchStanding(
+                            playerId = p.id,
+                            nickname = p.nickname.ifBlank { p.name },
+                            score = pts,
+                            primaryCount = ok,
+                            secondaryCount = ref,
+                            detailLabel = "$pts pts · $ok aceitas · $ref recusas"
+                        )
+                    }
+                }
+            }
+            else -> emptyList()
+        }
+
+        val sortedStandings = if (cardsPlayed <= 0) {
+            emptyList()
+        } else {
+            rawStandings.sortedWith(compareByDescending<com.example.ui.gameengine.PlayerMatchStanding> { it.score }
+                .thenByDescending { it.primaryCount })
+        }
+
+        val topScore = sortedStandings.firstOrNull()?.score ?: 0
+        val topLeaders = if (cardsPlayed > 0 && topScore > 0) {
+            sortedStandings.filter { it.score == topScore }
+        } else {
+            emptyList()
+        }
+
+        val isMvpTie = topLeaders.size > 1
+        val tiedMvpNames = if (isMvpTie) topLeaders.map { it.nickname } else emptyList()
+        val mvpName = if (topLeaders.size == 1) topLeaders.first().nickname else null
+
+        val mvpLabel = when (canonicalGame) {
+            CanonicalGameId.NEVER_HAVE_I_EVER -> "Mais Confissões"
+            CanonicalGameId.DESIRE_AUCTION -> "Campeão do Leilão"
+            else -> "MVP da Partida"
+        }
+
+        val mvpScoreLabel = when {
+            topLeaders.isEmpty() -> null
+            canonicalGame == CanonicalGameId.NEVER_HAVE_I_EVER ->
+                "$topScore ${if (topScore == 1) "confissão" else "confissões"}"
+            canonicalGame == CanonicalGameId.DESIRE_AUCTION -> "$topScore pts"
+            else -> "$topScore pts"
+        }
+
+        // 5. Rótulos e métricas detalhadas específicos por jogo (sem equivalência forçada)
+        val primaryMetricLabel: String
+        val primaryMetricValueText: String
+        val secondaryMetricLabel: String
+        val secondaryMetricValueText: String
+        val cardsLabel: String
+        val cardsValueText: String
+        val detailMetrics: List<com.example.ui.gameengine.SummaryMetricItem>
+
+        when (canonicalGame) {
+            CanonicalGameId.NEVER_HAVE_I_EVER -> {
+                val nhie = neverHaveIEverStats ?: com.example.ui.gameengine.NeverHaveIEverMatchStats()
+                cardsLabel = "PERGUNTAS"
+                cardsValueText = "$cardsPlayed ${if (cardsPlayed == 1) "respondida" else "respondidas"}"
+                primaryMetricLabel = "CONFISSÕES (JÁ FIZ)"
+                primaryMetricValueText = "${nhie.confessionsCount} ${if (nhie.confessionsCount == 1) "confissão" else "confissões"}"
+                secondaryMetricLabel = "NUNCA FIZ"
+                secondaryMetricValueText = "${nhie.neverDoneCount} ${if (nhie.neverDoneCount == 1) "vez" else "vezes"}"
+                detailMetrics = listOf(
+                    com.example.ui.gameengine.SummaryMetricItem(
+                        label = "DOSES",
+                        value = "${nhie.drinksCount} ${if (nhie.drinksCount == 1) "dose" else "doses"}",
+                        icon = "🍷"
+                    ),
+                    com.example.ui.gameengine.SummaryMetricItem(
+                        label = "PULADAS",
+                        value = "${nhie.skippedCount} ${if (nhie.skippedCount == 1) "pulada" else "puladas"}",
+                        icon = "⏭️"
+                    )
+                )
+            }
+            CanonicalGameId.DESIRE_AUCTION -> {
+                val auction = desireAuctionStats ?: com.example.ui.gameengine.DesireAuctionMatchStats()
+                cardsLabel = "LOTES"
+                cardsValueText = "$cardsPlayed ${if (cardsPlayed == 1) "encerrado" else "encerrados"}"
+                primaryMetricLabel = "ARREMATADOS"
+                primaryMetricValueText = "${auction.lotsWonCount} ${if (auction.lotsWonCount == 1) "lote" else "lotes"}"
+                secondaryMetricLabel = "BLEFES / DESISTÊNCIAS"
+                secondaryMetricValueText = "${auction.bluffsForfeitedCount} ${if (auction.bluffsForfeitedCount == 1) "blefe" else "blefes"}"
+                detailMetrics = listOf(
+                    com.example.ui.gameengine.SummaryMetricItem(
+                        label = "ITENS CONQUISTADOS",
+                        value = "${auction.itemsConqueredTotal} ${if (auction.itemsConqueredTotal == 1) "item" else "itens"}",
+                        icon = "🎁"
+                    ),
+                    com.example.ui.gameengine.SummaryMetricItem(
+                        label = "MOEDAS RESTANTES",
+                        value = "${auction.totalCoinsRemaining} moedas",
+                        icon = "🪙"
+                    )
+                )
+            }
+            else -> {
+                val tod = truthOrDareStats ?: com.example.ui.gameengine.TruthOrDareMatchStats()
+                cardsLabel = "AÇÕES"
+                cardsValueText = "$cardsPlayed ${if (cardsPlayed == 1) "carta" else "cartas"}"
+                primaryMetricLabel = "ACEITAS"
+                primaryMetricValueText = "${tod.acceptedCount} ${if (tod.acceptedCount == 1) "concluída" else "concluídas"}"
+                secondaryMetricLabel = "RECUSADAS / PULADAS"
+                secondaryMetricValueText = "${tod.refusedCount} ${if (tod.refusedCount == 1) "recusada" else "recusadas"}"
+                detailMetrics = listOf(
+                    com.example.ui.gameengine.SummaryMetricItem(
+                        label = "VERDADES",
+                        value = "${tod.truthsCompleted}",
+                        icon = "💬"
+                    ),
+                    com.example.ui.gameengine.SummaryMetricItem(
+                        label = "DESAFIOS",
+                        value = "${tod.daresCompleted}",
+                        icon = "🎯"
+                    ),
+                    com.example.ui.gameengine.SummaryMetricItem(
+                        label = "EVENTOS DE CAOS",
+                        value = "${tod.chaosCompleted}",
+                        icon = "⚡"
+                    )
+                )
+            }
+        }
+
+        // 6. Conquistas estritamente condicionadas a metas comprovadas (sem concessão extra de XP)
+        val unlockedAchievements = buildList {
+            if (cardsPlayed >= 1) {
+                add(
+                    com.example.ui.gameengine.MatchAchievementBadge(
+                        icon = "🏁",
+                        title = "Partida Registrada",
+                        subtitle = "$cardsPlayed ${if (cardsPlayed == 1) "ação concluída" else "ações concluídas"}"
+                    )
+                )
+            }
+            when (canonicalGame) {
+                CanonicalGameId.TRUTH_OR_DARE -> {
+                    val tod = truthOrDareStats
+                    if ((tod?.acceptedCount ?: 0) >= 10) {
+                        add(
+                            com.example.ui.gameengine.MatchAchievementBadge(
+                                icon = "🔥",
+                                title = "10 Ações Aceitas",
+                                subtitle = "${tod!!.acceptedCount} cartas cumpridas"
+                            )
+                        )
+                    }
+                    if ((tod?.chaosCompleted ?: 0) >= 1) {
+                        add(
+                            com.example.ui.gameengine.MatchAchievementBadge(
+                                icon = "⚡",
+                                title = "Sobrevivente do Caos",
+                                subtitle = "${tod!!.chaosCompleted} ${if (tod.chaosCompleted == 1) "evento" else "eventos"} de caos"
+                            )
+                        )
+                    }
+                    if (cardsPlayed >= 3 && (tod?.refusedCount ?: 0) == 0) {
+                        add(
+                            com.example.ui.gameengine.MatchAchievementBadge(
+                                icon = "🛡️",
+                                title = "Coragem Total",
+                                subtitle = "Nenhuma carta recusada"
+                            )
+                        )
+                    }
+                }
+                CanonicalGameId.NEVER_HAVE_I_EVER -> {
+                    val nhie = neverHaveIEverStats
+                    if ((nhie?.confessionsCount ?: 0) >= 3) {
+                        add(
+                            com.example.ui.gameengine.MatchAchievementBadge(
+                                icon = "😈",
+                                title = "Sinceridade Sem Filtro",
+                                subtitle = "${nhie!!.confessionsCount} confissões na partida"
+                            )
+                        )
+                    }
+                    if (cardsPlayed >= 10) {
+                        add(
+                            com.example.ui.gameengine.MatchAchievementBadge(
+                                icon = "🔥",
+                                title = "Maratona Eu Nunca",
+                                subtitle = "$cardsPlayed perguntas respondidas"
+                            )
+                        )
+                    }
+                }
+                CanonicalGameId.DESIRE_AUCTION -> {
+                    val auction = desireAuctionStats
+                    if ((auction?.lotsWonCount ?: 0) >= 3) {
+                        add(
+                            com.example.ui.gameengine.MatchAchievementBadge(
+                                icon = "💎",
+                                title = "Colecionador de Desejos",
+                                subtitle = "${auction!!.lotsWonCount} lotes arrematados"
+                            )
+                        )
+                    }
+                    if ((auction?.bluffsForfeitedCount ?: 0) >= 1) {
+                        add(
+                            com.example.ui.gameengine.MatchAchievementBadge(
+                                icon = "🎭",
+                                title = "Blefe em Cena",
+                                subtitle = "${auction!!.bluffsForfeitedCount} ${if (auction.bluffsForfeitedCount == 1) "blefe" else "blefes"}"
+                            )
+                        )
+                    }
+                }
+            }
+        }
 
         return CompletedMatchSummary(
             gameId = canonicalGame,
@@ -581,9 +951,26 @@ object GameIdentityContract {
             intensityLevel = session?.config?.baseIntensity ?: fallbackContract?.authorizedIntensity ?: 2,
             atmosphere = session?.config?.sessionProfile ?: fallbackContract?.atmosphere ?: "Equilibrado",
             participants = participants,
-            mvpName = mvp,
+            mvpName = mvpName,
             durationMinutes = durationMin,
-            xpEarned = xp
+            xpEarned = xp,
+            durationSeconds = durationSeconds,
+            isMvpTie = isMvpTie,
+            tiedMvpNames = tiedMvpNames,
+            mvpLabel = mvpLabel,
+            mvpScoreLabel = mvpScoreLabel,
+            primaryMetricLabel = primaryMetricLabel,
+            primaryMetricValueText = primaryMetricValueText,
+            secondaryMetricLabel = secondaryMetricLabel,
+            secondaryMetricValueText = secondaryMetricValueText,
+            cardsLabel = cardsLabel,
+            cardsValueText = cardsValueText,
+            detailMetrics = detailMetrics,
+            playerStandings = sortedStandings,
+            unlockedAchievements = unlockedAchievements,
+            truthOrDareStats = truthOrDareStats,
+            neverHaveIEverStats = neverHaveIEverStats,
+            desireAuctionStats = desireAuctionStats
         )
     }
 }

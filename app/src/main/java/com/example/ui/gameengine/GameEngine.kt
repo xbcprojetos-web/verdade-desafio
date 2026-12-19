@@ -136,6 +136,40 @@ data class GameSession(
     val successesCount: MutableMap<String, Int> = mutableMapOf()
     val chaosTriggers: MutableMap<String, Int> = mutableMapOf()
 
+    // Micro-Sprint 2.2.4: rastreamento real de duração, XP e eventos por jogo (chaveados por playerId)
+    var startedAtMillis: Long = 0L
+    var sessionXpEarned: Int = 0
+    var truthsCompletedCount: Int = 0
+    var daresCompletedCount: Int = 0
+    var chaosCompletedCount: Int = 0
+    var completedTurnsCount: Int = 0
+    var completedRoundsCount: Int = 0
+    val neverHaveIEverConfessions: MutableMap<String, Int> = mutableMapOf()
+    val neverHaveIEverNeverDone: MutableMap<String, Int> = mutableMapOf()
+    val neverHaveIEverDrinks: MutableMap<String, Int> = mutableMapOf()
+    val neverHaveIEverSkips: MutableMap<String, Int> = mutableMapOf()
+    val auctionLotsWon: MutableMap<String, Int> = mutableMapOf()
+    val auctionBluffs: MutableMap<String, Int> = mutableMapOf()
+    val auctionCoinsRemaining: MutableMap<String, Int> = mutableMapOf()
+    var isFinished: Boolean = false
+
+    fun markMatchStarted(nowMillis: Long = System.currentTimeMillis()) {
+        if (startedAtMillis <= 0L) {
+            startedAtMillis = nowMillis
+        }
+    }
+
+    fun elapsedDurationSeconds(nowMillis: Long = System.currentTimeMillis()): Long {
+        if (startedAtMillis <= 0L) return 0L
+        return ((nowMillis - startedAtMillis).coerceAtLeast(0L)) / 1000L
+    }
+
+    fun recordXpEarned(amount: Int) {
+        if (amount > 0) {
+            sessionXpEarned += amount
+        }
+    }
+
     // Session Energy Constitution (Sprint 43)
     val sessionInitialEnergy: Float = calculateInitialEnergy(config.baseIntensity, config.activePackIds, config.sessionProfile, config.gameplayMode)
     val sessionCurrentEnergyState = androidx.compose.runtime.mutableStateOf(sessionInitialEnergy)
@@ -227,12 +261,66 @@ data class GameAchievement(
     val unlockDate: String? = null
 )
 
+data class PlayerMatchStanding(
+    val playerId: String,
+    val nickname: String,
+    val score: Int,
+    val detailLabel: String = "",
+    val primaryCount: Int = 0,
+    val secondaryCount: Int = 0
+)
+
+data class SummaryMetricItem(
+    val label: String,
+    val value: String,
+    val icon: String = "📊"
+)
+
+data class MatchAchievementBadge(
+    val icon: String,
+    val title: String,
+    val subtitle: String
+)
+
+data class TruthOrDareMatchStats(
+    val truthsCompleted: Int = 0,
+    val daresCompleted: Int = 0,
+    val chaosCompleted: Int = 0,
+    val acceptedCount: Int = 0,
+    val refusedCount: Int = 0
+)
+
+data class NeverHaveIEverMatchStats(
+    val confessionsCount: Int = 0,
+    val neverDoneCount: Int = 0,
+    val drinksCount: Int = 0,
+    val skippedCount: Int = 0
+)
+
+data class DesireAuctionMatchStats(
+    val lotsWonCount: Int = 0,
+    val bluffsForfeitedCount: Int = 0,
+    val totalCoinsRemaining: Int = 0,
+    val itemsConqueredTotal: Int = 0
+)
+
 data class GameStats(
     val timePlayedSeconds: Long = 0,
     val wins: Int = 0,
     val streak: Int = 0,
     val maxScore: Int = 0,
-    val history: List<String> = emptyList()
+    val history: List<String> = emptyList(),
+    // Micro-Sprint 2.2.4: estatísticas reais opcionais (compatibilidade retroativa)
+    val hasExplicitMetrics: Boolean = false,
+    val roundsCompleted: Int = 0,
+    val actionsCompleted: Int = 0,
+    val primaryPositiveCount: Int = 0,
+    val secondaryCount: Int = 0,
+    val xpEarned: Int = 0,
+    val playerStandings: List<PlayerMatchStanding> = emptyList(),
+    val truthOrDareStats: TruthOrDareMatchStats? = null,
+    val neverHaveIEverStats: NeverHaveIEverMatchStats? = null,
+    val desireAuctionStats: DesireAuctionMatchStats? = null
 )
 
 // 5. GAME PLUGIN INTERFACE (CONTRACT FOR MULTIPLE MINI-APPS)

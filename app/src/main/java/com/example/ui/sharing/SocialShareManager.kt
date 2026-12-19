@@ -37,7 +37,64 @@ object SocialShareManager {
     }
 
     /**
-     * Compartilha o resumo da sessão para Stories ou status
+     * Formata o texto de compartilhamento usando exclusivamente as métricas e rótulos reais de CompletedMatchSummary.
+     */
+    fun formatSessionSummaryText(summary: com.example.domain.CompletedMatchSummary): String {
+        val intensityFire = "🔥".repeat(summary.intensityLevel.coerceIn(1, 5))
+        val durationText = summary.formattedDuration
+        val roundsLabel = if (summary.roundsPlayed == 1) "1 rodada concluída" else "${summary.roundsPlayed} rodadas concluídas"
+        val highlightLine = when {
+            !summary.mvpName.isNullOrBlank() -> {
+                val scoreSuffix = summary.mvpScoreLabel?.let { " ($it)" }.orEmpty()
+                "👑 ${summary.mvpLabel}: *${summary.mvpName}*$scoreSuffix\n"
+            }
+            summary.isMvpTie && summary.tiedMvpNames.isNotEmpty() -> {
+                val scoreSuffix = summary.mvpScoreLabel?.let { " ($it)" }.orEmpty()
+                "🤝 Empate (${summary.mvpLabel}): *${summary.tiedMvpNames.joinToString(", ")}*$scoreSuffix\n"
+            }
+            else -> ""
+        }
+        val gameHashtag = when (summary.gameId) {
+            com.example.domain.CanonicalGameId.NEVER_HAVE_I_EVER -> "#EuNunca"
+            com.example.domain.CanonicalGameId.DESIRE_AUCTION -> "#LeilaoDeDesejos"
+            else -> "#VerdadeOuDesafio"
+        }
+
+        return buildString {
+            append("${summary.icon} *RESUMO DA PARTIDA* ${summary.icon}\n")
+            append("━━━━━━━━━━━━━━━━━━━━\n")
+            append("🎮 Jogo: *${summary.fullTitle}*\n")
+            append("⏱ Duração: *$durationText*\n")
+            append("⚡ Rodadas: *$roundsLabel*\n")
+            append("🃏 ${summary.cardsLabel}: *${summary.cardsValueText}*\n")
+            append("✨ ${summary.primaryMetricLabel}: *${summary.primaryMetricValueText}*\n")
+            append("📌 ${summary.secondaryMetricLabel}: *${summary.secondaryMetricValueText}*\n")
+            summary.detailMetrics.forEach { metric ->
+                append("${metric.icon} ${metric.label}: *${metric.value}*\n")
+            }
+            if (highlightLine.isNotEmpty()) {
+                append(highlightLine)
+            }
+            append("⭐ XP da Partida: *+${summary.xpEarned} XP*\n")
+            append("🔥 Intensidade: $intensityFire\n")
+            append("━━━━━━━━━━━━━━━━━━━━\n")
+            append("$gameHashtag #JogosEmGrupo")
+        }
+    }
+
+    /**
+     * Compartilha o resumo fiel da partida para Stories ou mensagens.
+     */
+    fun shareSessionSummary(
+        context: Context,
+        summary: com.example.domain.CompletedMatchSummary
+    ) {
+        val shareMessage = formatSessionSummaryText(summary)
+        dispatchShareIntent(context, shareMessage, "Compartilhar Resumo da Sessão")
+    }
+
+    /**
+     * Sobrecarga legada preservada para compatibilidade retroativa (sem confundir recusas com desafios).
      */
     fun shareSessionSummary(
         context: Context,
@@ -48,19 +105,19 @@ object SocialShareManager {
         challengesCount: Int,
         peakIntensity: Int = 4
     ) {
-        val intensityFire = "🔥".repeat(peakIntensity)
+        val intensityFire = "🔥".repeat(peakIntensity.coerceIn(1, 5))
+        val durationText = com.example.domain.GameIdentityContract.formatDurationLabel(durationMinutes * 60L)
         val shareMessage = buildString {
-            append("🏆 *SOBREVIVEMOS À SESSÃO!* 🏆\n")
+            append("🏆 *RESUMO DA PARTIDA* 🏆\n")
             append("━━━━━━━━━━━━━━━━━━━━\n")
             append("🎴 Experiência: *$title*\n")
-            append("⏱ Tempo de Jogo: *$durationMinutes minutos*\n")
-            append("🃏 Total de Rodadas: *$totalCards cartas*\n")
-            append("💬 Verdades Reveladas: *$truthsCount*\n")
-            append("🎯 Desafios Cumpridos: *$challengesCount*\n")
-            append("🔥 Nível de Intensidade Máximo: $intensityFire\n")
+            append("⏱ Tempo de Jogo: *$durationText*\n")
+            append("🃏 Total de Ações: *$totalCards*\n")
+            append("💬 Verdades Concluídas: *$truthsCount*\n")
+            append("🎯 Desafios Concluídos: *$challengesCount*\n")
+            append("🔥 Nível de Intensidade: $intensityFire\n")
             append("━━━━━━━━━━━━━━━━━━━━\n")
-            append("Nossa sintonia foi ao nível máximo hoje! ✨🥂\n")
-            append("#VerdadeOuDesafio #Casal #Festa")
+            append("#VerdadeOuDesafio")
         }
 
         dispatchShareIntent(context, shareMessage, "Compartilhar Resumo da Sessão")

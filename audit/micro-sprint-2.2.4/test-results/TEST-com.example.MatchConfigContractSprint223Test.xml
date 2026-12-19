@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.MatchConfigContractSprint223Test" tests="11" skipped="0" failures="0" errors="0" timestamp="2026-12-19T00:10:02.329Z" hostname="localhost" time="0.374">
+  <properties/>
+  <testcase name="gameConfigAdapterBothOverloadsEnforceContinuousMatchRoundsZero" classname="com.example.MatchConfigContractSprint223Test" time="0.047"/>
+  <testcase name="duplicateParticipantNamesReceiveUniqueIdsAndCoherentOrder" classname="com.example.MatchConfigContractSprint223Test" time="0.028"/>
+  <testcase name="playAgainDrawsFreshOrderWhenRandomOrderEnabledAndPreservesRegistrationOrderWhenDisabled" classname="com.example.MatchConfigContractSprint223Test" time="0.026"/>
+  <testcase name="neverHaveIEverVibeResolverMapsLobbyAtmospheresAccurately" classname="com.example.MatchConfigContractSprint223Test" time="0.055"/>
+  <testcase name="randomOrderSessionPreservesExactOrderAcrossContractReconstructionAndResumeWithoutReshuffling" classname="com.example.MatchConfigContractSprint223Test" time="0.034"/>
+  <testcase name="sessionPersistenceLoadsLegacyJsonWithoutNewConfigFieldsUsingSafeDefaults" classname="com.example.MatchConfigContractSprint223Test" time="0.031"/>
+  <testcase name="contractTransfersAllFieldsIncludingFalseValuesToGameSessionConfig" classname="com.example.MatchConfigContractSprint223Test" time="0.029"/>
+  <testcase name="sessionPersistenceRoundTripPreservesNewConfigFlagsAndPlayerOrder" classname="com.example.MatchConfigContractSprint223Test" time="0.03"/>
+  <testcase name="randomOrderFalsePreservesOrderAndTrueShufflesDeterministicallyWithoutReshufflingOnReconstruct" classname="com.example.MatchConfigContractSprint223Test" time="0.027"/>
+  <testcase name="parseChallengeDurationSecondsReturnsZeroWhenTimerDisabledAndParsesWhenEnabled" classname="com.example.MatchConfigContractSprint223Test" time="0.032"/>
+  <testcase name="capabilityMatrixMatchesEachCanonicalGameAndSanitizesUnsupportedRules" classname="com.example.MatchConfigContractSprint223Test" time="0.029"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

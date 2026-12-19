@@ -254,6 +254,106 @@ fun DesireAuctionGameScreen(
     var initialCoinsSetting by remember { mutableStateOf(100) }
     var currentRoundNumber by remember(session) { mutableStateOf(session?.currentRound?.coerceAtLeast(1) ?: 1) }
 
+    // Micro-Sprint 2.2.4: estatísticas reais do Leilão (chaveadas por playerId)
+    var matchStartedAtMillis by remember(session) { mutableStateOf(0L) }
+    var matchXpEarned by remember(session) { mutableStateOf(0) }
+    var lotsWonTotal by remember(session) { mutableStateOf(0) }
+    var bluffsForfeitedTotal by remember(session) { mutableStateOf(0) }
+    var hasEmittedFinish by remember(session) { mutableStateOf(false) }
+    val bluffsByPlayerId = remember(session) { androidx.compose.runtime.mutableStateMapOf<String, Int>() }
+
+    LaunchedEffect(currentScreen, session) {
+        if (currentScreen == "auction" && matchStartedAtMillis <= 0L) {
+            if (session != null) {
+                session.markMatchStarted()
+                matchStartedAtMillis = session.startedAtMillis
+            } else {
+                matchStartedAtMillis = System.currentTimeMillis()
+            }
+        }
+    }
+
+    fun syncAuctionStatsToSession() {
+        session?.let { gs ->
+            players.forEach { p ->
+                val totalValue = p.calculateTotalValue()
+                val bluffs = bluffsByPlayerId[p.id] ?: 0
+                gs.scores[p.id] = totalValue
+                gs.auctionLotsWon[p.id] = p.conqueredItems.size
+                gs.auctionBluffs[p.id] = bluffs
+                gs.auctionCoinsRemaining[p.id] = p.coins
+                gs.successesCount[p.id] = p.conqueredItems.size
+                gs.refusalsCount[p.id] = bluffs
+            }
+            gs.historyAcceptedCount = lotsWonTotal
+            gs.historySkippedCount = bluffsForfeitedTotal
+            gs.completedTurnsCount = lotsWonTotal + bluffsForfeitedTotal
+            gs.completedRoundsCount = lotsWonTotal + bluffsForfeitedTotal
+        }
+    }
+
+    fun buildAuctionGameStats(): com.example.ui.gameengine.GameStats {
+        syncAuctionStatsToSession()
+        val resolvedLots = lotsWonTotal + bluffsForfeitedTotal
+        val durationSeconds = when {
+            session != null && session.startedAtMillis > 0L -> session.elapsedDurationSeconds()
+            matchStartedAtMillis > 0L -> ((System.currentTimeMillis() - matchStartedAtMillis).coerceAtLeast(0L)) / 1000L
+            else -> 0L
+        }
+        val totalCoins = players.sumOf { it.coins }
+        val totalItems = players.sumOf { it.conqueredItems.size }
+        val standings = if (resolvedLots <= 0) {
+            emptyList()
+        } else {
+            players.map { p ->
+                val totalValue = p.calculateTotalValue()
+                val bluffs = bluffsByPlayerId[p.id] ?: 0
+                com.example.ui.gameengine.PlayerMatchStanding(
+                    playerId = p.id,
+                    nickname = p.nickname,
+                    score = totalValue,
+                    primaryCount = p.conqueredItems.size,
+                    secondaryCount = bluffs,
+                    detailLabel = "$totalValue pts · ${p.conqueredItems.size} itens · ${p.coins} moedas"
+                )
+            }.sortedWith(
+                compareByDescending<com.example.ui.gameengine.PlayerMatchStanding> { it.score }
+                    .thenByDescending { it.primaryCount }
+            )
+        }
+
+        return com.example.ui.gameengine.GameStats(
+            timePlayedSeconds = durationSeconds,
+            wins = lotsWonTotal,
+            maxScore = standings.firstOrNull()?.score ?: 0,
+            hasExplicitMetrics = true,
+            roundsCompleted = resolvedLots,
+            actionsCompleted = resolvedLots,
+            primaryPositiveCount = lotsWonTotal,
+            secondaryCount = bluffsForfeitedTotal,
+            xpEarned = matchXpEarned.coerceAtLeast(0),
+            playerStandings = standings,
+            desireAuctionStats = com.example.ui.gameengine.DesireAuctionMatchStats(
+                lotsWonCount = lotsWonTotal,
+                bluffsForfeitedCount = bluffsForfeitedTotal,
+                totalCoinsRemaining = totalCoins,
+                itemsConqueredTotal = totalItems
+            )
+        )
+    }
+
+    fun emitFinishAuction() {
+        if (hasEmittedFinish || session?.isFinished == true) return
+        if (onFinishGame != null) {
+            hasEmittedFinish = true
+            val stats = buildAuctionGameStats()
+            onFinishGame.invoke(stats)
+            session?.isFinished = true
+        } else {
+            currentScreen = "summary"
+        }
+    }
+
     // Logs
     val logs = remember { mutableStateListOf<AuctionLog>() }
     fun addLog(text: String, isAlert: Boolean = false) {
@@ -368,12 +468,8 @@ fun DesireAuctionGameScreen(
             ) {
                 IconButton(
                     onClick = {
-                        if (currentScreen == "setup") {
-                            onFinishGame?.invoke(
-                                com.example.ui.gameengine.GameStats(
-                                    wins = currentRoundNumber.coerceAtLeast(1)
-                                )
-                            )
+                        if (currentScreen == "setup" || onFinishGame != null) {
+                            emitFinishAuction()
                         } else {
                             currentScreen = "setup"
                         }
@@ -407,10 +503,16 @@ fun DesireAuctionGameScreen(
                     )
                 }
 
-                // Finish Game Button
+                // Finish Game Button (fluxo único quando onFinishGame != null; resumo próprio apenas standalone)
                 if (currentScreen == "auction") {
                     TextButton(
-                        onClick = { currentScreen = "summary" },
+                        onClick = {
+                            if (onFinishGame != null) {
+                                emitFinishAuction()
+                            } else {
+                                currentScreen = "summary"
+                            }
+                        },
                         modifier = Modifier.testTag("finish_auction_btn")
                     ) {
                         Text("Encerrar 🏆", color = GoldAccent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
@@ -460,6 +562,13 @@ fun DesireAuctionGameScreen(
                                 p.hasPassed = false
                                 p.conqueredItems.clear()
                             }
+                            lotsWonTotal = 0
+                            bluffsForfeitedTotal = 0
+                            matchXpEarned = 0
+                            bluffsByPlayerId.clear()
+                            hasEmittedFinish = false
+                            matchStartedAtMillis = System.currentTimeMillis()
+                            session?.markMatchStarted(matchStartedAtMillis)
                             logs.clear()
                             addLog("🎲 Leilão iniciado! Saldo carregado de $initialCoinsSetting Moedas.")
                             rollNextCard()
@@ -577,6 +686,7 @@ fun DesireAuctionGameScreen(
                             highestBidder?.let { w ->
                                 w.coins -= currentBidAmount
                                 w.conqueredItems.add(activeCard)
+                                lotsWonTotal++
                                 addLog("✅ ${w.nickname} pagou $currentBidAmount moedas e conquistou: ${activeCard.title}!")
 
                                 // Record card played in ViewModel & Room DB
@@ -590,8 +700,13 @@ fun DesireAuctionGameScreen(
                                 )
 
                                 val xpEarned = activeCard.rarity.baseValuePoints * 2
-                                onAddXp(xpEarned)
-                                onAdvanceGameProgress(game.title, xpEarned)
+                                if (xpEarned > 0) {
+                                    onAddXp(xpEarned)
+                                    matchXpEarned += xpEarned
+                                    session?.recordXpEarned(xpEarned)
+                                    onAdvanceGameProgress(game.title, xpEarned)
+                                }
+                                syncAuctionStatsToSession()
                                 onSetSuccessMessage("Carta conquistada com sucesso! +$xpEarned XP")
                             }
                             rollNextCard()
@@ -599,6 +714,8 @@ fun DesireAuctionGameScreen(
                         },
                         onBluffForfeit = {
                             highestBidder?.let { w ->
+                                bluffsForfeitedTotal++
+                                bluffsByPlayerId[w.id] = (bluffsByPlayerId[w.id] ?: 0) + 1
                                 val hasProtection = w.specialCards.contains(SpecialCardType.PROTECTION)
                                 if (hasProtection) {
                                     w.specialCards.remove(SpecialCardType.PROTECTION)
@@ -610,6 +727,7 @@ fun DesireAuctionGameScreen(
                                     addLog("🚫 DESISTÊNCIA/BLEFE: ${w.nickname} desistiu e pagou multa de - $penalty moedas (50%)!", isAlert = true)
                                     onSetSuccessMessage("Desistiu do leilão! Multa de $penalty moedas cobrada.")
                                 }
+                                syncAuctionStatsToSession()
                             }
                             rollNextCard()
                             currentScreen = "auction"
@@ -624,11 +742,7 @@ fun DesireAuctionGameScreen(
                             currentScreen = "setup"
                         },
                         onExitGame = {
-                            onFinishGame?.invoke(
-                                com.example.ui.gameengine.GameStats(
-                                    wins = currentRoundNumber.coerceAtLeast(1)
-                                )
-                            )
+                            emitFinishAuction()
                         }
                     )
                 }
@@ -1145,7 +1259,7 @@ fun LoveAuctionGameplayScreen(
                         ) {
                             Button(
                                 onClick = { onBid(p, currentBidAmount + minBidStep) },
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.weight(1f).testTag("auction_bid_min_${p.id}"),
                                 shape = RoundedCornerShape(6.dp),
                                 contentPadding = PaddingValues(4.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.1f))
@@ -1155,7 +1269,7 @@ fun LoveAuctionGameplayScreen(
 
                             Button(
                                 onClick = { onBid(p, currentBidAmount + 20) },
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.weight(1f).testTag("auction_bid_20_${p.id}"),
                                 shape = RoundedCornerShape(6.dp),
                                 contentPadding = PaddingValues(4.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.1f))
@@ -1165,7 +1279,7 @@ fun LoveAuctionGameplayScreen(
 
                             Button(
                                 onClick = { onOpenCustomBid(p) },
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.weight(1f).testTag("auction_bid_custom_${p.id}"),
                                 shape = RoundedCornerShape(6.dp),
                                 contentPadding = PaddingValues(4.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = RichRose.copy(alpha = 0.3f))
@@ -1175,7 +1289,7 @@ fun LoveAuctionGameplayScreen(
 
                             Button(
                                 onClick = { onPass(p) },
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.weight(1f).testTag("auction_pass_${p.id}"),
                                 shape = RoundedCornerShape(6.dp),
                                 contentPadding = PaddingValues(4.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = Color.Gray.copy(alpha = 0.2f))
@@ -1260,6 +1374,7 @@ fun LoveAuctionResolveScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .verticalScroll(rememberScrollState())
             .padding(20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(16.dp)

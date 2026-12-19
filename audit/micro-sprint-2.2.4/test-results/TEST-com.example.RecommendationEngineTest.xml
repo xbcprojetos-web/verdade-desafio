@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.RecommendationEngineTest" tests="2" skipped="0" failures="0" errors="0" timestamp="2026-12-19T00:10:23.031Z" hostname="localhost" time="0.003">
+  <properties/>
+  <testcase name="testRecurrentCoupleAvoidsRepetition" classname="com.example.RecommendationEngineTest" time="0.003"/>
+  <testcase name="testNewCoupleEmptyHistory" classname="com.example.RecommendationEngineTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

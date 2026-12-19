@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.MatchStatsSummarySprint224Test" tests="8" skipped="0" failures="0" errors="0" timestamp="2026-12-19T00:10:08.579Z" hostname="localhost" time="0.058">
+  <properties/>
+  <testcase name="mvpResolution_handlesClearWinnerTieAndNoWinnerExplicitly" classname="com.example.MatchStatsSummarySprint224Test" time="0.037"/>
+  <testcase name="legacyBuildCompletedSummaryCall_preservesRoundsPlayedAndDurationWithoutFakeXp" classname="com.example.MatchStatsSummarySprint224Test" time="0.001"/>
+  <testcase name="truthOrDareSummary_preservesTruthsDaresChaosRefusalsRealXpAndDuration" classname="com.example.MatchStatsSummarySprint224Test" time="0.001"/>
+  <testcase name="durationFormatting_distinguishesZeroUnderOneMinuteOneMinuteAndPluralMinutes" classname="com.example.MatchStatsSummarySprint224Test" time="0.001"/>
+  <testcase name="desireAuctionSummary_ranksChampionByCalculateTotalValueAndTracksLotsAndBluffs" classname="com.example.MatchStatsSummarySprint224Test" time="0.014"/>
+  <testcase name="neverHaveIEverSummary_separatesConfessionsNeverDoneDrinksAndSkipsByPlayerId" classname="com.example.MatchStatsSummarySprint224Test" time="0.001"/>
+  <testcase name="socialShareText_usesGameSpecificRealMetricsAcrossAllThreeGames" classname="com.example.MatchStatsSummarySprint224Test" time="0.003"/>
+  <testcase name="zeroActionsMatch_neverFabricatesCardsRoundsXpMvpDurationOrAchievements" classname="com.example.MatchStatsSummarySprint224Test" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

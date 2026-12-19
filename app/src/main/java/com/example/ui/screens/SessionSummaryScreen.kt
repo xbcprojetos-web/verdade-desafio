@@ -31,6 +31,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.semantics
 import com.example.domain.ExperienceJourneyEngine
 import com.example.ui.sharing.ChallengeCouponDialog
 import com.example.ui.sharing.SocialShareManager
@@ -66,24 +67,45 @@ fun SessionSummaryScreen(
     }
     var mascotIndex by remember { mutableStateOf(0) }
 
-    // Dados verdadeiros da partida encerrada (Micro-Sprint 2.2) com fallback seguro
+    // Dados verdadeiros da partida encerrada (Micro-Sprint 2.2.4) sem fabricação artificial
     val gameDisplayTitle = summary?.gameDisplayName ?: journeyState?.experienceTitle ?: "Verdade ou Desafio"
     val modeDisplayTitle = summary?.modeDisplayName
     val title = summary?.fullTitle ?: journeyState?.experienceTitle ?: "Verdade ou Desafio"
     val icon = summary?.icon ?: journeyState?.experienceIcon ?: "✨"
-    val duration = summary?.durationMinutes ?: journeyState?.timeAvailableMinutes ?: 1
-    val totalCards = summary?.cardsPlayed ?: journeyState?.totalQuestionsAnswered?.takeIf { it > 0 } ?: 1
-    val roundsPlayed = summary?.roundsPlayed ?: totalCards
-    val acceptedCount = summary?.acceptedCount ?: totalCards
-    val skippedCount = summary?.skippedCount ?: 0
-    val truthsCount = if (summary != null) acceptedCount else (totalCards * 0.45).toInt().coerceAtLeast(1)
-    val challengesCount = if (summary != null) skippedCount else (totalCards - truthsCount).coerceAtLeast(0)
+    val durationText = summary?.formattedDuration ?: com.example.domain.GameIdentityContract.formatDurationLabel(
+        ((journeyState?.timeAvailableMinutes ?: 0) * 60L)
+    )
+    val totalCards = summary?.cardsPlayed ?: journeyState?.totalQuestionsAnswered ?: 0
+    val roundsPlayed = summary?.roundsPlayed ?: 0
+    val primaryMetricLabel = summary?.primaryMetricLabel ?: "ACEITAS"
+    val primaryMetricValue = summary?.primaryMetricValueText ?: "$totalCards concluídas"
+    val secondaryMetricLabel = summary?.secondaryMetricLabel ?: "RECUSADAS / PULADAS"
+    val secondaryMetricValue = summary?.secondaryMetricValueText ?: "0 recusadas"
+    val cardsLabel = summary?.cardsLabel ?: "AÇÕES"
+    val cardsValue = summary?.cardsValueText ?: "$totalCards ${if (totalCards == 1) "carta" else "cartas"}"
+    val detailMetrics = summary?.detailMetrics.orEmpty()
+    val playerStandings = summary?.playerStandings.orEmpty()
+    val unlockedAchievements = summary?.unlockedAchievements.orEmpty()
     val intensityLevel = (summary?.intensityLevel ?: 2).coerceIn(1, 5)
     val atmosphereLabel = summary?.atmosphere ?: "Equilibrado"
     val packDisplayLabel = summary?.packDisplayName ?: "🎲 Clássico"
-    val mvpName = summary?.mvpName ?: summary?.participants?.firstOrNull() ?: "Jogador 1"
-    val secondParticipant = summary?.participants?.getOrNull(1) ?: "Jogador 2"
-    val xp = summary?.xpEarned ?: journeyState?.xpEarned ?: 150
+    val mvpLabel = summary?.mvpLabel ?: "MVP da Partida"
+    val mvpDisplayValue = when {
+        !summary?.mvpName.isNullOrBlank() -> {
+            val scoreSuffix = summary?.mvpScoreLabel?.let { " ($it)" }.orEmpty()
+            "${summary!!.mvpName}$scoreSuffix"
+        }
+        summary?.isMvpTie == true && summary.tiedMvpNames.isNotEmpty() -> {
+            val scoreSuffix = summary.mvpScoreLabel?.let { " ($it)" }.orEmpty()
+            "Empate: ${summary.tiedMvpNames.joinToString(", ")}$scoreSuffix"
+        }
+        else -> "Sem destaque definido"
+    }
+    val participantsLabel = summary?.participants?.takeIf { it.isNotEmpty() }?.joinToString(", ") ?: "Sem participantes"
+    val xp = summary?.xpEarned ?: journeyState?.xpEarned ?: 0
+    val isCoupleContext = summary?.gameId == com.example.domain.CanonicalGameId.TRUTH_OR_DARE &&
+        (summary.modeId == com.example.domain.TruthOrDareModeId.CASAL || summary.modeId == com.example.domain.TruthOrDareModeId.HOT) &&
+        summary.participants.size <= 2
 
     Box(
         modifier = modifier
@@ -202,8 +224,14 @@ fun SessionSummaryScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("👑 MVP da Partida:", color = Color.White, fontSize = 13.sp)
-                        Text(mvpName, color = GoldAccent, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        Text("👑 $mvpLabel:", color = Color.White, fontSize = 13.sp)
+                        Text(
+                            text = mvpDisplayValue,
+                            color = if (!summary?.mvpName.isNullOrBlank() || summary?.isMvpTie == true) GoldAccent else Color.LightGray,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp,
+                            modifier = Modifier.testTag("summary_mvp_value")
+                        )
                     }
 
                     Row(
@@ -212,7 +240,7 @@ fun SessionSummaryScreen(
                     ) {
                         Text("👥 Participantes:", color = Color.White, fontSize = 13.sp)
                         Text(
-                            summary?.participants?.takeIf { it.isNotEmpty() }?.joinToString(", ") ?: "$mvpName, $secondParticipant",
+                            participantsLabel,
                             color = Color(0xFFFF4081),
                             fontWeight = FontWeight.Bold,
                             fontSize = 13.sp
@@ -223,8 +251,14 @@ fun SessionSummaryScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("⚡ Rodadas Jogadas:", color = Color.White, fontSize = 13.sp)
-                        Text("$roundsPlayed concluídas", color = Color(0xFF00E5FF), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        Text("⚡ Rodadas Concluídas:", color = Color.White, fontSize = 13.sp)
+                        Text(
+                            text = "$roundsPlayed ${if (roundsPlayed == 1) "concluída" else "concluídas"}",
+                            color = Color(0xFF00E5FF),
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp,
+                            modifier = Modifier.testTag("summary_rounds_value")
+                        )
                     }
                 }
             }
@@ -236,17 +270,21 @@ fun SessionSummaryScreen(
                 ) {
                     SummaryStatsCard(
                         label = "TEMPO",
-                        value = "$duration minutos",
+                        value = durationText,
                         icon = "⏱",
                         color = Color(0xFF64B5F6),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("summary_duration_card")
                     )
                     SummaryStatsCard(
-                        label = "RODADAS",
-                        value = "$totalCards cartas",
+                        label = cardsLabel,
+                        value = cardsValue,
                         icon = "🃏",
                         color = Color(0xFFBA68C8),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("summary_cards_card")
                     )
                 }
 
@@ -255,19 +293,42 @@ fun SessionSummaryScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     SummaryStatsCard(
-                        label = if (summary != null) "ACEITAS" else "VERDADES",
-                        value = if (summary != null) "$acceptedCount concluídas" else "$truthsCount respondidas",
+                        label = primaryMetricLabel,
+                        value = primaryMetricValue,
                         icon = "💬",
                         color = Color(0xFF81C784),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("summary_primary_metric_card")
                     )
                     SummaryStatsCard(
-                        label = if (summary != null) "PULADAS" else "DESAFIOS",
-                        value = if (summary != null) "$skippedCount recusadas" else "$challengesCount concluídos",
+                        label = secondaryMetricLabel,
+                        value = secondaryMetricValue,
                         icon = "🎯",
                         color = Color(0xFFFF8A65),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("summary_secondary_metric_card")
                     )
+                }
+
+                if (detailMetrics.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("summary_detail_metrics_row"),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        detailMetrics.forEach { metric ->
+                            SummaryStatsCard(
+                                label = metric.label,
+                                value = metric.value,
+                                icon = metric.icon,
+                                color = Color(0xFF4DD0E1),
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
                 }
 
                 Row(
@@ -301,7 +362,60 @@ fun SessionSummaryScreen(
                 )
             }
 
-            // 3. LINHA DO TEMPO DA SESSÃO
+            // 2.5. RANKING REAL DA PARTIDA (EXIBIDO QUANDO HÁ AÇÕES CONCLUÍDAS)
+            if (playerStandings.isNotEmpty() && totalCards > 0) {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("summary_ranking_card"),
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF170F2B)),
+                    border = BorderStroke(1.dp, GoldAccent.copy(alpha = 0.35f)),
+                    shape = RoundedCornerShape(20.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "🏅 Ranking da Partida",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = GoldAccent
+                        )
+                        playerStandings.forEachIndexed { index, standing ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${index + 1}º ${standing.nickname}",
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.sp
+                                    )
+                                    if (standing.detailLabel.isNotBlank()) {
+                                        Text(
+                                            text = standing.detailLabel,
+                                            color = Color.LightGray.copy(alpha = 0.75f),
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = "${standing.score}",
+                                    color = if (index == 0 && standing.score > 0) GoldAccent else Color.White,
+                                    fontWeight = FontWeight.Black,
+                                    fontSize = 15.sp
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3. LINHA DO TEMPO DA SESSÃO (COERENTE COM JOGO, MODALIDADE E AÇÕES REAIS)
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -323,42 +437,43 @@ fun SessionSummaryScreen(
 
                     TimelineItem(
                         icon = "🏁",
-                        title = "Início",
-                        description = "Alinhamento de expectativas e início da sintonização do casal.",
+                        title = "Início da Partida",
+                        description = if (isCoupleContext) {
+                            "Partida iniciada em $title com $participantsLabel."
+                        } else {
+                            "Mesa iniciada em $title com $participantsLabel."
+                        },
                         isLast = false
                     )
 
                     TimelineItem(
                         icon = "🎨",
-                        title = "Clima Escolhido",
-                        description = "Atmosfera ajustada para $atmosphereLabel em $title.",
+                        title = "Clima e Intensidade",
+                        description = "Atmosfera $atmosphereLabel no nível $intensityLevel de 5.",
                         isLast = false
                     )
 
                     TimelineItem(
-                        icon = "🎲",
-                        title = "Primeiro Desafio",
-                        description = "Quebra-gelo envolvente com cartas de conexão e respostas sinceras.",
-                        isLast = false
-                    )
-
-                    TimelineItem(
-                        icon = "🔥",
-                        title = "Momento mais Intenso",
-                        description = "Pico de intimidade e revelações marcantes do casal.",
+                        icon = icon,
+                        title = "Desempenho Real",
+                        description = if (totalCards == 0) {
+                            "Partida encerrada antes de concluir ações."
+                        } else {
+                            "$cardsValue registradas · $primaryMetricLabel: $primaryMetricValue · $secondaryMetricLabel: $secondaryMetricValue."
+                        },
                         isLast = false
                     )
 
                     TimelineItem(
                         icon = "🏆",
-                        title = "Conclusão",
-                        description = "Sintonia atingiu o nível máximo com sucesso!",
+                        title = "Encerramento",
+                        description = "Duração de $durationText com +$xp XP acumulados nesta partida.",
                         isLast = true
                     )
                 }
             }
 
-            // 4. MEMÓRIA DA SESSÃO (DIÁRIO DO CASAL)
+            // 4. MEMÓRIA DA SESSÃO
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -552,32 +667,46 @@ fun SessionSummaryScreen(
                                 color = GoldAccent,
                                 fontWeight = FontWeight.Black,
                                 fontSize = 13.sp,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                modifier = Modifier
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                                    .testTag("summary_xp_badge")
                             )
                         }
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        ConquestChip(
-                            icon = "🏆",
-                            title = "Primeira Jornada",
-                            xp = "+20 XP",
-                            modifier = Modifier.weight(1f)
+                    if (unlockedAchievements.isEmpty()) {
+                        Text(
+                            text = "Nenhuma conquista atingida nesta partida.",
+                            fontSize = 12.sp,
+                            color = Color.LightGray.copy(alpha = 0.75f),
+                            modifier = Modifier.testTag("summary_empty_achievements")
                         )
-                        ConquestChip(
-                            icon = "🔥",
-                            title = "10 Desafios",
-                            xp = "+15 XP",
-                            modifier = Modifier.weight(1f)
-                        )
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            unlockedAchievements.chunked(2).forEach { rowBadges ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    rowBadges.forEach { badge ->
+                                        ConquestChip(
+                                            icon = badge.icon,
+                                            title = badge.title,
+                                            xp = badge.subtitle,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                    if (rowBadges.size == 1) {
+                                        Spacer(modifier = Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
 
-            // 6.5. AÇÕES DE COMPARTILHAMENTO E CUPOM DO CASAL (SPRINT 85)
+            // 6.5. AÇÕES DE COMPARTILHAMENTO E CUPOM (SPRINT 85)
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -604,7 +733,7 @@ fun SessionSummaryScreen(
                     }
 
                     Text(
-                        text = "Compartilhe as estatísticas da sessão ou emita um Vale Desafio oficial para o seu parceiro(a):",
+                        text = "Compartilhe as estatísticas reais da partida ou emita um Vale Desafio especial:",
                         fontSize = 12.sp,
                         color = Color.LightGray.copy(alpha = 0.8f)
                     )
@@ -615,14 +744,22 @@ fun SessionSummaryScreen(
                     ) {
                         Button(
                             onClick = {
-                                SocialShareManager.shareSessionSummary(
-                                    context = context,
-                                    title = title,
-                                    durationMinutes = duration,
-                                    totalCards = totalCards,
-                                    truthsCount = truthsCount,
-                                    challengesCount = challengesCount
-                                )
+                                if (summary != null) {
+                                    SocialShareManager.shareSessionSummary(
+                                        context = context,
+                                        summary = summary
+                                    )
+                                } else {
+                                    SocialShareManager.shareSessionSummary(
+                                        context = context,
+                                        title = title,
+                                        durationMinutes = journeyState?.timeAvailableMinutes ?: 0,
+                                        totalCards = totalCards,
+                                        truthsCount = 0,
+                                        challengesCount = 0,
+                                        peakIntensity = intensityLevel
+                                    )
+                                }
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = CherryPink),
                             shape = RoundedCornerShape(12.dp),
@@ -703,9 +840,9 @@ fun SessionSummaryScreen(
 
         if (showCouponDialog) {
             ChallengeCouponDialog(
-                giverName = "Você",
-                receiverName = "Parceiro(a)",
-                challengeText = "Preparar um café da manhã especial na cama e dar uma massagem relaxante de 15 minutos!",
+                giverName = summary?.participants?.firstOrNull() ?: "Jogador 1",
+                receiverName = summary?.participants?.getOrNull(1) ?: "Participante",
+                challengeText = "Cumprir um vale especial escolhido pelo grupo na próxima sessão!",
                 onDismiss = { showCouponDialog = false }
             )
         }
@@ -721,7 +858,7 @@ fun SummaryStatsCard(
     modifier: Modifier = Modifier
 ) {
     Card(
-        modifier = modifier,
+        modifier = modifier.semantics(mergeDescendants = true) {},
         colors = CardDefaults.cardColors(containerColor = Color(0xFF140E26)),
         border = BorderStroke(1.dp, color.copy(alpha = 0.25f)),
         shape = RoundedCornerShape(16.dp)

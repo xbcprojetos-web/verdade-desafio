@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.MatchStatsEnginesUiSprint224Test" tests="9" skipped="0" failures="0" errors="0" timestamp="2026-12-19T00:10:06.073Z" hostname="localhost" time="2.502">
+  <properties/>
+  <testcase name="desireAuctionEngine_realLotWinAndBluff_computesChampionAndMetricsAccurately" classname="com.example.MatchStatsEnginesUiSprint224Test" time="0.473"/>
+  <testcase name="desireAuctionEngine_standaloneWithoutOnFinishGame_preservesInternalSummaryScreen" classname="com.example.MatchStatsEnginesUiSprint224Test" time="0.176"/>
+  <testcase name="mechanicsEngine_realActionsAndBottomExit_preservesSessionAndEmitsExactStats" classname="com.example.MatchStatsEnginesUiSprint224Test" time="0.965"/>
+  <testcase name="neverHaveIEverEngine_immediateExitWithoutAnswers_emitsZeroActionsAndZeroXp" classname="com.example.MatchStatsEnginesUiSprint224Test" time="0.104"/>
+  <testcase name="sessionSummaryScreen_rendersNeverHaveIEverLabelsRealXpDurationAndNoFakeAchievementsOnZeroActions" classname="com.example.MatchStatsEnginesUiSprint224Test" time="0.134"/>
+  <testcase name="neverHaveIEverEngine_withPenaltiesEnabled_neverDoneIsNeverCountedAsSkip" classname="com.example.MatchStatsEnginesUiSprint224Test" time="0.18"/>
+  <testcase name="sessionSummaryScreen_rendersDesireAuctionLabelsRankingUnlockedAchievementsRealXpAndDuration" classname="com.example.MatchStatsEnginesUiSprint224Test" time="0.121"/>
+  <testcase name="neverHaveIEverEngine_recordsAlreadyDoneNeverDoneAndSkipSeparatelyWithoutOffByOne" classname="com.example.MatchStatsEnginesUiSprint224Test" time="0.14"/>
+  <testcase name="mechanicsEngine_topBarImmediateExit_transmitsZeroActionsWithoutHardcoded120sOrFakeXp" classname="com.example.MatchStatsEnginesUiSprint224Test" time="0.201"/>
+  <system-out><![CDATA[[LGD SOUND HOOK] Trigggering audio cue: lgd_wheel_start (Triggered when the cosmic wheel begins spinning)
+[LGD SOUND HOOK] Trigggering audio cue: lgd_wheel_stop (Triggered when the cosmic wheel comes to a full stop)
+[LGD SOUND HOOK] Trigggering audio cue: lgd_player_selected (Triggered when the wheel finishes selecting the protagonist)
+[LGD SOUND HOOK] Trigggering audio cue: lgd_reward_claimed (Triggered upon earning XP/achievement rewards)
+]]></system-out>
+  <system-err><![CDATA[java.lang.IllegalStateException: play() called on uninitialized AudioTrack.
+	at android.media.AudioTrack.play(AudioTrack.java:2992)
+	at java.base/jdk.internal.reflect.DirectMethodHandleAccessor.invoke(DirectMethodHandleAccessor.java:103)
+	at org.robolectric.util.ReflectionHelpers.callInstanceMethod(ReflectionHelpers.java:383)
+	at org.robolectric.internal.bytecode.ShadowImpl.directlyOn(ShadowImpl.java:50)
+	at org.robolectric.shadow.api.Shadow.directlyOn(Shadow.java:61)
+	at org.robolectric.shadows.ShadowAudioTrack.play(ShadowAudioTrack.java:475)
+	at android.media.AudioTrack.play(AudioTrack.java)
+	at com.example.ui.immersion.AmbientSoundEngine$playSfx$1.invokeSuspend(AmbientSoundEngine.kt:282)
+	at kotlin.coroutines.jvm.internal.BaseContinuationImpl.resumeWith(ContinuationImpl.kt:33)
+	at kotlinx.coroutines.DispatchedTask.run(DispatchedTask.kt:100)
+	at kotlinx.coroutines.scheduling.CoroutineScheduler.runSafely(CoroutineScheduler.kt:586)
+	at kotlinx.coroutines.scheduling.CoroutineScheduler$Worker.executeTask(CoroutineScheduler.kt:829)
+	at kotlinx.coroutines.scheduling.CoroutineScheduler$Worker.runWorker(CoroutineScheduler.kt:717)
+	at kotlinx.coroutines.scheduling.CoroutineScheduler$Worker.run(CoroutineScheduler.kt:704)
+]]></system-err>
+</testsuite>
