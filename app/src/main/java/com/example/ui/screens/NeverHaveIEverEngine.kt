@@ -71,43 +71,53 @@ fun NeverHaveIEverGameScreen(
     onFinishGame: ((com.example.ui.gameengine.GameStats) -> Unit)? = null
 ) {
     val coroutineScope = rememberCoroutineScope()
+    val nhieContext = androidx.compose.ui.platform.LocalContext.current
+    val nhieSessionKey = session?.matchId ?: "standalone_nhie"
+    val hasRestoredOpState = remember(nhieSessionKey) { session?.neverHaveIEverState != null }
+    val initialOpState = remember(nhieSessionKey) {
+        session?.neverHaveIEverState ?: com.example.ui.gameengine.NeverHaveIEverOperationalState()
+    }
 
     // -------------------------------------------------------------
-    // STATES FOR NEVER HAVE I EVER GAMEPLAY
+    // STATES FOR NEVER HAVE I EVER GAMEPLAY (HIDRATADOS DA SESSÃO)
     // -------------------------------------------------------------
-    var currentScreen by remember { mutableStateOf(if (session != null) "play" else "setup") } // "setup", "play", "summary"
+    var currentScreen by remember(nhieSessionKey) { mutableStateOf(if (session != null) "play" else "setup") } // "setup", "play", "summary"
     var setupStep by remember { mutableStateOf("config") } // "config", "names", "limits"
     
     // Limits Blockers (Mecânica Importante 3)
-    var blockNudez by remember { mutableStateOf(false) }
-    var blockSubmissao by remember { mutableStateOf(false) }
-    var blockBeijo by remember { mutableStateOf(false) }
-    var blockToque by remember { mutableStateOf(false) }
-    var blockMultiplos by remember { mutableStateOf(false) }
+    var blockNudez by remember(nhieSessionKey) { mutableStateOf(initialOpState.blockNudez) }
+    var blockSubmissao by remember(nhieSessionKey) { mutableStateOf(initialOpState.blockSubmissao) }
+    var blockBeijo by remember(nhieSessionKey) { mutableStateOf(initialOpState.blockBeijo) }
+    var blockToque by remember(nhieSessionKey) { mutableStateOf(initialOpState.blockToque) }
+    var blockMultiplos by remember(nhieSessionKey) { mutableStateOf(initialOpState.blockMultiplos) }
 
     // Roupas (Mecânica Importante 2)
-    var clothingSystem by remember { mutableStateOf("Desativado") } // "Desativado", "Leve", "Moderado", "Liberado"
+    var clothingSystem by remember(nhieSessionKey) { mutableStateOf(initialOpState.clothingSystem) }
 
-    // Modos Especiais & Vibe (derivados da atmosfera e configuração da sessão)
-    val initialVibe = remember(session) {
-        resolveNeverHaveIEverVibe(
-            atmosphere = session?.config?.sessionProfile,
-            gameplayMode = session?.config?.gameplayMode,
-            participantCount = session?.config?.players?.size ?: 2
-        )
+    // Modos Especiais & Vibe (derivados da atmosfera e configuração da sessão ou snapshot)
+    val initialVibe = remember(nhieSessionKey) {
+        if (hasRestoredOpState && initialOpState.selectedVibe.isNotBlank()) {
+            initialOpState.selectedVibe
+        } else {
+            resolveNeverHaveIEverVibe(
+                atmosphere = session?.config?.sessionProfile,
+                gameplayMode = session?.config?.gameplayMode,
+                participantCount = session?.config?.players?.size ?: 2
+            )
+        }
     }
-    var selectedVibe by remember(session) { mutableStateOf(initialVibe) } // "Casual", "Casal", "Festa", "Provocante", "Extremo"
+    var selectedVibe by remember(nhieSessionKey) { mutableStateOf(initialVibe) }
     val sessionAtmosphereLabel = session?.config?.sessionProfile?.takeIf { it.isNotBlank() } ?: selectedVibe
     val penaltiesEnabled = session?.config?.penaltiesEnabled ?: true
     val allowSkip = session?.config?.allowSkip ?: true
-    var secretModeActive by remember { mutableStateOf(false) } // Modo Segredo: Respostas Ocultas para suspense
-    var lastSurvivorActive by remember { mutableStateOf(true) } // Último Sobrevivente: Histórico de bebedeira ativa
+    var secretModeActive by remember(nhieSessionKey) { mutableStateOf(initialOpState.secretModeActive) }
+    var lastSurvivorActive by remember(nhieSessionKey) { mutableStateOf(initialOpState.lastSurvivorActive) }
     
     // Safeword Overlay Control
     var showSafewordDialog by remember { mutableStateOf(false) }
 
     // Participants list (prioriza GameSession e preserva exatamente config.playerOrder)
-    val localParticipants = remember(session) {
+    val localParticipants = remember(nhieSessionKey) {
         val list = androidx.compose.runtime.mutableStateListOf<Participant>()
         if (session != null) {
             list.addAll(session.participants)
@@ -129,18 +139,35 @@ fun NeverHaveIEverGameScreen(
     var selectedPlayerColorIndex by remember { mutableIntStateOf(2) }
     val avatarColors = listOf("#FF4081", "#00E5FF", "#FFB300", "#9C27B0", "#00E676", "#FF5722", "#E91E63", "#3F51B5")
 
-    // Core Active Playing states
-    var currentLevelIndex by remember(session) { mutableIntStateOf(session?.config?.baseIntensity?.coerceIn(1, 5) ?: 1) } // Níveis 1 a 5 Progressive
+    // Core Active Playing states (hidratados sem descartar nível ou pergunta ativa)
+    var currentLevelIndex by remember(nhieSessionKey) {
+        val level = if (hasRestoredOpState) initialOpState.currentLevelIndex else (session?.config?.baseIntensity ?: 1)
+        mutableIntStateOf(level.coerceIn(1, 5))
+    }
     
     LaunchedEffect(session?.intensityState?.level) {
-        session?.intensityState?.level?.let {
-            currentLevelIndex = it
+        if (session?.config?.autoEscalateAuthorized == true) {
+            session.intensityState.level.let { escalated ->
+                if (escalated > currentLevelIndex) {
+                    currentLevelIndex = escalated.coerceIn(1, 5)
+                }
+            }
         }
     }
     
-    var currentQuestionText by remember { mutableStateOf("") }
-    var currentTurnIndex by remember(session) { mutableIntStateOf(session?.activeTurnIndex ?: 0) }
-    var activePlayerState by remember(session) { mutableStateOf(localParticipants.firstOrNull()) }
+    var currentQuestionId by remember(nhieSessionKey) { mutableStateOf(initialOpState.currentQuestionId) }
+    var currentQuestionText by remember(nhieSessionKey) { mutableStateOf(initialOpState.currentQuestionText) }
+    var questionSequenceNumber by remember(nhieSessionKey) {
+        val seq = if (hasRestoredOpState) initialOpState.questionSequenceNumber else (session?.completedTurnsCount ?: 0)
+        mutableIntStateOf(seq)
+    }
+    var currentTurnIndex by remember(nhieSessionKey) { mutableIntStateOf(session?.activeTurnIndex ?: 0) }
+    var activePlayerState by remember(nhieSessionKey) {
+        val initialPlayer = if (localParticipants.isNotEmpty()) {
+            localParticipants[(session?.activeTurnIndex ?: 0) % localParticipants.size]
+        } else null
+        mutableStateOf(initialPlayer)
+    }
     
     LaunchedEffect(currentTurnIndex, localParticipants) {
         if (localParticipants.isNotEmpty()) {
@@ -158,27 +185,53 @@ fun NeverHaveIEverGameScreen(
         }
     }
     
-    var elapsedQuestionsInSession by remember(session) { mutableIntStateOf(0) }
-    var matchStartedAtMillis by remember(session) { mutableStateOf(0L) }
-    var matchXpEarned by remember(session) { mutableIntStateOf(0) }
-    var hasEmittedFinish by remember(session) { mutableStateOf(false) }
+    var elapsedQuestionsInSession by remember(nhieSessionKey) {
+        mutableIntStateOf(session?.completedTurnsCount ?: 0)
+    }
+    var matchStartedAtMillis by remember(nhieSessionKey) {
+        mutableStateOf(session?.startedAtMillis ?: 0L)
+    }
+    var matchXpEarned by remember(nhieSessionKey) {
+        mutableIntStateOf(session?.sessionXpEarned ?: 0)
+    }
+    var hasEmittedFinish by remember(nhieSessionKey) { mutableStateOf(false) }
 
-    // Statistics for the session (keyed strictly by playerId)
-    val sessionDrinks = remember(session) { mutableStateMapOf<String, Int>() }
-    val sessionSkips = remember(session) { mutableStateMapOf<String, Int>() }
-    val sessionYesAnswers = remember(session) { mutableStateMapOf<String, Int>() }
-    val sessionNeverDone = remember(session) { mutableStateMapOf<String, Int>() }
-
-    LaunchedEffect(localParticipants) {
-        localParticipants.forEach { p ->
-            if (!sessionDrinks.containsKey(p.id)) sessionDrinks[p.id] = 0
-            if (!sessionSkips.containsKey(p.id)) sessionSkips[p.id] = 0
-            if (!sessionYesAnswers.containsKey(p.id)) sessionYesAnswers[p.id] = 0
-            if (!sessionNeverDone.containsKey(p.id)) sessionNeverDone[p.id] = 0
+    // Statistics for the session (hidratadas da GameSession e chaveadas por playerId)
+    val sessionDrinks = remember(nhieSessionKey) {
+        mutableStateMapOf<String, Int>().apply {
+            session?.neverHaveIEverDrinks?.forEach { (k, v) -> put(k, v) }
+            localParticipants.forEach { p -> putIfAbsent(p.id, 0) }
+        }
+    }
+    val sessionSkips = remember(nhieSessionKey) {
+        mutableStateMapOf<String, Int>().apply {
+            session?.neverHaveIEverSkips?.forEach { (k, v) -> put(k, v) }
+            localParticipants.forEach { p -> putIfAbsent(p.id, 0) }
+        }
+    }
+    val sessionYesAnswers = remember(nhieSessionKey) {
+        mutableStateMapOf<String, Int>().apply {
+            session?.neverHaveIEverConfessions?.forEach { (k, v) -> put(k, v) }
+            localParticipants.forEach { p -> putIfAbsent(p.id, 0) }
+        }
+    }
+    val sessionNeverDone = remember(nhieSessionKey) {
+        mutableStateMapOf<String, Int>().apply {
+            session?.neverHaveIEverNeverDone?.forEach { (k, v) -> put(k, v) }
+            localParticipants.forEach { p -> putIfAbsent(p.id, 0) }
         }
     }
 
-    LaunchedEffect(currentScreen, session) {
+    LaunchedEffect(localParticipants) {
+        localParticipants.forEach { p ->
+            if (!sessionDrinks.containsKey(p.id)) sessionDrinks[p.id] = session?.neverHaveIEverDrinks?.get(p.id) ?: 0
+            if (!sessionSkips.containsKey(p.id)) sessionSkips[p.id] = session?.neverHaveIEverSkips?.get(p.id) ?: 0
+            if (!sessionYesAnswers.containsKey(p.id)) sessionYesAnswers[p.id] = session?.neverHaveIEverConfessions?.get(p.id) ?: 0
+            if (!sessionNeverDone.containsKey(p.id)) sessionNeverDone[p.id] = session?.neverHaveIEverNeverDone?.get(p.id) ?: 0
+        }
+    }
+
+    LaunchedEffect(currentScreen, nhieSessionKey) {
         if (currentScreen == "play" && matchStartedAtMillis <= 0L) {
             if (session != null) {
                 session.markMatchStarted()
@@ -189,8 +242,25 @@ fun NeverHaveIEverGameScreen(
         }
     }
 
-    fun creditNhieXp(amount: Int) {
-        if (amount > 0) {
+    fun creditNhieXp(amount: Int, eventId: String? = null) {
+        if (amount <= 0) return
+        if (session != null && !eventId.isNullOrBlank()) {
+            val existing = com.example.domain.SessionPersistence.getEventRecord(nhieContext, eventId)
+            val alreadyCredited = existing?.xpState == com.example.ui.gameengine.EffectDeliveryState.CONFIRMED ||
+                existing?.xpState == com.example.ui.gameengine.EffectDeliveryState.INDETERMINATE
+            if (!alreadyCredited) {
+                matchXpEarned += amount
+                session.recordXpEarned(amount)
+            }
+            com.example.domain.SessionPersistence.executeIdempotentXpEffect(
+                context = nhieContext,
+                matchId = session.matchId,
+                eventId = eventId,
+                amount = amount,
+                operationType = "nhie_answer",
+                applyXp = { onAddXp(it) }
+            )
+        } else {
             onAddXp(amount)
             matchXpEarned += amount
             session?.recordXpEarned(amount)
@@ -286,7 +356,19 @@ fun NeverHaveIEverGameScreen(
             hasEmittedFinish = true
             val stats = buildNhieGameStats()
             if (stats.actionsCompleted > 0 && stats.xpEarned > 0) {
-                onAdvanceGameProgress(game.title, stats.xpEarned)
+                if (session != null) {
+                    com.example.domain.SessionPersistence.executeIdempotentGameProgressEffect(
+                        context = nhieContext,
+                        matchId = session.matchId,
+                        eventId = com.example.domain.SessionPersistence.closureEventId(session.matchId),
+                        gameTitle = game.title,
+                        xpEarned = stats.xpEarned,
+                        operationType = "closure",
+                        applyProgress = { title, xp -> onAdvanceGameProgress(title, xp) }
+                    )
+                } else {
+                    onAdvanceGameProgress(game.title, stats.xpEarned)
+                }
             }
             onFinishGame.invoke(stats)
             session?.isFinished = true
@@ -298,18 +380,92 @@ fun NeverHaveIEverGameScreen(
         }
     }
 
-    // Secret Mode Voting tracking
-    var secretYesCount by remember { mutableIntStateOf(0) }
-    var secretNoCount by remember { mutableIntStateOf(0) }
-    var secretVotingIndex by remember { mutableIntStateOf(0) }
-    var isSecretVotingInProgress by remember { mutableStateOf(false) }
+    // Secret Mode Voting tracking (hidratados)
+    var secretYesCount by remember(nhieSessionKey) { mutableIntStateOf(initialOpState.secretYesCount) }
+    var secretNoCount by remember(nhieSessionKey) { mutableIntStateOf(initialOpState.secretNoCount) }
+    var secretVotingIndex by remember(nhieSessionKey) { mutableIntStateOf(initialOpState.secretVotingIndex) }
+    var isSecretVotingInProgress by remember(nhieSessionKey) {
+        mutableStateOf(
+            initialOpState.isSecretVotingInProgress ||
+                initialOpState.phase == com.example.ui.gameengine.NeverHaveIEverPhase.SECRET_VOTING
+        )
+    }
 
     // Temperature & Climax Meter (Mecânica Importante 1)
-    var temperatureExcitement by remember { mutableFloatStateOf(20f) } // 0 to 100%
+    var temperatureExcitement by remember(nhieSessionKey) {
+        mutableFloatStateOf(initialOpState.temperatureExcitement.coerceIn(0f, 100f))
+    }
 
     // Alternative Consequence Popup triggered on clicking "Nunca fiz"
-    var showConsequenceDialog by remember { mutableStateOf(false) }
-    var chosenConsequenceText by remember { mutableStateOf("") }
+    var showConsequenceDialog by remember(nhieSessionKey) {
+        mutableStateOf(
+            initialOpState.pendingConsequence ||
+                initialOpState.phase == com.example.ui.gameengine.NeverHaveIEverPhase.CONSEQUENCE_PENDING
+        )
+    }
+    var chosenConsequenceText by remember(nhieSessionKey) {
+        mutableStateOf(initialOpState.chosenConsequenceText)
+    }
+    var pendingTurnAdvanceAfterConsequence by remember(nhieSessionKey) {
+        mutableStateOf(initialOpState.pendingTurnAdvanceAfterConsequence)
+    }
+    var pendingConsequenceEventId by remember(nhieSessionKey) {
+        mutableStateOf(initialOpState.pendingConsequenceEventId)
+    }
+
+    fun syncAndCheckpointNhie(durable: Boolean = false) {
+        syncNhieStatsToSession()
+        val gs = session ?: return
+        val resolvedPhase = when {
+            showConsequenceDialog || pendingTurnAdvanceAfterConsequence ->
+                com.example.ui.gameengine.NeverHaveIEverPhase.CONSEQUENCE_PENDING
+            isSecretVotingInProgress ->
+                com.example.ui.gameengine.NeverHaveIEverPhase.SECRET_VOTING
+            else ->
+                com.example.ui.gameengine.NeverHaveIEverPhase.QUESTION_ACTIVE
+        }
+        gs.neverHaveIEverState = com.example.ui.gameengine.NeverHaveIEverOperationalState(
+            phase = resolvedPhase,
+            questionSequenceNumber = questionSequenceNumber,
+            currentLevelIndex = currentLevelIndex.coerceIn(1, 5),
+            selectedVibe = selectedVibe,
+            temperatureExcitement = temperatureExcitement.coerceIn(0f, 100f),
+            currentQuestionId = currentQuestionId,
+            currentQuestionText = currentQuestionText,
+            secretModeActive = secretModeActive,
+            lastSurvivorActive = lastSurvivorActive,
+            clothingSystem = clothingSystem,
+            blockNudez = blockNudez,
+            blockSubmissao = blockSubmissao,
+            blockBeijo = blockBeijo,
+            blockToque = blockToque,
+            blockMultiplos = blockMultiplos,
+            chosenConsequenceText = chosenConsequenceText,
+            pendingConsequence = showConsequenceDialog,
+            pendingTurnAdvanceAfterConsequence = pendingTurnAdvanceAfterConsequence,
+            pendingConsequenceEventId = pendingConsequenceEventId,
+            isSecretVotingInProgress = isSecretVotingInProgress,
+            secretVotingIndex = secretVotingIndex,
+            secretYesCount = secretYesCount,
+            secretNoCount = secretNoCount,
+            pendingSecretReveal = secretModeActive && !isSecretVotingInProgress && (secretYesCount > 0 || secretNoCount > 0)
+        )
+        if (gs.lifecycleState == com.example.ui.gameengine.MatchLifecycleState.ACTIVE) {
+            if (durable) {
+                com.example.domain.SessionPersistence.saveActiveGameSessionDurable(nhieContext, gs)
+            } else {
+                com.example.domain.SessionPersistence.saveActiveGameSession(nhieContext, gs)
+            }
+        }
+    }
+
+    DisposableEffect(nhieSessionKey) {
+        onDispose {
+            if (session != null && session.lifecycleState == com.example.ui.gameengine.MatchLifecycleState.ACTIVE && currentScreen == "play") {
+                syncAndCheckpointNhie(durable = true)
+            }
+        }
+    }
 
     // Initial questions pools extraction
     val level1List = remember { listOf("Eu nunca fingi estar dormindo para escapar de uma DR carinhosa.", "Eu nunca derrubei bebida brilhosa no carpete do parceiro.") }
@@ -319,14 +475,14 @@ fun NeverHaveIEverGameScreen(
     val level5List = remember { listOf("Eu nunca dominei as rédeas íntimas da rodada de forma completamente arrebatadora.", "Eu nunca quis experimentar beijos com caldas cremosas e vendas confortáveis.") }
 
     // Trigger next question picker depending on level & mode (pulls ALL compatible Eu Nunca cards from UniversalContentLibrary + curated)
-    fun selectNextQuestion() {
+    fun selectNextQuestion(persistCheckpoint: Boolean = true) {
         val isPartyMode = selectedVibe.equals("Festa", ignoreCase = true)
         val isGroupMode = !isPartyMode && (selectedVibe.equals("Casual", ignoreCase = true) || localParticipants.size > 2)
         val isCoupleMode = !isPartyMode && !isGroupMode
         val activeNick = activePlayerState?.nickname ?: localParticipants.firstOrNull()?.nickname.orEmpty()
         val targetNick = localParticipants.firstOrNull { it.id != activePlayerState?.id }?.nickname.orEmpty()
 
-        val (_, selectedText) = com.example.ui.gameengine.ContentDirectorAI.selectNeverHaveIEverCard(
+        val (selectedId, selectedText) = com.example.ui.gameengine.ContentDirectorAI.selectNeverHaveIEverCard(
             maxIntensity = currentLevelIndex,
             isCouple = isCoupleMode,
             isGroup = isGroupMode,
@@ -341,16 +497,21 @@ fun NeverHaveIEverGameScreen(
                 5 to level5List
             )
         )
+        currentQuestionId = selectedId
         currentQuestionText = selectedText
+        questionSequenceNumber++
 
         // Auto adapt excitement slightly based on progressive play
         temperatureExcitement = (temperatureExcitement + Random.nextFloat() * 6).coerceIn(10f, 100f)
+        if (persistCheckpoint) {
+            syncAndCheckpointNhie(durable = false)
+        }
     }
 
-    // Launch initial question
-    LaunchedEffect(currentLevelIndex) {
-        if (currentQuestionText.isEmpty()) {
-            selectNextQuestion()
+    // Só sorteia pergunta inicial se NÃO houver pergunta ativa já restaurada no snapshot
+    LaunchedEffect(currentLevelIndex, nhieSessionKey) {
+        if (currentQuestionText.isBlank()) {
+            selectNextQuestion(persistCheckpoint = true)
         }
     }
 
@@ -1163,11 +1324,23 @@ fun NeverHaveIEverGameScreen(
                                                         // Done voting
                                                         isSecretVotingInProgress = false
                                                         elapsedQuestionsInSession++
-                                                        creditNhieXp(20)
-                                                        syncNhieStatsToSession()
+                                                        val eventId = session?.let {
+                                                            com.example.domain.SessionPersistence.nhieAnswerEventId(it.matchId, questionSequenceNumber)
+                                                        }
+                                                        creditNhieXp(20, eventId)
+                                                        syncAndCheckpointNhie(durable = true)
+                                                        if (session != null && eventId != null) {
+                                                            com.example.domain.SessionPersistence.updateEventEffectState(
+                                                                context = nhieContext,
+                                                                eventId = eventId,
+                                                                matchId = session.matchId,
+                                                                operationType = "nhie_answer",
+                                                                snapshotState = com.example.ui.gameengine.EffectDeliveryState.CONFIRMED
+                                                            )
+                                                        }
                                                     } else {
                                                         secretVotingIndex++
-                                                        syncNhieStatsToSession()
+                                                        syncAndCheckpointNhie(durable = false)
                                                     }
                                                 },
                                                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4CAF50)),
@@ -1183,13 +1356,25 @@ fun NeverHaveIEverGameScreen(
                                                     if (secretVotingIndex + 1 >= localParticipants.size) {
                                                         isSecretVotingInProgress = false
                                                         elapsedQuestionsInSession++
-                                                        if (secretYesCount > 0) {
-                                                            creditNhieXp(20)
+                                                        val eventId = session?.let {
+                                                            com.example.domain.SessionPersistence.nhieAnswerEventId(it.matchId, questionSequenceNumber)
                                                         }
-                                                        syncNhieStatsToSession()
+                                                        if (secretYesCount > 0) {
+                                                            creditNhieXp(20, eventId)
+                                                        }
+                                                        syncAndCheckpointNhie(durable = true)
+                                                        if (session != null && eventId != null) {
+                                                            com.example.domain.SessionPersistence.updateEventEffectState(
+                                                                context = nhieContext,
+                                                                eventId = eventId,
+                                                                matchId = session.matchId,
+                                                                operationType = "nhie_answer",
+                                                                snapshotState = com.example.ui.gameengine.EffectDeliveryState.CONFIRMED
+                                                            )
+                                                        }
                                                     } else {
                                                         secretVotingIndex++
-                                                        syncNhieStatsToSession()
+                                                        syncAndCheckpointNhie(durable = false)
                                                     }
                                                 },
                                                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF44336)),
@@ -1223,28 +1408,47 @@ fun NeverHaveIEverGameScreen(
                                                 secretNoCount = 0
                                                 secretVotingIndex = 0
                                                 isSecretVotingInProgress = true
+                                                syncAndCheckpointNhie(durable = false)
                                             } else {
-                                                // Standard reveal: active player confessed & drank
-                                                sessionDrinks[activePlayer.id] = (sessionDrinks[activePlayer.id] ?: 0) + 1
-                                                sessionYesAnswers[activePlayer.id] = (sessionYesAnswers[activePlayer.id] ?: 0) + 1
-                                                elapsedQuestionsInSession++
-                                                temperatureExcitement = (temperatureExcitement + 8f).coerceIn(10f, 100f)
-                                                creditNhieXp(15)
+                                                val eventId = session?.let {
+                                                    com.example.domain.SessionPersistence.nhieAnswerEventId(it.matchId, questionSequenceNumber)
+                                                }
+                                                val alreadyApplied = if (session != null && eventId != null) {
+                                                    com.example.domain.SessionPersistence.getEventRecord(nhieContext, eventId)
+                                                        ?.snapshotState == com.example.ui.gameengine.EffectDeliveryState.CONFIRMED
+                                                } else false
+                                                if (!alreadyApplied) {
+                                                    // Standard reveal: active player confessed & drank
+                                                    sessionDrinks[activePlayer.id] = (sessionDrinks[activePlayer.id] ?: 0) + 1
+                                                    sessionYesAnswers[activePlayer.id] = (sessionYesAnswers[activePlayer.id] ?: 0) + 1
+                                                    elapsedQuestionsInSession++
+                                                    temperatureExcitement = (temperatureExcitement + 8f).coerceIn(10f, 100f)
 
-                                                // Invisible tactical updates with Experience Director
-                                                com.example.ui.gameengine.ExperienceDirectorAI.registerGameAction(
-                                                    playerId = activePlayer.id,
-                                                    playerName = activePlayer.nickname,
-                                                    accepted = true,
-                                                    hasLaughter = true,
-                                                    wasPunished = false
-                                                )
+                                                    // Invisible tactical updates with Experience Director
+                                                    com.example.ui.gameengine.ExperienceDirectorAI.registerGameAction(
+                                                        playerId = activePlayer.id,
+                                                        playerName = activePlayer.nickname,
+                                                        accepted = true,
+                                                        hasLaughter = true,
+                                                        wasPunished = false
+                                                    )
 
-                                                onSetSuccessMessage("${activePlayer.nickname} já fez! Bebam uma rodada! 🍷")
+                                                    onSetSuccessMessage("${activePlayer.nickname} já fez! Bebam uma rodada! 🍷")
 
-                                                currentTurnIndex++
-                                                syncNhieStatsToSession()
-                                                selectNextQuestion()
+                                                    currentTurnIndex++
+                                                    selectNextQuestion(persistCheckpoint = false)
+                                                    creditNhieXp(15, eventId)
+                                                    syncAndCheckpointNhie(durable = true)
+                                                    if (session != null && eventId != null) {
+                                                        com.example.domain.SessionPersistence.updateEventEffectState(
+                                                            context = nhieContext,
+                                                            eventId = eventId,
+                                                            matchId = session.matchId,
+                                                            operationType = "nhie_answer",
+                                                            snapshotState = com.example.ui.gameengine.EffectDeliveryState.CONFIRMED
+                                                        )
+                                                    }
+                                                }
                                             }
                                         },
                                         colors = ButtonDefaults.buttonColors(containerColor = RichRose),
@@ -1261,47 +1465,66 @@ fun NeverHaveIEverGameScreen(
                                                 secretNoCount = 0
                                                 secretVotingIndex = 0
                                                 isSecretVotingInProgress = true
+                                                syncAndCheckpointNhie(durable = false)
                                             } else if (penaltiesEnabled) {
-                                                // Trigger lúdica consequence generator depends on level
-                                                chosenConsequenceText = when (currentLevelIndex) {
-                                                    1 -> listOf(
-                                                        "Beber um gole rápido de água gelada.",
-                                                        "Pagar mico imitando um gato miando.",
-                                                        "Fazer elogio de 10 segundos para quem está à direita."
-                                                    ).random()
-                                                    2 -> listOf(
-                                                        "Tomar uma dose/gole lúdico de sua bebida.",
-                                                        "Dar um carinho na bochecha ou queixo do seu par.",
-                                                        "Escolha outra pessoa para confessar uma fofoca boba imediata."
-                                                    ).random()
-                                                    3 -> listOf(
-                                                        "Remover um acessório pequeno (anel, relógio, brinco).",
-                                                        "Dar uma massagem rápida nos ombros do parceiro.",
-                                                        "Dar um selinho estalado na testa ou lábio do parceiro por 5 segundos."
-                                                    ).random()
-                                                    4 -> listOf(
-                                                        "Remover uma peça de roupa real (meia, casaco, camisa consensual).",
-                                                        "Dizer algo sussurrado de arrepiar a espinha no parceiro.",
-                                                        "Beijo ardente no pescoço por pelo menos 15 segundos."
-                                                    ).random()
-                                                    else -> listOf(
-                                                        "Striptease carinhoso de 30 segundos com beijos finais.",
-                                                        "Obedecer um comando ultra criativo pelo tempo de uma rodada inteira.",
-                                                        "Cumprir desafio íntimo de toque corporal macio consensual."
-                                                    ).random()
+                                                val eventId = session?.let {
+                                                    com.example.domain.SessionPersistence.nhieAnswerEventId(it.matchId, questionSequenceNumber)
                                                 }
-                                                sessionNeverDone[activePlayer.id] = (sessionNeverDone[activePlayer.id] ?: 0) + 1
-                                                elapsedQuestionsInSession++
-                                                syncNhieStatsToSession()
-                                                showConsequenceDialog = true
+                                                if (!pendingTurnAdvanceAfterConsequence) {
+                                                    // Trigger lúdica consequence generator depends on level
+                                                    chosenConsequenceText = when (currentLevelIndex) {
+                                                        1 -> listOf(
+                                                            "Beber um gole rápido de água gelada.",
+                                                            "Pagar mico imitando um gato miando.",
+                                                            "Fazer elogio de 10 segundos para quem está à direita."
+                                                        ).random()
+                                                        2 -> listOf(
+                                                            "Tomar uma dose/gole lúdico de sua bebida.",
+                                                            "Dar um carinho na bochecha ou queixo do seu par.",
+                                                            "Escolha outra pessoa para confessar uma fofoca boba imediata."
+                                                        ).random()
+                                                        3 -> listOf(
+                                                            "Remover um acessório pequeno (anel, relógio, brinco).",
+                                                            "Dar uma massagem rápida nos ombros do parceiro.",
+                                                            "Dar um selinho estalado na testa ou lábio do parceiro por 5 segundos."
+                                                        ).random()
+                                                        4 -> listOf(
+                                                            "Remover uma peça de roupa real (meia, casaco, camisa consensual).",
+                                                            "Dizer algo sussurrado de arrepiar a espinha no parceiro.",
+                                                            "Beijo ardente no pescoço por pelo menos 15 segundos."
+                                                        ).random()
+                                                        else -> listOf(
+                                                            "Striptease carinhoso de 30 segundos com beijos finais.",
+                                                            "Obedecer um comando ultra criativo pelo tempo de uma rodada inteira.",
+                                                            "Cumprir desafio íntimo de toque corporal macio consensual."
+                                                        ).random()
+                                                    }
+                                                    sessionNeverDone[activePlayer.id] = (sessionNeverDone[activePlayer.id] ?: 0) + 1
+                                                    elapsedQuestionsInSession++
+                                                    pendingTurnAdvanceAfterConsequence = true
+                                                    pendingConsequenceEventId = eventId
+                                                    showConsequenceDialog = true
 
-                                                // Invisible tactical updates with Experience Director
-                                                com.example.ui.gameengine.ExperienceDirectorAI.registerGameAction(
-                                                    playerId = activePlayer.id,
-                                                    playerName = activePlayer.nickname,
-                                                    accepted = true,
-                                                    wasPunished = true
-                                                )
+                                                    // Invisible tactical updates with Experience Director
+                                                    com.example.ui.gameengine.ExperienceDirectorAI.registerGameAction(
+                                                        playerId = activePlayer.id,
+                                                        playerName = activePlayer.nickname,
+                                                        accepted = true,
+                                                        wasPunished = true
+                                                    )
+                                                    syncAndCheckpointNhie(durable = true)
+                                                    if (session != null && eventId != null) {
+                                                        com.example.domain.SessionPersistence.updateEventEffectState(
+                                                            context = nhieContext,
+                                                            eventId = eventId,
+                                                            matchId = session.matchId,
+                                                            operationType = "nhie_answer",
+                                                            snapshotState = com.example.ui.gameengine.EffectDeliveryState.CONFIRMED
+                                                        )
+                                                    }
+                                                } else {
+                                                    showConsequenceDialog = true
+                                                }
                                             } else {
                                                 // Punições desativadas nas regras da partida: registra Nunca fiz e avança sem castigo
                                                 sessionNeverDone[activePlayer.id] = (sessionNeverDone[activePlayer.id] ?: 0) + 1
@@ -1314,8 +1537,8 @@ fun NeverHaveIEverGameScreen(
                                                 )
                                                 onSetSuccessMessage("${activePlayer.nickname} nunca fez! Próxima carta (sem punição).")
                                                 currentTurnIndex++
-                                                syncNhieStatsToSession()
-                                                selectNextQuestion()
+                                                selectNextQuestion(persistCheckpoint = false)
+                                                syncAndCheckpointNhie(durable = true)
                                             }
                                         },
                                         colors = ButtonDefaults.buttonColors(containerColor = DeepViolet),
@@ -1340,8 +1563,8 @@ fun NeverHaveIEverGameScreen(
                                                 )
 
                                                 currentTurnIndex++
-                                                syncNhieStatsToSession()
-                                                selectNextQuestion()
+                                                selectNextQuestion(persistCheckpoint = false)
+                                                syncAndCheckpointNhie(durable = true)
                                             },
                                             colors = ButtonDefaults.buttonColors(containerColor = Color.DarkGray.copy(0.4f)),
                                             modifier = Modifier.width(76.dp).height(48.dp).testTag("nhie_skip_button")
@@ -1378,7 +1601,8 @@ fun NeverHaveIEverGameScreen(
                                                 secretYesCount = 0
                                                 secretNoCount = 0
                                                 currentTurnIndex++
-                                                selectNextQuestion()
+                                                selectNextQuestion(persistCheckpoint = false)
+                                                syncAndCheckpointNhie(durable = true)
                                             },
                                             colors = ButtonDefaults.buttonColors(containerColor = themeColor),
                                             shape = RoundedCornerShape(8.dp),
@@ -1605,7 +1829,11 @@ fun NeverHaveIEverGameScreen(
 
     if (showConsequenceDialog) {
         AlertDialog(
-            onDismissRequest = { showConsequenceDialog = false },
+            onDismissRequest = {
+                // Mantém prenda pendente rastreada caso usuário feche o diálogo sem avançar
+                showConsequenceDialog = false
+                syncAndCheckpointNhie(durable = true)
+            },
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.Psychology, tint = GoldAccent, contentDescription = null)
@@ -1643,10 +1871,15 @@ fun NeverHaveIEverGameScreen(
                 Button(
                     onClick = { 
                         showConsequenceDialog = false
+                        pendingTurnAdvanceAfterConsequence = false
+                        pendingConsequenceEventId = null
+                        chosenConsequenceText = ""
                         currentTurnIndex++
-                        selectNextQuestion()
+                        selectNextQuestion(persistCheckpoint = false)
+                        syncAndCheckpointNhie(durable = true)
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = themeColor)
+                    colors = ButtonDefaults.buttonColors(containerColor = themeColor),
+                    modifier = Modifier.testTag("nhie_consequence_confirm_button")
                 ) {
                     Text("Feito! Avançar", color = Color.White, fontWeight = FontWeight.Bold)
                 }

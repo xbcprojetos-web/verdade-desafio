@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.ContinuousMatchSprint21Test" tests="8" skipped="0" failures="0" errors="0" timestamp="2026-12-21T12:29:10.863Z" hostname="localhost" time="1.932">
+  <properties/>
+  <testcase name="testLongMatchPreservesParticipantsConfigAndHistoryWithoutReset" classname="com.example.ContinuousMatchSprint21Test" time="0.376"/>
+  <testcase name="testNoCommercialBlockInterruptsActiveMatchWhileVipContentAccessPreserved" classname="com.example.ContinuousMatchSprint21Test" time="0.047"/>
+  <testcase name="testAppCloseAndResumeRestoresSessionStateAndCardHistory" classname="com.example.ContinuousMatchSprint21Test" time="0.261"/>
+  <testcase name="testPlayerTurnRotationAndContinuityForTwoAndFourPlayers" classname="com.example.ContinuousMatchSprint21Test" time="0.038"/>
+  <testcase name="testLevelAndIntensityProgressionWithoutUnauthorizedEscalation" classname="com.example.ContinuousMatchSprint21Test" time="0.273"/>
+  <testcase name="testMixedLevelPlayersShareMatchWithoutBreakingSelectionOrShrinkingCatalog" classname="com.example.ContinuousMatchSprint21Test" time="0.243"/>
+  <testcase name="testContentPoolExhaustionAndReshuffleInLongContinuousMatch" classname="com.example.ContinuousMatchSprint21Test" time="0.117"/>
+  <testcase name="testContinuousMatchExceeds12RoundsWithoutInterruption" classname="com.example.ContinuousMatchSprint21Test" time="0.57"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

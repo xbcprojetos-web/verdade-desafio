@@ -104,6 +104,187 @@ enum class RoundState(val displayName: String, val description: String) {
     NEXT_ROUND("Próxima Rodada", "Transição para a nova rodada.")
 }
 
+// =========================================================================
+// MICRO-SPRINT 2.2.5 — CONTRATOS TIPADOS DE PERSISTÊNCIA E RETOMADA
+// =========================================================================
+
+enum class MatchLifecycleState {
+    ACTIVE,
+    CLOSING,
+    COMPLETED
+}
+
+enum class EffectDeliveryState {
+    NOT_APPLICABLE,
+    PENDING,
+    DISPATCHED_UNCONFIRMED,
+    CONFIRMED,
+    INDETERMINATE
+}
+
+enum class TruthOrDareTurnAction {
+    TRUTH,
+    DARE,
+    CHAOS;
+
+    fun toLegacyKey(): String = when (this) {
+        TRUTH -> "truth"
+        DARE -> "dare"
+        CHAOS -> "chaos"
+    }
+
+    companion object {
+        fun fromLegacyOrName(raw: String?): TruthOrDareTurnAction? {
+            return when (raw?.trim()?.uppercase()) {
+                "TRUTH" -> TRUTH
+                "DARE" -> DARE
+                "CHAOS" -> CHAOS
+                else -> null
+            }
+        }
+    }
+}
+
+enum class TruthOrDareOutcome {
+    COMPLETED,
+    FORFEITED,
+    LIED;
+
+    fun toLegacyKey(): String = when (this) {
+        COMPLETED -> "completou"
+        FORFEITED -> "arregou"
+        LIED -> "mentiu"
+    }
+
+    companion object {
+        fun fromLegacyOrName(raw: String?): TruthOrDareOutcome? {
+            return when (raw?.trim()?.lowercase()) {
+                "completed", "completou" -> COMPLETED
+                "forfeited", "arregou" -> FORFEITED
+                "lied", "mentiu" -> LIED
+                else -> null
+            }
+        }
+    }
+}
+
+enum class NeverHaveIEverPhase {
+    QUESTION_ACTIVE,
+    SECRET_VOTING,
+    CONSEQUENCE_PENDING
+}
+
+enum class DesireAuctionPhase {
+    AUCTION_ACTIVE,
+    BLUFF_RESOLVE
+}
+
+data class TruthOrDareOperationalState(
+    val roundState: RoundState = RoundState.WAITING_ROUND,
+    val selectedPlayerId: String? = null,
+    val targetPlayerId: String? = null,
+    val lastSelectedPlayerId: String? = null,
+    val lastTargetPlayerId: String? = null,
+    val turnActionSelected: TruthOrDareTurnAction? = null,
+    val activeChallengeText: String = "",
+    val activeNarrativeText: String = "",
+    val isChaosEventActive: Boolean = false,
+    val activeChaosName: String = "",
+    val isPunishedActive: Boolean = false,
+    val punishmentText: String = "",
+    val userVotedOutcome: TruthOrDareOutcome? = null,
+    val earnedXpThisTurn: Int = 0,
+    val showRefusalDialog: Boolean = false,
+    val actionTimerSeconds: Int = 0,
+    val actionTimerTotalSeconds: Int = 0,
+    val isTimerRunning: Boolean = false,
+    val isTimerPaused: Boolean = false,
+    val activeTurnEventId: String? = null,
+    val turnOutcomeApplied: Boolean = false,
+    val consecutiveTruthByPlayerId: Map<String, Int> = emptyMap(),
+    val consecutiveDareByPlayerId: Map<String, Int> = emptyMap(),
+    val chaosUsesByPlayerId: Map<String, Int> = emptyMap(),
+    val swapCardUsesByPlayerId: Map<String, Int> = emptyMap()
+)
+
+data class NeverHaveIEverOperationalState(
+    val phase: NeverHaveIEverPhase = NeverHaveIEverPhase.QUESTION_ACTIVE,
+    val questionSequenceNumber: Int = 0,
+    val currentLevelIndex: Int = 1,
+    val selectedVibe: String = "Casal",
+    val temperatureExcitement: Float = 20f,
+    val currentQuestionId: String = "",
+    val currentQuestionText: String = "",
+    val secretModeActive: Boolean = false,
+    val lastSurvivorActive: Boolean = true,
+    val clothingSystem: String = "Desativado",
+    val blockNudez: Boolean = false,
+    val blockSubmissao: Boolean = false,
+    val blockBeijo: Boolean = false,
+    val blockToque: Boolean = false,
+    val blockMultiplos: Boolean = false,
+    val chosenConsequenceText: String = "",
+    val pendingConsequence: Boolean = false,
+    val pendingTurnAdvanceAfterConsequence: Boolean = false,
+    val pendingConsequenceEventId: String? = null,
+    val isSecretVotingInProgress: Boolean = false,
+    val secretVotingIndex: Int = 0,
+    val secretYesCount: Int = 0,
+    val secretNoCount: Int = 0,
+    val pendingSecretReveal: Boolean = false
+)
+
+data class AuctionCardSnapshot(
+    val id: String,
+    val title: String,
+    val description: String,
+    val rarity: com.example.ui.screens.AuctionRarity,
+    val level: Int
+)
+
+data class AuctionPlayerSnapshot(
+    val id: String,
+    val nickname: String,
+    val avatarColor: String,
+    val coins: Int,
+    val hasPassed: Boolean,
+    val specialCards: List<com.example.ui.screens.SpecialCardType>,
+    val conqueredItems: List<AuctionCardSnapshot>
+)
+
+data class AuctionLogSnapshot(
+    val timestamp: Long,
+    val text: String,
+    val isAlert: Boolean
+)
+
+data class DesireAuctionDeckSnapshot(
+    val sessionUsedIds: List<String> = emptyList(),
+    val crossMatchUsedIds: List<String> = emptyList(),
+    val lastDrawnId: String? = null,
+    val reshuffleCount: Int = 0
+)
+
+data class DesireAuctionOperationalState(
+    val phase: DesireAuctionPhase = DesireAuctionPhase.AUCTION_ACTIVE,
+    val currentRoundNumber: Int = 1,
+    val lotSequenceNumber: Int = 1,
+    val selectedLevel: Int = 1,
+    val initialCoinsSetting: Int = 100,
+    val activeCard: AuctionCardSnapshot? = null,
+    val currentBidAmount: Int = 0,
+    val highestBidderId: String? = null,
+    val hammerCounter: Int = 0,
+    val minBidStep: Int = 5,
+    val bidSuspenseMessage: String = "Façam seus lances!",
+    val aiMascotSpeech: String = "",
+    val currentGlobalEvent: com.example.ui.screens.AuctionGlobalEvent = com.example.ui.screens.AuctionGlobalEvent.NONE,
+    val players: List<AuctionPlayerSnapshot> = emptyList(),
+    val recentLogs: List<AuctionLogSnapshot> = emptyList(),
+    val pendingSettlementEventId: String? = null,
+    val deckState: DesireAuctionDeckSnapshot = DesireAuctionDeckSnapshot()
+)
+
 typealias EngineSession = GameSession
 
 data class GameSession(
@@ -115,6 +296,17 @@ data class GameSession(
     var historyAcceptedCount: Int = 0,
     var historySkippedCount: Int = 0
 ) {
+    // Micro-Sprint 2.2.5: identificador estável da partida e estado de ciclo de vida
+    var matchId: String = java.util.UUID.randomUUID().toString()
+    var lifecycleState: MatchLifecycleState = MatchLifecycleState.ACTIVE
+    val closureId: String
+        get() = "$matchId:closure"
+
+    // Snapshots operacionais tipados dos três motores independentes
+    var truthOrDareState: TruthOrDareOperationalState? = null
+    var neverHaveIEverState: NeverHaveIEverOperationalState? = null
+    var desireAuctionState: DesireAuctionOperationalState? = null
+
     val canonicalGameId: String
         get() = com.example.domain.GameIdentityContract.normalizeGameId(gameId)
 
@@ -151,7 +343,15 @@ data class GameSession(
     val auctionLotsWon: MutableMap<String, Int> = mutableMapOf()
     val auctionBluffs: MutableMap<String, Int> = mutableMapOf()
     val auctionCoinsRemaining: MutableMap<String, Int> = mutableMapOf()
-    var isFinished: Boolean = false
+    var isFinished: Boolean
+        get() = lifecycleState != MatchLifecycleState.ACTIVE
+        set(value) {
+            lifecycleState = if (value) {
+                if (lifecycleState == MatchLifecycleState.CLOSING) MatchLifecycleState.CLOSING else MatchLifecycleState.COMPLETED
+            } else {
+                MatchLifecycleState.ACTIVE
+            }
+        }
 
     fun markMatchStarted(nowMillis: Long = System.currentTimeMillis()) {
         if (startedAtMillis <= 0L) {

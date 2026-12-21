@@ -42,10 +42,14 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private var recoveredPendingClosure: com.example.domain.TerminalClosureRecord? = null
+
     override fun onPause() {
         super.onPause()
         com.example.ui.gameengine.SessionConstitution.activeSession?.let { activeSession ->
-            com.example.domain.SessionPersistence.saveActiveGameSession(this, activeSession)
+            if (activeSession.lifecycleState == com.example.ui.gameengine.MatchLifecycleState.ACTIVE) {
+                com.example.domain.SessionPersistence.saveActiveGameSessionDurable(this, activeSession)
+            }
         }
     }
 
@@ -56,7 +60,17 @@ class MainActivity : ComponentActivity() {
         com.example.domain.premium.PremiumManager.init(this)
         com.example.domain.billing.PlayBillingManager.init(this)
         com.example.domain.profile.PlayerProfileManager.init(this)
-        if (com.example.ui.gameengine.SessionConstitution.activeSession == null) {
+
+        // Micro-Sprint 2.2.5: verifica primeiro se há encerramento terminal pendente de recuperação
+        val pendingClosure = com.example.domain.SessionPersistence.loadPendingTerminalClosure(this)
+        if (pendingClosure != null) {
+            recoveredPendingClosure = if (pendingClosure.lifecycleState == com.example.ui.gameengine.MatchLifecycleState.CLOSING) {
+                com.example.domain.SessionPersistence.completeRecoverableClosure(this, pendingClosure.matchId) ?: pendingClosure
+            } else {
+                pendingClosure
+            }
+            com.example.ui.gameengine.SessionConstitution.activeSession = null
+        } else if (com.example.ui.gameengine.SessionConstitution.activeSession == null) {
             com.example.domain.SessionPersistence.loadActiveGameSession(this)?.let { restored ->
                 com.example.ui.gameengine.SessionConstitution.activeSession = restored
                 com.example.ui.gameengine.ExperiencePackManager.syncActivePacks(restored.config.activePackIds)
@@ -86,14 +100,30 @@ class MainActivity : ComponentActivity() {
                 var isGameplayActive by remember { mutableStateOf(false) }
                 var isDiscoveryActive by remember { mutableStateOf(false) }
                 var showExitConfirmationDialog by remember { mutableStateOf(false) }
+                var lastCompletedMatchId by remember { mutableStateOf(recoveredPendingClosure?.matchId) }
+                var hasRecoveredClosureNavigated by remember { mutableStateOf(false) }
 
                 LaunchedEffect(Unit) {
                     val active = com.example.ui.gameengine.SessionConstitution.activeSession
-                    if (active != null && vm.activeNavigationContract.value == null) {
+                    if (active != null && active.lifecycleState == com.example.ui.gameengine.MatchLifecycleState.ACTIVE && vm.activeNavigationContract.value == null) {
                         vm.syncFromActiveSession(active)
+                    }
+                    recoveredPendingClosure?.let { pending ->
+                        vm.recordCompletedMatchSummary(pending.summary)
+                        lastCompletedMatchId = pending.matchId
                     }
                     if (BuildConfig.DEBUG) {
                         com.example.ui.gameengine.ExperienceAudit.runAudit()
+                    }
+                }
+
+                LaunchedEffect(currentScreen) {
+                    val pending = recoveredPendingClosure
+                    if (pending != null && !hasRecoveredClosureNavigated && currentScreen == "HOME") {
+                        hasRecoveredClosureNavigated = true
+                        vm.recordCompletedMatchSummary(pending.summary)
+                        lastCompletedMatchId = pending.matchId
+                        vm.navigateTo("SUMMARY")
                     }
                 }
 
@@ -197,12 +227,13 @@ class MainActivity : ComponentActivity() {
                             }
 
                             "HOME" -> {
-                                val activeSessionCtx = com.example.ui.gameengine.SessionConstitution.activeSession?.let {
-                                    com.example.domain.SessionPersistence.buildSessionContextSummary(it)
-                                }
+                                val activeSessionCtx = com.example.ui.gameengine.SessionConstitution.activeSession
+                                    ?.takeIf { it.lifecycleState == com.example.ui.gameengine.MatchLifecycleState.ACTIVE }
+                                    ?.let { com.example.domain.SessionPersistence.buildSessionContextSummary(it) }
                                 GameHomeScreen(
                                     onNavigateToTab = { vm.navigateTo(it) },
-                                    onStartGameMode = { modeName, names ->
+                                    onStartGameMode = { modeName, _ ->
+                                        // Micro-Sprint 2.2.5: NÃO cria nem persiste sessão órfã ao abrir PREVIEW antes do início efetivo
                                         val (canonicalGameId, canonicalModeId) =
                                             com.example.domain.GameIdentityContract.resolveFromLegacySelection(modeName)
                                         val initialPackId = vm.selectedInitialPackId.value
@@ -212,30 +243,24 @@ class MainActivity : ComponentActivity() {
                                             modeId = canonicalModeId,
                                             initialPackId = initialPackId
                                         )
-                                        val contract = com.example.domain.MatchNavigationContract(
-                                            gameId = canonicalGameId,
-                                            modeId = canonicalModeId,
-                                            packId = initialPackId,
-                                            authorizedIntensity = if (canonicalModeId == com.example.domain.TruthOrDareModeId.HOT) 4 else 3,
-                                            participants = names.ifEmpty { listOf("Jogador 1", "Jogador 2") }
-                                        )
-                                        val newSession = com.example.domain.GameIdentityContract.createSessionFromContract(contract)
-                                        com.example.ui.gameengine.SessionConstitution.activeSession = newSession
-                                        com.example.ui.gameengine.ExperiencePackManager.syncActivePacks(newSession.config.activePackIds)
-                                        com.example.domain.SessionPersistence.saveActiveGameSession(this@MainActivity, newSession)
-                                        vm.commitMatchLaunch(contract)
                                         vm.navigateTo("PREVIEW")
                                     },
                                     onResumeSession = {
-                                        com.example.ui.gameengine.SessionConstitution.activeSession?.let { active ->
-                                            vm.syncFromActiveSession(active)
+                                        val active = com.example.ui.gameengine.SessionConstitution.activeSession
+                                            ?.takeIf { it.lifecycleState == com.example.ui.gameengine.MatchLifecycleState.ACTIVE }
+                                            ?: com.example.domain.SessionPersistence.loadActiveGameSession(this@MainActivity)?.also {
+                                                com.example.ui.gameengine.SessionConstitution.activeSession = it
+                                            }
+                                        active?.let { sessionToResume ->
+                                            vm.syncFromActiveSession(sessionToResume)
+                                            com.example.ui.gameengine.ExperiencePackManager.syncActivePacks(sessionToResume.config.activePackIds)
                                             com.example.ui.gameengine.GameExperienceController.prepareExperience(
                                                 com.example.domain.GameIdentityContract.experienceResolverKey(
-                                                    active.canonicalGameId,
-                                                    active.canonicalModeId
+                                                    sessionToResume.canonicalGameId,
+                                                    sessionToResume.canonicalModeId
                                                 ),
                                                 com.example.domain.GameIdentityContract.displayNameForPack(
-                                                    active.config.activePackIds.firstOrNull()
+                                                    sessionToResume.config.activePackIds.firstOrNull()
                                                 )
                                             )
                                             vm.navigateTo("JOGOS")
@@ -304,19 +329,51 @@ class MainActivity : ComponentActivity() {
                                         resolvedModeId == com.example.domain.TruthOrDareModeId.HOT
                                 )
 
-                                var hasCompletedCurrentMatch by remember(activeSession) { mutableStateOf(false) }
+                                var hasCompletedCurrentMatch by remember(activeSession?.matchId) { mutableStateOf(false) }
                                 val finishCurrentMatch: (com.example.ui.gameengine.GameStats) -> Unit = { stats ->
-                                    if (!hasCompletedCurrentMatch) {
+                                    val sessionSnapshot = com.example.ui.gameengine.SessionConstitution.activeSession ?: activeSession
+                                    val targetMatchId = sessionSnapshot?.matchId.orEmpty()
+                                    val alreadyPersistedTerminal = if (targetMatchId.isNotBlank() &&
+                                        com.example.domain.SessionPersistence.isMatchClosedOrClosing(this@MainActivity, targetMatchId)
+                                    ) {
+                                        com.example.domain.SessionPersistence.loadPendingTerminalClosure(this@MainActivity)
+                                    } else null
+
+                                    if (alreadyPersistedTerminal != null) {
                                         hasCompletedCurrentMatch = true
-                                        val sessionSnapshot = com.example.ui.gameengine.SessionConstitution.activeSession ?: activeSession
+                                        if (alreadyPersistedTerminal.lifecycleState == com.example.ui.gameengine.MatchLifecycleState.CLOSING) {
+                                            com.example.domain.SessionPersistence.completeRecoverableClosure(this@MainActivity, alreadyPersistedTerminal.matchId)
+                                        }
+                                        lastCompletedMatchId = alreadyPersistedTerminal.matchId
+                                        vm.recordCompletedMatchSummary(alreadyPersistedTerminal.summary)
+                                        com.example.ui.gameengine.SessionConstitution.activeSession = null
+                                        isGameplayActive = false
+                                        vm.navigateTo("SUMMARY")
+                                    } else if (!hasCompletedCurrentMatch) {
+                                        hasCompletedCurrentMatch = true
+                                        // Sequência recuperável (3.8):
+                                        // 1-2. Constrói o resumo definitivo com base nos dados reais
                                         val completedSummary = com.example.domain.GameIdentityContract.buildCompletedSummary(
                                             session = sessionSnapshot,
                                             stats = stats,
                                             fallbackContract = vm.activeNavigationContract.value
                                         )
-                                        sessionSnapshot?.isFinished = true
+                                        // 3. Persiste CLOSING + closureId + resumo ANTES de limpar a sessão ativa
+                                        val closureRecord = com.example.domain.SessionPersistence.beginRecoverableClosure(
+                                            context = this@MainActivity,
+                                            session = sessionSnapshot,
+                                            summary = completedSummary
+                                        )
+                                        // 4-5-7. Confirma COMPLETED e remove apenas a sessão ativa mantendo resumo recuperável
+                                        com.example.domain.SessionPersistence.completeRecoverableClosure(
+                                            context = this@MainActivity,
+                                            matchId = closureRecord.matchId
+                                        )
+                                        sessionSnapshot?.lifecycleState = com.example.ui.gameengine.MatchLifecycleState.COMPLETED
+                                        lastCompletedMatchId = closureRecord.matchId
+                                        recoveredPendingClosure = closureRecord.copy(lifecycleState = com.example.ui.gameengine.MatchLifecycleState.COMPLETED)
+                                        // 6. Entrega o resumo consolidado
                                         vm.recordCompletedMatchSummary(completedSummary)
-                                        com.example.domain.SessionPersistence.clearActiveGameSession(this@MainActivity)
                                         com.example.ui.gameengine.SessionConstitution.activeSession = null
                                         isGameplayActive = false
                                         vm.navigateTo("SUMMARY")
@@ -390,6 +447,7 @@ class MainActivity : ComponentActivity() {
                                     lobbyNonce = currentLobbyNonce,
                                     onStartMatchContract = { contract ->
                                         val newSession = com.example.domain.GameIdentityContract.createSessionFromContract(contract)
+                                        newSession.markMatchStarted()
                                         com.example.ui.gameengine.GameExperienceController.prepareExperience(
                                             com.example.domain.GameIdentityContract.experienceResolverKey(
                                                 contract.canonicalGameId,
@@ -402,7 +460,10 @@ class MainActivity : ComponentActivity() {
                                         com.example.ui.gameengine.SessionConstitution.activeSession = newSession
                                         com.example.ui.gameengine.ExperiencePackManager.syncActivePacks(newSession.config.activePackIds)
                                         com.example.ui.gameengine.ContentDirectorAI.resetDirector()
-                                        com.example.domain.SessionPersistence.saveActiveGameSession(this@MainActivity, newSession)
+                                        DesireAuctionDeck.resetSessionCycle()
+                                        com.example.domain.SessionPersistence.acknowledgeTerminalSummary(this@MainActivity)
+                                        recoveredPendingClosure = null
+                                        com.example.domain.SessionPersistence.saveActiveGameSessionDurable(this@MainActivity, newSession)
                                         vm.commitMatchLaunch(contract)
                                         vm.navigateTo("LOADING")
                                     },
@@ -421,6 +482,15 @@ class MainActivity : ComponentActivity() {
                                         vm.navigateTo("JOGOS")
                                     },
                                     onCancel = {
+                                        val pendingSession = com.example.ui.gameengine.SessionConstitution.activeSession
+                                        if (pendingSession != null && pendingSession.completedTurnsCount == 0 &&
+                                            pendingSession.truthOrDareState == null &&
+                                            pendingSession.neverHaveIEverState == null &&
+                                            pendingSession.desireAuctionState == null
+                                        ) {
+                                            com.example.domain.SessionPersistence.clearActiveGameSession(this@MainActivity)
+                                            com.example.ui.gameengine.SessionConstitution.activeSession = null
+                                        }
                                         vm.navigateTo("HOME")
                                     }
                                 )
@@ -431,9 +501,22 @@ class MainActivity : ComponentActivity() {
                                 SessionSummaryScreen(
                                     summary = completedSummary,
                                     onSaveMemory = { _ ->
-                                        vm.addXp(150)
+                                        val bonusMatchId = lastCompletedMatchId
+                                            ?: recoveredPendingClosure?.matchId
+                                            ?: "summary_${completedSummary?.gameId.orEmpty()}_${completedSummary?.durationSeconds ?: 0L}"
+                                        val bonusEventId = com.example.domain.SessionPersistence.memoryBonusEventId(bonusMatchId)
+                                        com.example.domain.SessionPersistence.executeIdempotentXpEffect(
+                                            context = this@MainActivity,
+                                            matchId = bonusMatchId,
+                                            eventId = bonusEventId,
+                                            amount = 150,
+                                            operationType = "memory_bonus",
+                                            applyXp = { amount -> vm.addXp(amount) }
+                                        )
                                     },
                                     onPlayAgain = {
+                                        com.example.domain.SessionPersistence.acknowledgeTerminalSummary(this@MainActivity)
+                                        recoveredPendingClosure = null
                                         val baseReplayContract = vm.activeNavigationContract.value ?: completedSummary?.let {
                                             com.example.domain.MatchNavigationContract(
                                                 gameId = it.gameId,
@@ -449,6 +532,7 @@ class MainActivity : ComponentActivity() {
                                         )
                                         val replayContract = com.example.domain.GameIdentityContract.prepareReplayContract(baseReplayContract)
                                         val newSession = com.example.domain.GameIdentityContract.createSessionFromContract(replayContract)
+                                        newSession.markMatchStarted()
                                         com.example.ui.gameengine.GameExperienceController.prepareExperience(
                                             com.example.domain.GameIdentityContract.experienceResolverKey(
                                                 replayContract.canonicalGameId,
@@ -461,11 +545,14 @@ class MainActivity : ComponentActivity() {
                                         com.example.ui.gameengine.SessionConstitution.activeSession = newSession
                                         com.example.ui.gameengine.ExperiencePackManager.syncActivePacks(newSession.config.activePackIds)
                                         com.example.ui.gameengine.ContentDirectorAI.resetDirector()
-                                        com.example.domain.SessionPersistence.saveActiveGameSession(this@MainActivity, newSession)
+                                        DesireAuctionDeck.resetSessionCycle()
+                                        com.example.domain.SessionPersistence.saveActiveGameSessionDurable(this@MainActivity, newSession)
                                         vm.commitMatchLaunch(replayContract)
                                         vm.navigateTo("JOGOS")
                                     },
                                     onBackToHome = {
+                                        com.example.domain.SessionPersistence.acknowledgeTerminalSummary(this@MainActivity)
+                                        recoveredPendingClosure = null
                                         vm.navigateTo("HOME")
                                     }
                                 )
@@ -495,7 +582,9 @@ class MainActivity : ComponentActivity() {
                                     Button(
                                         onClick = {
                                             com.example.ui.gameengine.SessionConstitution.activeSession?.let { activeSession ->
-                                                com.example.domain.SessionPersistence.saveActiveGameSession(this@MainActivity, activeSession)
+                                                if (activeSession.lifecycleState == com.example.ui.gameengine.MatchLifecycleState.ACTIVE) {
+                                                    com.example.domain.SessionPersistence.saveActiveGameSessionDurable(this@MainActivity, activeSession)
+                                                }
                                             }
                                             showExitConfirmationDialog = false
                                             isGameplayActive = false

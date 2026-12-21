@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.ExampleRobolectricTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-12-21T12:29:12.979Z" hostname="localhost" time="1.537">
+  <properties/>
+  <testcase name="verify navigation to all screens does not crash" classname="com.example.ExampleRobolectricTest" time="1.391"/>
+  <testcase name="read string from context" classname="com.example.ExampleRobolectricTest" time="0.039"/>
+  <testcase name="launch main activity and verify no crash" classname="com.example.ExampleRobolectricTest" time="0.102"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

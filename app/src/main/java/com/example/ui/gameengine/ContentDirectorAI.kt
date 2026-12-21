@@ -173,6 +173,17 @@ object ContentDirectorAI {
         smartListReshuffleCount = 0
     }
 
+    data class ContentDirectorHistorySnapshot(
+        val sessionUsedItemIds: List<String> = emptyList(),
+        val crossMatchUsedItemIds: List<String> = emptyList(),
+        val smartListSessionHistory: List<String> = emptyList(),
+        val smartListCrossMatchHistory: List<String> = emptyList(),
+        val lastSmartListSelection: String? = null,
+        val cycleReshuffleCount: Int = 0,
+        val smartListReshuffleCount: Int = 0,
+        val turnStepIndex: Int = 0
+    )
+
     /**
      * Returns an immutable snapshot of cross-match history IDs for diagnostics/tests.
      */
@@ -184,6 +195,15 @@ object ContentDirectorAI {
     fun getSessionUsedIdsSnapshot(): Set<String> = sessionUsedItemIds.toSet()
 
     /**
+     * Returns immutable snapshots of smart-list anti-repetition histories for diagnostics/tests.
+     */
+    fun getSmartListSessionHistorySnapshot(): Set<String> = smartListSessionHistory.toSet()
+
+    fun getSmartListCrossMatchHistorySnapshot(): Set<String> = smartListCrossMatchHistory.toSet()
+
+    fun getLastSmartListSelection(): String? = lastSmartListSelection
+
+    /**
      * Exports session and cross-match card history for durable persistence across app restarts.
      */
     fun exportHistoryState(): Pair<List<String>, List<String>> {
@@ -191,7 +211,24 @@ object ContentDirectorAI {
     }
 
     /**
+     * Exports ALL anti-repetition histories (library cards + smart lists + counters).
+     */
+    fun exportFullHistoryState(): ContentDirectorHistorySnapshot {
+        return ContentDirectorHistorySnapshot(
+            sessionUsedItemIds = sessionUsedItemIds.toList(),
+            crossMatchUsedItemIds = crossMatchUsedItemIds.toList(),
+            smartListSessionHistory = smartListSessionHistory.toList(),
+            smartListCrossMatchHistory = smartListCrossMatchHistory.toList(),
+            lastSmartListSelection = lastSmartListSelection,
+            cycleReshuffleCount = cycleReshuffleCount,
+            smartListReshuffleCount = smartListReshuffleCount,
+            turnStepIndex = turnStepIndex
+        )
+    }
+
+    /**
      * Restores persisted session and cross-match card history when resuming an active match.
+     * Replaces previous state completely, including when collections are empty.
      */
     fun restoreHistoryState(sessionUsed: Collection<String>, crossMatchUsed: Collection<String>) {
         sessionUsedItemIds.clear()
@@ -200,6 +237,30 @@ object ContentDirectorAI {
         crossMatchUsedItemIds.addAll(crossMatchUsed.filter { it.isNotBlank() })
         recentItemsHistory.clear()
         recentItemsHistory.addAll(sessionUsed.filter { it.isNotBlank() }.takeLast(60))
+    }
+
+    /**
+     * Replaces ALL anti-repetition histories atomically, including when snapshot lists are empty.
+     */
+    fun restoreFullHistoryState(snapshot: ContentDirectorHistorySnapshot) {
+        sessionUsedItemIds.clear()
+        sessionUsedItemIds.addAll(snapshot.sessionUsedItemIds.filter { it.isNotBlank() })
+        crossMatchUsedItemIds.clear()
+        crossMatchUsedItemIds.addAll(snapshot.crossMatchUsedItemIds.filter { it.isNotBlank() })
+        smartListSessionHistory.clear()
+        smartListSessionHistory.addAll(snapshot.smartListSessionHistory.filter { it.isNotBlank() })
+        smartListCrossMatchHistory.clear()
+        smartListCrossMatchHistory.addAll(snapshot.smartListCrossMatchHistory.filter { it.isNotBlank() })
+        lastSmartListSelection = snapshot.lastSmartListSelection?.takeIf { it.isNotBlank() }
+        cycleReshuffleCount = snapshot.cycleReshuffleCount.coerceAtLeast(0)
+        smartListReshuffleCount = snapshot.smartListReshuffleCount.coerceAtLeast(0)
+        turnStepIndex = snapshot.turnStepIndex.coerceAtLeast(0)
+        recentItemsHistory.clear()
+        val combinedRecent = (snapshot.sessionUsedItemIds + snapshot.smartListSessionHistory)
+            .filter { it.isNotBlank() }
+            .distinct()
+            .takeLast(60)
+        recentItemsHistory.addAll(combinedRecent)
     }
 
     /**

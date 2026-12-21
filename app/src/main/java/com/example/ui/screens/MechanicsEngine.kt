@@ -360,6 +360,79 @@ fun selectNextGroupPair(
     return scoredPairs.random().first
 }
 
+private class TodPersistenceTracker(
+    var skipInitialPlayerActionTimerReset: Boolean,
+    var activeTurnEventId: String?,
+    var turnOutcomeApplied: Boolean
+)
+
+private fun resolveTodParticipantById(id: String?, list: List<Participant>): Participant? {
+    if (id.isNullOrBlank()) return null
+    return list.firstOrNull { it.id == id }
+}
+
+private fun persistMechanicsSnapshot(
+    context: android.content.Context,
+    targetSession: GameSession?,
+    durable: Boolean,
+    selectedPlayerId: String?,
+    targetPlayerId: String?,
+    lastSelectedPlayerId: String?,
+    lastTargetPlayerId: String?,
+    turnActionSelected: String?,
+    activeChallengeText: String,
+    isChaosEventActive: Boolean,
+    activeChaosName: String,
+    isPunishedActive: Boolean,
+    punishmentText: String,
+    earnedXpThisTurn: Int,
+    userVotedOutcome: String?,
+    showRefusalDialog: Boolean,
+    actionTimerSeconds: Int,
+    isTimerRunning: Boolean,
+    tracker: TodPersistenceTracker,
+    playerConsecutiveTruthCount: Map<String, Int>,
+    playerConsecutiveDareCount: Map<String, Int>,
+    playerChaosUsesCount: Map<String, Int>,
+    playerSwapCardUsesCount: Map<String, Int>
+): com.example.domain.PersistenceWriteResult? {
+    if (targetSession == null || targetSession.lifecycleState != com.example.ui.gameengine.MatchLifecycleState.ACTIVE) {
+        return null
+    }
+    targetSession.truthOrDareState = com.example.ui.gameengine.TruthOrDareOperationalState(
+        roundState = targetSession.roundState.value,
+        selectedPlayerId = selectedPlayerId,
+        targetPlayerId = targetPlayerId,
+        lastSelectedPlayerId = lastSelectedPlayerId,
+        lastTargetPlayerId = lastTargetPlayerId,
+        turnActionSelected = com.example.ui.gameengine.TruthOrDareTurnAction.fromLegacyOrName(turnActionSelected),
+        activeChallengeText = activeChallengeText,
+        isChaosEventActive = isChaosEventActive,
+        activeChaosName = activeChaosName,
+        isPunishedActive = isPunishedActive,
+        punishmentText = punishmentText,
+        earnedXpThisTurn = earnedXpThisTurn,
+        userVotedOutcome = com.example.ui.gameengine.TruthOrDareOutcome.fromLegacyOrName(userVotedOutcome),
+        showRefusalDialog = showRefusalDialog,
+        actionTimerSeconds = actionTimerSeconds.coerceAtLeast(0),
+        isTimerRunning = isTimerRunning,
+        isTimerPaused = com.example.ui.gameengine.SessionConstitution.isPaused,
+        activeNarrativeText = GameMasterAI.activeNarrativeText.value,
+        activeTurnEventId = tracker.activeTurnEventId,
+        turnOutcomeApplied = tracker.turnOutcomeApplied,
+        consecutiveTruthByPlayerId = playerConsecutiveTruthCount.toMap(),
+        consecutiveDareByPlayerId = playerConsecutiveDareCount.toMap(),
+        chaosUsesByPlayerId = playerChaosUsesCount.toMap(),
+        swapCardUsesByPlayerId = playerSwapCardUsesCount.toMap()
+    )
+    return if (durable) {
+        com.example.domain.SessionPersistence.saveActiveGameSessionDurable(context, targetSession)
+    } else {
+        com.example.domain.SessionPersistence.enqueueActiveGameSession(context, targetSession)
+        null
+    }
+}
+
 @OptIn(ExperimentalAnimationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun MechanicsEngine(
@@ -648,17 +721,23 @@ fun MechanicsEngine(
         mutableStateOf<GameSession?>(sovereignSession)
     }
 
-    LaunchedEffect(gameSession?.gameId, activeBlueprint?.sessionId) {
+    LaunchedEffect(gameSession?.matchId, gameSession?.gameId, activeBlueprint?.sessionId) {
         val targetSession = gameSession ?: sovereignSession
         if (targetSession != null) {
             com.example.ui.gameengine.SessionConstitution.activeSession = targetSession
             com.example.ui.gameengine.ExperiencePackManager.syncActivePacks(targetSession.config.activePackIds)
             val isFreshSession = targetSession.currentRound <= 1 &&
                 targetSession.activeTurnIndex == 0 &&
+                targetSession.completedTurnsCount == 0 &&
+                targetSession.truthOrDareState == null &&
                 com.example.ui.gameengine.ContentDirectorAI.getSessionUsedIdsSnapshot().isEmpty()
             if (isFreshSession) {
                 com.example.ui.gameengine.ExperienceDirectorAI.resetDirector(targetSession.config.baseIntensity.toFloat())
                 com.example.ui.gameengine.ContentDirectorAI.resetDirector()
+            }
+            val savedNarrative = targetSession.truthOrDareState?.activeNarrativeText
+            if (!savedNarrative.isNullOrBlank()) {
+                GameMasterAI.activeNarrativeText.value = savedNarrative
             }
         }
     }
@@ -679,8 +758,29 @@ fun MechanicsEngine(
         return (totalActions + orderSize - 1) / orderSize
     }
 
-    fun creditMechanicsXp(targetSession: GameSession, amount: Int) {
-        if (amount > 0) {
+    fun creditMechanicsXp(targetSession: GameSession, amount: Int, eventId: String? = null) {
+        if (amount <= 0) return
+        if (eventId != null) {
+            com.example.domain.SessionPersistence.beginOrResumeEvent(
+                context = mechanicsContext,
+                record = com.example.domain.LedgerEventRecord(
+                    eventId = eventId,
+                    matchId = targetSession.matchId,
+                    operationType = "TOD_XP_REWARD",
+                    xpState = com.example.ui.gameengine.EffectDeliveryState.PENDING,
+                    xpAmount = amount
+                )
+            )
+            com.example.domain.SessionPersistence.executeIdempotentXpEffect(
+                context = mechanicsContext,
+                matchId = targetSession.matchId,
+                eventId = eventId,
+                amount = amount,
+                operationType = "TOD_XP_REWARD"
+            ) { xpToCredit ->
+                onAddXp(xpToCredit)
+            }
+        } else {
             onAddXp(amount)
             targetSession.recordXpEarned(amount)
         }
@@ -759,55 +859,110 @@ fun MechanicsEngine(
 
         if (onFinishGame != null) {
             onFinishGame.invoke(stats)
-            resolvedSession?.isFinished = true
+            if (resolvedSession?.lifecycleState == com.example.ui.gameengine.MatchLifecycleState.ACTIVE) {
+                resolvedSession.lifecycleState = com.example.ui.gameengine.MatchLifecycleState.COMPLETED
+            }
         } else {
             com.example.domain.SessionPersistence.clearActiveGameSession(mechanicsContext)
             com.example.ui.gameengine.SessionConstitution.activeSession = null
-            resolvedSession?.isFinished = true
+            resolvedSession?.lifecycleState = com.example.ui.gameengine.MatchLifecycleState.COMPLETED
             currentScreen = "summary"
         }
     }
 
-    var selectedPlayer by remember { mutableStateOf<Participant?>(null) }
-    var targetPlayer by remember { mutableStateOf<Participant?>(null) }
-    var lastSelectedPlayerId by remember { mutableStateOf<String?>(null) }
-    var lastTargetPlayerId by remember { mutableStateOf<String?>(null) }
-    var localRoundState by remember { mutableStateOf(RoundState.WAITING_ROUND) }
+    val mechanicsSessionKey = (gameSession ?: session)?.matchId ?: (gameSession ?: session)?.gameId ?: "default_tod"
+    val initialMechanicsSession = gameSession ?: session
+    val hasRestoredTodState = remember(mechanicsSessionKey) { initialMechanicsSession?.truthOrDareState != null }
+    val initialTodState = remember(mechanicsSessionKey) {
+        initialMechanicsSession?.truthOrDareState ?: com.example.ui.gameengine.TruthOrDareOperationalState()
+    }
+    val initialParticipantsSnapshot = remember(mechanicsSessionKey) {
+        initialMechanicsSession?.participants.orEmpty()
+    }
+    val todTracker = remember(mechanicsSessionKey) {
+        TodPersistenceTracker(
+            skipInitialPlayerActionTimerReset = hasRestoredTodState && initialTodState.roundState == RoundState.PLAYER_ACTION,
+            activeTurnEventId = initialTodState.activeTurnEventId,
+            turnOutcomeApplied = initialTodState.turnOutcomeApplied
+        )
+    }
+
+    var selectedPlayer by remember(mechanicsSessionKey) {
+        mutableStateOf<Participant?>(resolveTodParticipantById(initialTodState.selectedPlayerId, initialParticipantsSnapshot))
+    }
+    var targetPlayer by remember(mechanicsSessionKey) {
+        mutableStateOf<Participant?>(resolveTodParticipantById(initialTodState.targetPlayerId, initialParticipantsSnapshot))
+    }
+    var lastSelectedPlayerId by remember(mechanicsSessionKey) {
+        mutableStateOf<String?>(initialTodState.lastSelectedPlayerId)
+    }
+    var lastTargetPlayerId by remember(mechanicsSessionKey) {
+        mutableStateOf<String?>(initialTodState.lastTargetPlayerId)
+    }
+    var localRoundState by remember(mechanicsSessionKey) {
+        val phase = if (hasRestoredTodState) initialTodState.roundState else (initialMechanicsSession?.roundState?.value ?: RoundState.WAITING_ROUND)
+        mutableStateOf(phase)
+    }
     val maxActionTimerSeconds = gameSession?.config?.timeLimitSeconds ?: session?.config?.timeLimitSeconds ?: 45
-    var actionTimerSeconds by remember(maxActionTimerSeconds) { mutableIntStateOf(maxActionTimerSeconds.coerceAtLeast(0)) }
-    var isTimerRunning by remember { mutableStateOf(false) }
+    var actionTimerSeconds by remember(mechanicsSessionKey, maxActionTimerSeconds) {
+        val secs = if (hasRestoredTodState) initialTodState.actionTimerSeconds else maxActionTimerSeconds
+        mutableIntStateOf(secs.coerceAtLeast(0))
+    }
+    var isTimerRunning by remember(mechanicsSessionKey) {
+        mutableStateOf(initialTodState.isTimerRunning)
+    }
 
     // Spinning Animation states
     var isSpinning by remember { mutableStateOf(false) }
     var spinAngle by remember { mutableStateOf(0f) }
     
-    // Turn gameplay state
-    var turnActionSelected by remember { mutableStateOf<String?>(null) } // "truth", "dare", "chaos"
-    var activeChallengeText by remember { mutableStateOf("") }
-    var isChaosEventActive by remember { mutableStateOf(false) }
-    var activeChaosName by remember { mutableStateOf("") }
-    var isPunishedActive by remember { mutableStateOf(false) }
-    var punishmentText by remember { mutableStateOf("") }
-    var earnedXpThisTurn by remember { mutableIntStateOf(0) }
+    // Turn gameplay state (hydrated from TruthOrDareOperationalState when resuming)
+    var turnActionSelected by remember(mechanicsSessionKey) {
+        mutableStateOf<String?>(initialTodState.turnActionSelected?.toLegacyKey())
+    }
+    var activeChallengeText by remember(mechanicsSessionKey) {
+        mutableStateOf(initialTodState.activeChallengeText)
+    }
+    var isChaosEventActive by remember(mechanicsSessionKey) {
+        mutableStateOf(initialTodState.isChaosEventActive)
+    }
+    var activeChaosName by remember(mechanicsSessionKey) {
+        mutableStateOf(initialTodState.activeChaosName)
+    }
+    var isPunishedActive by remember(mechanicsSessionKey) {
+        mutableStateOf(initialTodState.isPunishedActive)
+    }
+    var punishmentText by remember(mechanicsSessionKey) {
+        mutableStateOf(initialTodState.punishmentText)
+    }
+    var earnedXpThisTurn by remember(mechanicsSessionKey) {
+        mutableIntStateOf(initialTodState.earnedXpThisTurn)
+    }
     var showXpPopup by remember { mutableStateOf(false) }
-    var userVotedOutcome by remember { mutableStateOf<String?>(null) } // "completou", "arregou", "mentiu"
-    var showRefusalDialog by remember { mutableStateOf(false) }
-    val playerConsecutiveTruthCount = remember { mutableStateMapOf<String, Int>() }
-    val playerConsecutiveDareCount = remember { mutableStateMapOf<String, Int>() }
-    val playerChaosUsesCount = remember { mutableStateMapOf<String, Int>() }
-    val playerSwapCardUsesCount = remember { mutableStateMapOf<String, Int>() }
-    
-    // Automatically let the Game Master AI speak and call the active player
-    LaunchedEffect(selectedPlayer) {
-        selectedPlayer?.let { p ->
-            gameSession?.let { gs ->
-                val playerConfig = gs.config.players.find { player ->
-                    player.id == p.id || player.name.lowercase() == p.nickname.lowercase() || player.nickname.lowercase() == p.nickname.lowercase()
-                }
-                if (playerConfig != null) {
-                    GameMasterAI.triggerTurnCall(gs, playerConfig)
-                }
-            }
+    var userVotedOutcome by remember(mechanicsSessionKey) {
+        mutableStateOf<String?>(initialTodState.userVotedOutcome?.toLegacyKey())
+    }
+    var showRefusalDialog by remember(mechanicsSessionKey) {
+        mutableStateOf(initialTodState.showRefusalDialog)
+    }
+    val playerConsecutiveTruthCount = remember(mechanicsSessionKey) {
+        mutableStateMapOf<String, Int>().apply {
+            putAll(initialTodState.consecutiveTruthByPlayerId)
+        }
+    }
+    val playerConsecutiveDareCount = remember(mechanicsSessionKey) {
+        mutableStateMapOf<String, Int>().apply {
+            putAll(initialTodState.consecutiveDareByPlayerId)
+        }
+    }
+    val playerChaosUsesCount = remember(mechanicsSessionKey) {
+        mutableStateMapOf<String, Int>().apply {
+            putAll(initialTodState.chaosUsesByPlayerId)
+        }
+    }
+    val playerSwapCardUsesCount = remember(mechanicsSessionKey) {
+        mutableStateMapOf<String, Int>().apply {
+            putAll(initialTodState.swapCardUsesByPlayerId)
         }
     }
 
@@ -821,20 +976,127 @@ fun MechanicsEngine(
         }
     }
 
+    val checkpointMechanics: (GameSession?, Boolean) -> com.example.domain.PersistenceWriteResult? = { targetSession, durable ->
+        persistMechanicsSnapshot(
+            context = mechanicsContext,
+            targetSession = targetSession,
+            durable = durable,
+            selectedPlayerId = selectedPlayer?.id,
+            targetPlayerId = targetPlayer?.id,
+            lastSelectedPlayerId = lastSelectedPlayerId,
+            lastTargetPlayerId = lastTargetPlayerId,
+            turnActionSelected = turnActionSelected,
+            activeChallengeText = activeChallengeText,
+            isChaosEventActive = isChaosEventActive,
+            activeChaosName = activeChaosName,
+            isPunishedActive = isPunishedActive,
+            punishmentText = punishmentText,
+            earnedXpThisTurn = earnedXpThisTurn,
+            userVotedOutcome = userVotedOutcome,
+            showRefusalDialog = showRefusalDialog,
+            actionTimerSeconds = actionTimerSeconds,
+            isTimerRunning = isTimerRunning,
+            tracker = todTracker,
+            playerConsecutiveTruthCount = playerConsecutiveTruthCount,
+            playerConsecutiveDareCount = playerConsecutiveDareCount,
+            playerChaosUsesCount = playerChaosUsesCount,
+            playerSwapCardUsesCount = playerSwapCardUsesCount
+        )
+    }
+
+    // Hydrate / normalize operational state on mount and prevent null-player crashes on resumed phases
+    LaunchedEffect(mechanicsSessionKey) {
+        val targetSession = gameSession ?: session ?: return@LaunchedEffect
+        if (hasRestoredTodState) {
+            com.example.ui.gameengine.SessionConstitution.isPaused = initialTodState.isTimerPaused
+            if (initialTodState.activeNarrativeText.isNotBlank()) {
+                GameMasterAI.activeNarrativeText.value = initialTodState.activeNarrativeText
+            }
+            val requiresSelectedPlayer = initialTodState.roundState in setOf(
+                RoundState.PLAYER_REVEAL,
+                RoundState.PLAYER_CONFIRMATION,
+                RoundState.CONTENT_SELECTION,
+                RoundState.CONTENT_PRESENTATION,
+                RoundState.PLAYER_ACTION,
+                RoundState.RESULT_PROCESSING
+            )
+            if (requiresSelectedPlayer && selectedPlayer == null) {
+                setRoundState(RoundState.WAITING_ROUND)
+                checkpointMechanics(targetSession, true)
+            } else {
+                setRoundState(initialTodState.roundState)
+            }
+            val savedEventId = initialTodState.activeTurnEventId
+            if (savedEventId != null) {
+                val existingRecord = com.example.domain.SessionPersistence.getEventRecord(mechanicsContext, savedEventId)
+                if (existingRecord != null && existingRecord.snapshotState == com.example.ui.gameengine.EffectDeliveryState.CONFIRMED) {
+                    todTracker.turnOutcomeApplied = true
+                }
+            }
+        } else {
+            val currentPhase = targetSession.roundState.value
+            val requiresSelectedPlayer = currentPhase in setOf(
+                RoundState.PLAYER_REVEAL,
+                RoundState.PLAYER_CONFIRMATION,
+                RoundState.CONTENT_SELECTION,
+                RoundState.CONTENT_PRESENTATION,
+                RoundState.PLAYER_ACTION,
+                RoundState.RESULT_PROCESSING
+            )
+            if (requiresSelectedPlayer && selectedPlayer == null) {
+                setRoundState(RoundState.WAITING_ROUND)
+            }
+            checkpointMechanics(targetSession, false)
+        }
+    }
+
+    DisposableEffect(mechanicsSessionKey) {
+        onDispose {
+            val targetSession = gameSession ?: session
+            if (targetSession != null && targetSession.lifecycleState == com.example.ui.gameengine.MatchLifecycleState.ACTIVE) {
+                checkpointMechanics(targetSession, true)
+            }
+        }
+    }
+    
+    // Automatically let the Game Master AI speak and call the active player (only when no restored narrative exists)
+    LaunchedEffect(selectedPlayer) {
+        selectedPlayer?.let { p ->
+            gameSession?.let { gs ->
+                val savedNarrative = gs.truthOrDareState?.activeNarrativeText
+                val shouldSkipAutoOverwrite = gs.roundState.value == RoundState.ROUND_SUMMARY && !savedNarrative.isNullOrBlank()
+                if (!shouldSkipAutoOverwrite) {
+                    val playerConfig = gs.config.players.find { player ->
+                        player.id == p.id || player.name.lowercase() == p.nickname.lowercase() || player.nickname.lowercase() == p.nickname.lowercase()
+                    }
+                    if (playerConfig != null) {
+                        GameMasterAI.triggerTurnCall(gs, playerConfig)
+                    }
+                }
+            }
+        }
+    }
+
     LaunchedEffect(activeRoundState) {
         if (activeRoundState == RoundState.PLAYER_ACTION) {
-            com.example.ui.gameengine.SessionConstitution.isPaused = false
-            val configuredLimit = gameSession?.config?.timeLimitSeconds ?: session?.config?.timeLimitSeconds ?: 45
-            if (configuredLimit <= 0) {
-                actionTimerSeconds = 0
-                isTimerRunning = false
+            if (todTracker.skipInitialPlayerActionTimerReset) {
+                todTracker.skipInitialPlayerActionTimerReset = false
+                // Preserve restored timer seconds, running state, and pause state
             } else {
-                val challengeDuration = com.example.ui.gameengine.parseChallengeDurationSeconds(activeChallengeText, configuredLimit)
-                actionTimerSeconds = challengeDuration
-                isTimerRunning = true
+                com.example.ui.gameengine.SessionConstitution.isPaused = false
+                val configuredLimit = gameSession?.config?.timeLimitSeconds ?: session?.config?.timeLimitSeconds ?: 45
+                if (configuredLimit <= 0) {
+                    actionTimerSeconds = 0
+                    isTimerRunning = false
+                } else {
+                    val challengeDuration = com.example.ui.gameengine.parseChallengeDurationSeconds(activeChallengeText, configuredLimit)
+                    actionTimerSeconds = challengeDuration
+                    isTimerRunning = true
+                }
             }
         } else {
             isTimerRunning = false
+            todTracker.skipInitialPlayerActionTimerReset = false
         }
     }
 
@@ -849,41 +1111,72 @@ fun MechanicsEngine(
                 }
             }
             if (isTimerRunning && !com.example.ui.gameengine.SessionConstitution.isPaused && activeRoundState == RoundState.PLAYER_ACTION && actionTimerSeconds == 0) {
-                // AUTOMATIC TIMEOUT TREATMENT (PACING AUDIT - ETAPA 20)
                 val pActive = selectedPlayer
                 val activeSessionState = gameSession ?: session
                 if (pActive != null && activeSessionState != null) {
-                    val penaltiesEnabled = activeSessionState.config.penaltiesEnabled
-                    userVotedOutcome = "arregou"
-                    if (penaltiesEnabled) {
-                        isPunishedActive = true
-                        punishmentText = "Tempo Esgotado! Prenda/Castigo automático: " + PunishmentSystem.drawPunishment(activeSessionState.baseIntensity)
-                    } else {
-                        isPunishedActive = false
-                        punishmentText = ""
-                    }
-                    
-                    val pId = pActive.id
-                    activeSessionState.refusalsCount[pId] = (activeSessionState.refusalsCount[pId] ?: 0) + 1
-                    
-                    com.example.ui.gameengine.ExperienceDirectorAI.registerGameAction(
-                        playerId = pActive.id,
-                        playerName = pActive.nickname,
-                        accepted = false,
-                        wasPunished = penaltiesEnabled
+                    val eventId = todTracker.activeTurnEventId ?: com.example.domain.SessionPersistence.todTurnOutcomeEventId(
+                        matchId = activeSessionState.matchId,
+                        round = activeSessionState.currentRound,
+                        turnIndex = activeSessionState.activeTurnIndex
                     )
+                    val existingRecord = com.example.domain.SessionPersistence.getEventRecord(mechanicsContext, eventId)
+                    if (!todTracker.turnOutcomeApplied && existingRecord?.snapshotState != com.example.ui.gameengine.EffectDeliveryState.CONFIRMED) {
+                        todTracker.activeTurnEventId = eventId
+                        todTracker.turnOutcomeApplied = true
+                        com.example.domain.SessionPersistence.beginOrResumeEvent(
+                            context = mechanicsContext,
+                            record = com.example.domain.LedgerEventRecord(
+                                eventId = eventId,
+                                matchId = activeSessionState.matchId,
+                                operationType = "TOD_TURN_TIMEOUT"
+                            )
+                        )
+                        val penaltiesEnabled = activeSessionState.config.penaltiesEnabled
+                        userVotedOutcome = "arregou"
+                        if (penaltiesEnabled) {
+                            isPunishedActive = true
+                            punishmentText = "Tempo Esgotado! Prenda/Castigo automático: " + PunishmentSystem.drawPunishment(activeSessionState.baseIntensity)
+                        } else {
+                            isPunishedActive = false
+                            punishmentText = ""
+                        }
 
-                    activeSessionState.historySkippedCount++
-                    activeSessionState.completedTurnsCount++
-                    activeSessionState.completedRoundsCount = computeMechanicsCompletedRounds(activeSessionState)
-                    val playerConfig = activeSessionState.config.players.find { player ->
-                        player.id == pActive.id || player.name.lowercase() == pActive.nickname.lowercase() || player.nickname.lowercase() == pActive.nickname.lowercase()
+                        val pId = pActive.id
+                        activeSessionState.refusalsCount[pId] = (activeSessionState.refusalsCount[pId] ?: 0) + 1
+
+                        com.example.ui.gameengine.ExperienceDirectorAI.registerGameAction(
+                            playerId = pActive.id,
+                            playerName = pActive.nickname,
+                            accepted = false,
+                            wasPunished = penaltiesEnabled
+                        )
+
+                        activeSessionState.historySkippedCount++
+                        activeSessionState.completedTurnsCount++
+                        activeSessionState.completedRoundsCount = computeMechanicsCompletedRounds(activeSessionState)
+                        val playerConfig = activeSessionState.config.players.find { player ->
+                            player.id == pActive.id || player.name.lowercase() == pActive.nickname.lowercase() || player.nickname.lowercase() == pActive.nickname.lowercase()
+                        }
+                        playerConfig?.let { pc ->
+                            GameMasterAI.triggerReactionComment(activeSessionState, pc, false, turnActionSelected ?: "")
+                        }
+                        setRoundState(RoundState.ROUND_SUMMARY)
+                        val snapRes = checkpointMechanics(activeSessionState, true)
+                        com.example.domain.SessionPersistence.updateEventEffectState(
+                            context = mechanicsContext,
+                            eventId = eventId,
+                            snapshotState = if (snapRes is com.example.domain.PersistenceWriteResult.Failure) {
+                                com.example.ui.gameengine.EffectDeliveryState.PENDING
+                            } else {
+                                com.example.ui.gameengine.EffectDeliveryState.CONFIRMED
+                            }
+                        )
+                    } else {
+                        setRoundState(RoundState.ROUND_SUMMARY)
                     }
-                    playerConfig?.let { pc ->
-                        GameMasterAI.triggerReactionComment(activeSessionState, pc, false, turnActionSelected ?: "")
-                    }
+                } else {
+                    setRoundState(RoundState.RESULT_PROCESSING)
                 }
-                setRoundState(RoundState.RESULT_PROCESSING)
             }
         }
     }
@@ -3557,7 +3850,7 @@ fun MechanicsEngine(
                                                     intensityLevel = safeIntensity
                                                     selectedStyle = tempStyle
                                                     com.example.ui.gameengine.ExperiencePackManager.syncActivePacks(tempPacks.toList())
-                                                    com.example.domain.SessionPersistence.saveActiveGameSession(mechanicsContext, activeSession)
+                                                    checkpointMechanics(activeSession, true)
                                                     onSetSuccessMessage("Regras e packs atualizados em tempo real!")
                                                     showSettingsDialog = false
                                                 },
@@ -3600,7 +3893,36 @@ fun MechanicsEngine(
                                 com.example.ui.gameengine.MiniChallengeCardOverlay(
                                     challenge = challenge,
                                     onComplete = { xp ->
-                                        creditMechanicsXp(activeSession, xp)
+                                        val miniEventId = "mini:${activeSession.matchId}:${activeSession.currentRound}:${activeSession.activeTurnIndex}:${challenge.id}"
+                                        val existingMini = com.example.domain.SessionPersistence.getEventRecord(mechanicsContext, miniEventId)
+                                        if (existingMini?.snapshotState != com.example.ui.gameengine.EffectDeliveryState.CONFIRMED) {
+                                            com.example.domain.SessionPersistence.beginOrResumeEvent(
+                                                context = mechanicsContext,
+                                                record = com.example.domain.LedgerEventRecord(
+                                                    eventId = miniEventId,
+                                                    matchId = activeSession.matchId,
+                                                    operationType = "TOD_MINI_CHALLENGE",
+                                                    xpState = if (xp > 0) com.example.ui.gameengine.EffectDeliveryState.PENDING else com.example.ui.gameengine.EffectDeliveryState.NOT_APPLICABLE,
+                                                    xpAmount = xp
+                                                )
+                                            )
+                                            if (xp > 0) {
+                                                activeSession.recordXpEarned(xp)
+                                            }
+                                            val snapRes = checkpointMechanics(activeSession, true)
+                                            com.example.domain.SessionPersistence.updateEventEffectState(
+                                                context = mechanicsContext,
+                                                eventId = miniEventId,
+                                                snapshotState = if (snapRes is com.example.domain.PersistenceWriteResult.Failure) {
+                                                    com.example.ui.gameengine.EffectDeliveryState.PENDING
+                                                } else {
+                                                    com.example.ui.gameengine.EffectDeliveryState.CONFIRMED
+                                                }
+                                            )
+                                            if (xp > 0) {
+                                                creditMechanicsXp(activeSession, xp, miniEventId)
+                                            }
+                                        }
                                         activeMiniChallenge = null
                                         roundFeedbackMessage = "🎉 Mini Desafio Concluído! +$xp XP"
                                         roundFeedbackIcon = "⭐"
@@ -3855,13 +4177,14 @@ fun MechanicsEngine(
                                                 onSetSuccessMessage("${winnerPara.nickname} caiu em 'PARA'!")
                                                 
                                                 setRoundState(RoundState.PLAYER_REVEAL)
+                                                checkpointMechanics(activeSession, false)
                                             }
                                         }
                                     )
                                 }
 
                                 RoundState.PLAYER_REVEAL -> {
-                                    val pActive = selectedPlayer ?: return@AnimatedContent
+                                    val pActive = selectedPlayer ?: activeSession.participants.firstOrNull() ?: return@AnimatedContent
 
                                     PlayerRevealStateView(
                                         pActive = pActive,
@@ -3877,6 +4200,7 @@ fun MechanicsEngine(
                                                 }
                                             }
                                             setRoundState(RoundState.CONTENT_SELECTION)
+                                            checkpointMechanics(activeSession, false)
                                         }
                                     )
                                 }
@@ -3884,6 +4208,7 @@ fun MechanicsEngine(
                                 RoundState.GAME_MASTER_INTRO -> {
                                     LaunchedEffect(Unit) {
                                         setRoundState(RoundState.CONTENT_SELECTION)
+                                        checkpointMechanics(activeSession, false)
                                     }
                                     Box(
                                         modifier = Modifier.fillMaxWidth().height(200.dp),
@@ -3894,19 +4219,22 @@ fun MechanicsEngine(
                                 }
 
                                 RoundState.PLAYER_CONFIRMATION -> {
-                                    val pActive = selectedPlayer ?: return@AnimatedContent
+                                    val pActive = selectedPlayer ?: activeSession.participants.firstOrNull() ?: return@AnimatedContent
                                     PlayerRevealStateView(
                                         pActive = pActive,
                                         targetPlayer = targetPlayer,
                                         themeColor = stateThemeColor,
                                         onContinue = {
                                             setRoundState(RoundState.CONTENT_SELECTION)
+                                            checkpointMechanics(activeSession, false)
                                         }
                                     )
                                 }
 
                                 RoundState.CONTENT_SELECTION -> {
-                                    val activePId = selectedPlayer?.id ?: "p0"
+                                    val pActive = selectedPlayer ?: activeSession.participants.firstOrNull()
+                                    val activePId = pActive?.id ?: "p0"
+                                    val activePNickname = pActive?.nickname ?: "Jogador"
                                     val truthConsecutive = playerConsecutiveTruthCount[activePId] ?: 0
                                     val dareConsecutive = playerConsecutiveDareCount[activePId] ?: 0
                                     val chaosUsed = playerChaosUsesCount[activePId] ?: 0
@@ -3926,29 +4254,35 @@ fun MechanicsEngine(
                                         chaosRemaining = chaosRemaining,
                                         onSelectTruth = {
                                             turnActionSelected = "truth"
+                                            isChaosEventActive = false
+                                            activeChaosName = ""
                                             playerConsecutiveTruthCount[activePId] = truthConsecutive + 1
                                             playerConsecutiveDareCount[activePId] = 0
                                             val calculatedIntensity = activeSession.baseIntensity
                                             activeChallengeText = DynamicPromptEngine.generateTruth(
                                                 activeSession.matchStyle,
                                                 calculatedIntensity,
-                                                selectedPlayer!!.nickname,
+                                                activePNickname,
                                                 targetPlayer?.nickname ?: "Parceiro"
                                             )
                                             setRoundState(RoundState.CONTENT_PRESENTATION)
+                                            checkpointMechanics(activeSession, true)
                                         },
                                         onSelectDare = {
                                             turnActionSelected = "dare"
+                                            isChaosEventActive = false
+                                            activeChaosName = ""
                                             playerConsecutiveDareCount[activePId] = dareConsecutive + 1
                                             playerConsecutiveTruthCount[activePId] = 0
                                             val calculatedIntensity = activeSession.baseIntensity
                                             activeChallengeText = DynamicPromptEngine.generateDare(
                                                 activeSession.matchStyle,
                                                 calculatedIntensity,
-                                                selectedPlayer!!.nickname,
+                                                activePNickname,
                                                 targetPlayer?.nickname ?: "Parceiro"
                                             )
                                             setRoundState(RoundState.CONTENT_PRESENTATION)
+                                            checkpointMechanics(activeSession, true)
                                         },
                                         onSelectChaos = {
                                             if (chaosRemaining > 0) {
@@ -3957,17 +4291,17 @@ fun MechanicsEngine(
                                                 playerConsecutiveTruthCount[activePId] = 0
                                                 playerConsecutiveDareCount[activePId] = 0
                                                 isChaosEventActive = true
-                                                val isCoupleSession = activeSession.config.gameplayMode == com.example.ui.gameengine.GameplayMode.CASAL || activeSession.config.players.size <= 2
-                                                val event = ChaosEventSystem.triggerEvent(isCoupleMode = isCoupleSession)
+                                                val isCoupleMode = activeSession.config.gameplayMode == com.example.ui.gameengine.GameplayMode.CASAL || activeSession.config.players.size <= 2
+                                                val event = ChaosEventSystem.triggerEvent(isCoupleMode = isCoupleMode)
                                                 activeChaosName = event.name
                                                 
-                                                val pId = selectedPlayer!!.id
-                                                activeSession.chaosTriggers[pId] = (activeSession.chaosTriggers[pId] ?: 0) + 1
+                                                activeSession.chaosTriggers[activePId] = (activeSession.chaosTriggers[activePId] ?: 0) + 1
                                                 
                                                 val calculatedIntensity = activeSession.baseIntensity
-                                                val randomPrompt = DynamicPromptEngine.generateChaos(activeSession.matchStyle, calculatedIntensity, selectedPlayer!!.nickname, targetPlayer?.nickname ?: "Parceiro")
+                                                val randomPrompt = DynamicPromptEngine.generateChaos(activeSession.matchStyle, calculatedIntensity, activePNickname, targetPlayer?.nickname ?: "Parceiro")
                                                 activeChallengeText = "${event.description}\n\n👉 $randomPrompt"
                                                 setRoundState(RoundState.CONTENT_PRESENTATION)
+                                                checkpointMechanics(activeSession, true)
                                             }
                                         }
                                     )
@@ -3988,6 +4322,7 @@ fun MechanicsEngine(
                                                 com.example.ui.gameengine.parseChallengeDurationSeconds(activeChallengeText, configuredLimit)
                                             }
                                             setRoundState(RoundState.PLAYER_ACTION)
+                                            checkpointMechanics(activeSession, false)
                                         }
                                     )
                                 }
@@ -4010,17 +4345,20 @@ fun MechanicsEngine(
                                             if (isTimerEnabled) {
                                                 isTimerRunning = true
                                                 com.example.ui.gameengine.SessionConstitution.isPaused = false
+                                                checkpointMechanics(activeSession, false)
                                             }
                                         },
                                         onPauseTimer = {
                                             isTimerRunning = false
                                             com.example.ui.gameengine.SessionConstitution.isPaused = true
+                                            checkpointMechanics(activeSession, false)
                                         },
                                         onResetTimer = {
                                             if (isTimerEnabled) {
                                                 actionTimerSeconds = maxSecs
                                                 isTimerRunning = false
                                                 com.example.ui.gameengine.SessionConstitution.isPaused = true
+                                                checkpointMechanics(activeSession, false)
                                             }
                                         },
                                         themeColor = stateThemeColor,
@@ -4028,10 +4366,12 @@ fun MechanicsEngine(
                                         onComplete = {
                                             isTimerRunning = false
                                             setRoundState(RoundState.RESULT_PROCESSING)
+                                            checkpointMechanics(activeSession, false)
                                         },
                                         onForfeit = {
                                             isTimerRunning = false
                                             showRefusalDialog = true
+                                            checkpointMechanics(activeSession, false)
                                         }
                                     )
                                 }
@@ -4042,6 +4382,20 @@ fun MechanicsEngine(
                                         turnActionSelected = turnActionSelected,
                                         groupVotingEnabled = activeSession.config.groupVoting,
                                         onComplete = {
+                                            val pActive = selectedPlayer ?: activeSession.participants.firstOrNull()
+                                            val eventId = todTracker.activeTurnEventId ?: com.example.domain.SessionPersistence.todTurnOutcomeEventId(
+                                                matchId = activeSession.matchId,
+                                                round = activeSession.currentRound,
+                                                turnIndex = activeSession.activeTurnIndex
+                                            )
+                                            val existingRecord = com.example.domain.SessionPersistence.getEventRecord(mechanicsContext, eventId)
+                                            if (todTracker.turnOutcomeApplied || existingRecord?.snapshotState == com.example.ui.gameengine.EffectDeliveryState.CONFIRMED) {
+                                                setRoundState(RoundState.ROUND_SUMMARY)
+                                                return@ResultProcessingStateView
+                                            }
+                                            todTracker.activeTurnEventId = eventId
+                                            todTracker.turnOutcomeApplied = true
+
                                             userVotedOutcome = "completou"
                                             val xp = RewardSystem.calculateXp(
                                                 activeSession.baseIntensity,
@@ -4049,46 +4403,97 @@ fun MechanicsEngine(
                                                 isChaosEventActive
                                             )
                                             earnedXpThisTurn = xp
-                                            creditMechanicsXp(activeSession, xp)
+                                            com.example.domain.SessionPersistence.beginOrResumeEvent(
+                                                context = mechanicsContext,
+                                                record = com.example.domain.LedgerEventRecord(
+                                                    eventId = eventId,
+                                                    matchId = activeSession.matchId,
+                                                    operationType = "TOD_TURN_COMPLETE",
+                                                    xpState = if (xp > 0) com.example.ui.gameengine.EffectDeliveryState.PENDING else com.example.ui.gameengine.EffectDeliveryState.NOT_APPLICABLE,
+                                                    xpAmount = xp
+                                                )
+                                            )
+                                            if (xp > 0) {
+                                                activeSession.recordXpEarned(xp)
+                                            }
                                             showXpPopup = true
 
-                                            val pId = selectedPlayer!!.id
-                                            activeSession.scores[pId] = (activeSession.scores[pId] ?: 0) + xp
-                                            activeSession.successesCount[pId] = (activeSession.successesCount[pId] ?: 0) + 1
-                                            activeSession.historyAcceptedCount++
-                                            activeSession.completedTurnsCount++
-                                            when (turnActionSelected) {
-                                                "truth" -> activeSession.truthsCompletedCount++
-                                                "dare" -> activeSession.daresCompletedCount++
-                                                "chaos" -> activeSession.chaosCompletedCount++
-                                            }
-                                            activeSession.completedRoundsCount = computeMechanicsCompletedRounds(activeSession)
+                                            if (pActive != null) {
+                                                val pId = pActive.id
+                                                activeSession.scores[pId] = (activeSession.scores[pId] ?: 0) + xp
+                                                activeSession.successesCount[pId] = (activeSession.successesCount[pId] ?: 0) + 1
+                                                activeSession.historyAcceptedCount++
+                                                activeSession.completedTurnsCount++
+                                                when (turnActionSelected) {
+                                                    "truth" -> activeSession.truthsCompletedCount++
+                                                    "dare" -> activeSession.daresCompletedCount++
+                                                    "chaos" -> activeSession.chaosCompletedCount++
+                                                }
+                                                activeSession.completedRoundsCount = computeMechanicsCompletedRounds(activeSession)
 
-                                            com.example.ui.gameengine.ExperienceDirectorAI.registerGameAction(
-                                                playerId = selectedPlayer!!.id,
-                                                playerName = selectedPlayer!!.nickname,
-                                                accepted = true,
-                                                hasLaughter = true,
-                                                wasPunished = false
+                                                com.example.ui.gameengine.ExperienceDirectorAI.registerGameAction(
+                                                    playerId = pActive.id,
+                                                    playerName = pActive.nickname,
+                                                    accepted = true,
+                                                    hasLaughter = true,
+                                                    wasPunished = false
+                                                )
+
+                                                val playerConfig = activeSession.config.players.find { player ->
+                                                    player.id == pActive.id || player.name.lowercase() == pActive.nickname.lowercase() || player.nickname.lowercase() == pActive.nickname.lowercase()
+                                                }
+                                                playerConfig?.let { pc ->
+                                                    GameMasterAI.triggerReactionComment(activeSession, pc, true, turnActionSelected ?: "")
+                                                }
+                                            }
+
+                                            setRoundState(RoundState.ROUND_SUMMARY)
+                                            val snapRes = checkpointMechanics(activeSession, true)
+                                            com.example.domain.SessionPersistence.updateEventEffectState(
+                                                context = mechanicsContext,
+                                                eventId = eventId,
+                                                snapshotState = if (snapRes is com.example.domain.PersistenceWriteResult.Failure) {
+                                                    com.example.ui.gameengine.EffectDeliveryState.PENDING
+                                                } else {
+                                                    com.example.ui.gameengine.EffectDeliveryState.CONFIRMED
+                                                }
                                             )
-
-                                            val playerConfig = activeSession.config.players.find { player ->
-                                                player.id == selectedPlayer!!.id || player.name.lowercase() == selectedPlayer!!.nickname.lowercase() || player.nickname.lowercase() == selectedPlayer!!.nickname.lowercase()
-                                            }
-                                            playerConfig?.let { pc ->
-                                                GameMasterAI.triggerReactionComment(activeSession, pc, true, turnActionSelected ?: "")
+                                            if (xp > 0) {
+                                                creditMechanicsXp(activeSession, xp, eventId)
                                             }
 
                                             coroutineScope.launch {
                                                 delay(2000)
                                                 showXpPopup = false
                                             }
-                                            setRoundState(RoundState.ROUND_SUMMARY)
                                         },
                                         onForfeit = {
                                             showRefusalDialog = true
+                                            checkpointMechanics(activeSession, false)
                                         },
                                         onLied = {
+                                            val pActive = selectedPlayer ?: activeSession.participants.firstOrNull()
+                                            val eventId = todTracker.activeTurnEventId ?: com.example.domain.SessionPersistence.todTurnOutcomeEventId(
+                                                matchId = activeSession.matchId,
+                                                round = activeSession.currentRound,
+                                                turnIndex = activeSession.activeTurnIndex
+                                            )
+                                            val existingRecord = com.example.domain.SessionPersistence.getEventRecord(mechanicsContext, eventId)
+                                            if (todTracker.turnOutcomeApplied || existingRecord?.snapshotState == com.example.ui.gameengine.EffectDeliveryState.CONFIRMED) {
+                                                setRoundState(RoundState.ROUND_SUMMARY)
+                                                return@ResultProcessingStateView
+                                            }
+                                            todTracker.activeTurnEventId = eventId
+                                            todTracker.turnOutcomeApplied = true
+                                            com.example.domain.SessionPersistence.beginOrResumeEvent(
+                                                context = mechanicsContext,
+                                                record = com.example.domain.LedgerEventRecord(
+                                                    eventId = eventId,
+                                                    matchId = activeSession.matchId,
+                                                    operationType = "TOD_TURN_LIED"
+                                                )
+                                            )
+
                                             val penaltiesEnabled = activeSession.config.penaltiesEnabled
                                             userVotedOutcome = "mentiu"
                                             if (penaltiesEnabled) {
@@ -4099,26 +4504,38 @@ fun MechanicsEngine(
                                                 punishmentText = ""
                                             }
 
-                                            val pId = selectedPlayer!!.id
-                                            activeSession.refusalsCount[pId] = (activeSession.refusalsCount[pId] ?: 0) + 1
-                                            activeSession.historySkippedCount++
-                                            activeSession.completedTurnsCount++
-                                            activeSession.completedRoundsCount = computeMechanicsCompletedRounds(activeSession)
+                                            if (pActive != null) {
+                                                val pId = pActive.id
+                                                activeSession.refusalsCount[pId] = (activeSession.refusalsCount[pId] ?: 0) + 1
+                                                activeSession.historySkippedCount++
+                                                activeSession.completedTurnsCount++
+                                                activeSession.completedRoundsCount = computeMechanicsCompletedRounds(activeSession)
 
-                                            com.example.ui.gameengine.ExperienceDirectorAI.registerGameAction(
-                                                playerId = selectedPlayer!!.id,
-                                                playerName = selectedPlayer!!.nickname,
-                                                accepted = false,
-                                                wasPunished = penaltiesEnabled
-                                            )
+                                                com.example.ui.gameengine.ExperienceDirectorAI.registerGameAction(
+                                                    playerId = pActive.id,
+                                                    playerName = pActive.nickname,
+                                                    accepted = false,
+                                                    wasPunished = penaltiesEnabled
+                                                )
 
-                                            val playerConfig = activeSession.config.players.find { player ->
-                                                player.id == selectedPlayer!!.id || player.name.lowercase() == selectedPlayer!!.nickname.lowercase() || player.nickname.lowercase() == selectedPlayer!!.nickname.lowercase()
-                                            }
-                                            playerConfig?.let { pc ->
-                                                GameMasterAI.triggerReactionComment(activeSession, pc, false, turnActionSelected ?: "")
+                                                val playerConfig = activeSession.config.players.find { player ->
+                                                    player.id == pActive.id || player.name.lowercase() == pActive.nickname.lowercase() || player.nickname.lowercase() == pActive.nickname.lowercase()
+                                                }
+                                                playerConfig?.let { pc ->
+                                                    GameMasterAI.triggerReactionComment(activeSession, pc, false, turnActionSelected ?: "")
+                                                }
                                             }
                                             setRoundState(RoundState.ROUND_SUMMARY)
+                                            val snapRes = checkpointMechanics(activeSession, true)
+                                            com.example.domain.SessionPersistence.updateEventEffectState(
+                                                context = mechanicsContext,
+                                                eventId = eventId,
+                                                snapshotState = if (snapRes is com.example.domain.PersistenceWriteResult.Failure) {
+                                                    com.example.ui.gameengine.EffectDeliveryState.PENDING
+                                                } else {
+                                                    com.example.ui.gameengine.EffectDeliveryState.CONFIRMED
+                                                }
+                                            )
                                         }
                                     )
                                 }
@@ -4136,16 +4553,27 @@ fun MechanicsEngine(
                                 }
 
                                 RoundState.NEXT_ROUND -> {
-                                    LaunchedEffect(Unit) {
+                                    LaunchedEffect(activeSession.matchId, activeSession.currentRound, activeSession.activeTurnIndex) {
+                                        val shouldAdvanceTurn = todTracker.turnOutcomeApplied || todTracker.activeTurnEventId != null
                                         turnActionSelected = null
                                         selectedPlayer = null
+                                        targetPlayer = null
+                                        activeChallengeText = ""
                                         isChaosEventActive = false
+                                        activeChaosName = ""
                                         userVotedOutcome = null
                                         isPunishedActive = false
+                                        punishmentText = ""
+                                        earnedXpThisTurn = 0
+                                        showRefusalDialog = false
+                                        todTracker.activeTurnEventId = null
+                                        todTracker.turnOutcomeApplied = false
 
-                                        activeSession.nextTurn()
-                                        com.example.domain.SessionPersistence.saveActiveGameSession(mechanicsContext, activeSession)
+                                        if (shouldAdvanceTurn) {
+                                            activeSession.nextTurn()
+                                        }
                                         setRoundState(RoundState.WAITING_ROUND)
+                                        checkpointMechanics(activeSession, true)
                                     }
 
                                     Box(
@@ -4311,10 +4739,33 @@ fun MechanicsEngine(
                                     }
                                     showRefusalDialog = false
                                     setRoundState(RoundState.CONTENT_PRESENTATION)
+                                    checkpointMechanics(activeSession, true)
                                 }
                             },
                             onTakeConsequence = {
                                 val pId = selectedPlayer?.id ?: "p0"
+                                val eventId = todTracker.activeTurnEventId ?: com.example.domain.SessionPersistence.todTurnOutcomeEventId(
+                                    matchId = activeSession.matchId,
+                                    round = activeSession.currentRound,
+                                    turnIndex = activeSession.activeTurnIndex
+                                )
+                                val existingRecord = com.example.domain.SessionPersistence.getEventRecord(mechanicsContext, eventId)
+                                if (todTracker.turnOutcomeApplied || existingRecord?.snapshotState == com.example.ui.gameengine.EffectDeliveryState.CONFIRMED) {
+                                    showRefusalDialog = false
+                                    setRoundState(RoundState.ROUND_SUMMARY)
+                                    return@RefusalDecisionModal
+                                }
+                                todTracker.activeTurnEventId = eventId
+                                todTracker.turnOutcomeApplied = true
+                                com.example.domain.SessionPersistence.beginOrResumeEvent(
+                                    context = mechanicsContext,
+                                    record = com.example.domain.LedgerEventRecord(
+                                        eventId = eventId,
+                                        matchId = activeSession.matchId,
+                                        operationType = "TOD_TURN_FORFEIT"
+                                    )
+                                )
+
                                 userVotedOutcome = "arregou"
                                 if (penaltiesEnabled) {
                                     isPunishedActive = true
@@ -4343,9 +4794,20 @@ fun MechanicsEngine(
                                 }
                                 showRefusalDialog = false
                                 setRoundState(RoundState.ROUND_SUMMARY)
+                                val snapRes = checkpointMechanics(activeSession, true)
+                                com.example.domain.SessionPersistence.updateEventEffectState(
+                                    context = mechanicsContext,
+                                    eventId = eventId,
+                                    snapshotState = if (snapRes is com.example.domain.PersistenceWriteResult.Failure) {
+                                        com.example.ui.gameengine.EffectDeliveryState.PENDING
+                                    } else {
+                                        com.example.ui.gameengine.EffectDeliveryState.CONFIRMED
+                                    }
+                                )
                             },
                             onDismiss = {
                                 showRefusalDialog = false
+                                checkpointMechanics(activeSession, false)
                             }
                         )
                     }

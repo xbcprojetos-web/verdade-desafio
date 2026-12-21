@@ -156,6 +156,33 @@ object DesireAuctionDeck {
         reshuffleCount = 0
     }
 
+    fun getSessionUsedIdsSnapshot(): Set<String> = sessionUsedIds.toSet()
+
+    fun getCrossMatchUsedIdsSnapshot(): Set<String> = crossMatchUsedIds.toSet()
+
+    fun getLastDrawnId(): String? = lastDrawnId
+
+    fun exportHistoryState(): com.example.ui.gameengine.DesireAuctionDeckSnapshot {
+        return com.example.ui.gameengine.DesireAuctionDeckSnapshot(
+            sessionUsedIds = sessionUsedIds.toList(),
+            crossMatchUsedIds = crossMatchUsedIds.toList(),
+            lastDrawnId = lastDrawnId,
+            reshuffleCount = reshuffleCount
+        )
+    }
+
+    /**
+     * Substitui integralmente o histórico do baralho, inclusive quando o snapshot estiver vazio.
+     */
+    fun restoreHistoryState(snapshot: com.example.ui.gameengine.DesireAuctionDeckSnapshot) {
+        sessionUsedIds.clear()
+        sessionUsedIds.addAll(snapshot.sessionUsedIds.filter { it.isNotBlank() })
+        crossMatchUsedIds.clear()
+        crossMatchUsedIds.addAll(snapshot.crossMatchUsedIds.filter { it.isNotBlank() })
+        lastDrawnId = snapshot.lastDrawnId?.takeIf { it.isNotBlank() }
+        reshuffleCount = snapshot.reshuffleCount.coerceAtLeast(0)
+    }
+
     fun drawNextCard(selectedLevel: Int): AuctionItemCard {
         val level = selectedLevel.coerceIn(1, 5)
         val pool = DEFAULT_AUCTION_CARDS.filter { it.level <= level }.ifEmpty { DEFAULT_AUCTION_CARDS }
@@ -204,18 +231,69 @@ fun DesireAuctionGameScreen(
     vm: RelationshipViewModel? = null
 ) {
     val coroutineScope = rememberCoroutineScope()
+    val auctionContext = LocalContext.current
+    val auctionSessionKey = session?.matchId ?: "standalone_auction"
+    val hasRestoredOpState = remember(auctionSessionKey) { session?.desireAuctionState != null }
+    val initialOpState = remember(auctionSessionKey) {
+        session?.desireAuctionState ?: com.example.ui.gameengine.DesireAuctionOperationalState()
+    }
 
-    // Players list initialization (preserva exatamente session.config.playerOrder)
-    val players = remember(session, userProfile, partnerProfile) {
+    // Restaura baralho antirrepetição antes de inicializar activeCard
+    remember(auctionSessionKey) {
+        if (hasRestoredOpState) {
+            DesireAuctionDeck.restoreHistoryState(initialOpState.deckState)
+        }
+        true
+    }
+
+    // Players list initialization (hidrata moedas, poderes, itens conquistados e estado de passagem)
+    val players = remember(auctionSessionKey, userProfile, partnerProfile) {
         val list = androidx.compose.runtime.mutableStateListOf<AuctionPlayer>()
-        if (session != null) {
+        val restoredPlayers = initialOpState.players
+        if (session != null && restoredPlayers.isNotEmpty()) {
+            val byId = restoredPlayers.associateBy { it.id }
+            session.orderedPlayers().forEach { p ->
+                val snap = byId[p.id]
+                if (snap != null) {
+                    list.add(
+                        AuctionPlayer(
+                            id = snap.id,
+                            nickname = snap.nickname.ifBlank { p.nickname },
+                            avatarColor = snap.avatarColor.ifBlank { p.avatarColor },
+                            coins = snap.coins.coerceAtLeast(0),
+                            hasPassed = snap.hasPassed,
+                            conqueredItems = snap.conqueredItems.map { c ->
+                                AuctionItemCard(
+                                    id = c.id,
+                                    title = c.title,
+                                    description = c.description,
+                                    rarity = c.rarity,
+                                    level = c.level
+                                )
+                            }.toMutableList(),
+                            specialCards = snap.specialCards.toMutableList()
+                        )
+                    )
+                } else {
+                    list.add(
+                        AuctionPlayer(
+                            id = p.id,
+                            nickname = p.nickname,
+                            avatarColor = p.avatarColor,
+                            coins = session.auctionCoinsRemaining[p.id] ?: initialOpState.initialCoinsSetting,
+                            specialCards = mutableListOf(SpecialCardType.PROTECTION, SpecialCardType.DOMINATOR)
+                        )
+                    )
+                }
+            }
+        } else if (session != null) {
             session.orderedPlayers().forEach { p ->
                 list.add(
                     AuctionPlayer(
                         id = p.id,
                         nickname = p.nickname,
                         avatarColor = p.avatarColor,
-                        coins = 100,
+                        coins = session.auctionCoinsRemaining[p.id] ?: 100,
                         specialCards = mutableListOf(SpecialCardType.PROTECTION, SpecialCardType.DOMINATOR)
                     )
                 )
@@ -248,22 +326,60 @@ fun DesireAuctionGameScreen(
 
     val sessionAtmosphere = session?.config?.sessionProfile?.takeIf { it.isNotBlank() }
 
-    // Screens routing: "setup", "auction", "bluff_resolve", "summary"
-    var currentScreen by remember(session) { mutableStateOf(if (session != null) "auction" else "setup") }
-    var selectedLevel by remember(session) { mutableStateOf(session?.config?.baseIntensity?.coerceIn(1, 5) ?: 1) }
-    var initialCoinsSetting by remember { mutableStateOf(100) }
-    var currentRoundNumber by remember(session) { mutableStateOf(session?.currentRound?.coerceAtLeast(1) ?: 1) }
+    // Screens routing: "setup", "auction", "bluff_resolve", "summary" (hidratado da fase tipada)
+    var currentScreen by remember(auctionSessionKey) {
+        mutableStateOf(
+            when {
+                session == null -> "setup"
+                hasRestoredOpState && initialOpState.phase == com.example.ui.gameengine.DesireAuctionPhase.BLUFF_RESOLVE -> "bluff_resolve"
+                else -> "auction"
+            }
+        )
+    }
+    var selectedLevel by remember(auctionSessionKey) {
+        val level = if (hasRestoredOpState) initialOpState.selectedLevel else (session?.config?.baseIntensity ?: 1)
+        mutableStateOf(level.coerceIn(1, 5))
+    }
+    var initialCoinsSetting by remember(auctionSessionKey) {
+        mutableStateOf(initialOpState.initialCoinsSetting.coerceAtLeast(10))
+    }
+    var currentRoundNumber by remember(auctionSessionKey) {
+        val round = if (hasRestoredOpState) initialOpState.currentRoundNumber else (session?.currentRound ?: 1)
+        mutableStateOf(round.coerceAtLeast(1))
+    }
+    var lotSequenceNumber by remember(auctionSessionKey) {
+        val seq = if (hasRestoredOpState) initialOpState.lotSequenceNumber else ((session?.completedTurnsCount ?: 0) + 1)
+        mutableStateOf(seq.coerceAtLeast(1))
+    }
 
-    // Micro-Sprint 2.2.4: estatísticas reais do Leilão (chaveadas por playerId)
-    var matchStartedAtMillis by remember(session) { mutableStateOf(0L) }
-    var matchXpEarned by remember(session) { mutableStateOf(0) }
-    var lotsWonTotal by remember(session) { mutableStateOf(0) }
-    var bluffsForfeitedTotal by remember(session) { mutableStateOf(0) }
-    var hasEmittedFinish by remember(session) { mutableStateOf(false) }
-    val bluffsByPlayerId = remember(session) { androidx.compose.runtime.mutableStateMapOf<String, Int>() }
+    // Micro-Sprint 2.2.4 / 2.2.5: estatísticas reais do Leilão (hidratadas da sessão)
+    var matchStartedAtMillis by remember(auctionSessionKey) { mutableStateOf(session?.startedAtMillis ?: 0L) }
+    var matchXpEarned by remember(auctionSessionKey) { mutableStateOf(session?.sessionXpEarned ?: 0) }
+    var lotsWonTotal by remember(auctionSessionKey) {
+        mutableStateOf(
+            maxOf(
+                session?.historyAcceptedCount ?: 0,
+                players.sumOf { it.conqueredItems.size }
+            )
+        )
+    }
+    var bluffsForfeitedTotal by remember(auctionSessionKey) {
+        mutableStateOf(
+            maxOf(
+                session?.historySkippedCount ?: 0,
+                session?.auctionBluffs?.values?.sum() ?: 0
+            )
+        )
+    }
+    var hasEmittedFinish by remember(auctionSessionKey) { mutableStateOf(false) }
+    val bluffsByPlayerId = remember(auctionSessionKey) {
+        androidx.compose.runtime.mutableStateMapOf<String, Int>().apply {
+            session?.auctionBluffs?.forEach { (k, v) -> put(k, v) }
+        }
+    }
 
-    LaunchedEffect(currentScreen, session) {
-        if (currentScreen == "auction" && matchStartedAtMillis <= 0L) {
+    LaunchedEffect(currentScreen, auctionSessionKey) {
+        if ((currentScreen == "auction" || currentScreen == "bluff_resolve") && matchStartedAtMillis <= 0L) {
             if (session != null) {
                 session.markMatchStarted()
                 matchStartedAtMillis = session.startedAtMillis
@@ -354,36 +470,153 @@ fun DesireAuctionGameScreen(
         }
     }
 
-    // Logs
-    val logs = remember { mutableStateListOf<AuctionLog>() }
+    // Logs (hidratados do snapshot)
+    val logs = remember(auctionSessionKey) {
+        mutableStateListOf<AuctionLog>().apply {
+            initialOpState.recentLogs.forEach { snap ->
+                add(AuctionLog(timestamp = snap.timestamp, text = snap.text, isAlert = snap.isAlert))
+            }
+        }
+    }
     fun addLog(text: String, isAlert: Boolean = false) {
         logs.add(0, AuctionLog(text = text, isAlert = isAlert))
     }
 
-    // Active Card in Auction
-    var activeCard by remember(session, selectedLevel) { mutableStateOf(DesireAuctionDeck.drawNextCard(selectedLevel)) }
+    // Active Card in Auction (preserva carta ativa do snapshot; só sorteia se não houver carta salva)
+    var activeCard by remember(auctionSessionKey) {
+        val restoredCard = initialOpState.activeCard?.let { c ->
+            AuctionItemCard(
+                id = c.id,
+                title = c.title,
+                description = c.description,
+                rarity = c.rarity,
+                level = c.level
+            )
+        }
+        mutableStateOf(restoredCard ?: DesireAuctionDeck.drawNextCard(selectedLevel))
+    }
 
-    // Active Bidding states
-    var currentBidAmount by remember { mutableStateOf(0) }
-    var highestBidder by remember { mutableStateOf<AuctionPlayer?>(null) }
-    var minBidStep by remember { mutableStateOf(5) }
+    // Active Bidding states (hidratados)
+    var currentBidAmount by remember(auctionSessionKey) {
+        mutableStateOf(initialOpState.currentBidAmount)
+    }
+    var highestBidder by remember(auctionSessionKey) {
+        val restoredBidder = initialOpState.highestBidderId?.let { id -> players.find { it.id == id } }
+        mutableStateOf(restoredBidder)
+    }
+    var minBidStep by remember(auctionSessionKey) {
+        mutableStateOf(initialOpState.minBidStep.coerceAtLeast(1))
+    }
 
-    // Active Event
-    var currentGlobalEvent by remember { mutableStateOf(AuctionGlobalEvent.NONE) }
+    // Active Event (hidratado)
+    var currentGlobalEvent by remember(auctionSessionKey) {
+        mutableStateOf(initialOpState.currentGlobalEvent)
+    }
 
-    // Auctioneer Hammer states
-    var hammerCounter by remember { mutableStateOf(0) } // 0, 1, 2, 3 = Sold
-    var bidSuspenseMessage by remember { mutableStateOf("Façam seus lances!") }
+    // Auctioneer Hammer states (hidratados)
+    var hammerCounter by remember(auctionSessionKey) {
+        mutableStateOf(initialOpState.hammerCounter.coerceIn(0, 3))
+    }
+    var bidSuspenseMessage by remember(auctionSessionKey) {
+        mutableStateOf(initialOpState.bidSuspenseMessage)
+    }
+    var pendingSettlementEventId by remember(auctionSessionKey) {
+        mutableStateOf(initialOpState.pendingSettlementEventId)
+    }
 
-    // Mascote AmorAI Narrator speech bubble
-    var aiMascotSpeech by remember(sessionAtmosphere) {
+    // Mascote AmorAI Narrator speech bubble (hidratado)
+    var aiMascotSpeech by remember(auctionSessionKey, sessionAtmosphere) {
         mutableStateOf(
-            if (sessionAtmosphere != null) {
+            initialOpState.aiMascotSpeech.takeIf { it.isNotBlank() } ?: if (sessionAtmosphere != null) {
                 "Bem-vindos ao Leilão do Amor ($sessionAtmosphere)! Quem dará o primeiro lance?"
             } else {
                 "Bem-vindos ao Leilão do Amor! Quem dará o primeiro lance?"
             }
         )
+    }
+
+    fun syncAndCheckpointAuction(durable: Boolean = false) {
+        syncAuctionStatsToSession()
+        val gs = session ?: return
+        gs.currentRound = currentRoundNumber.coerceAtLeast(1)
+        val phase = if (currentScreen == "bluff_resolve") {
+            com.example.ui.gameengine.DesireAuctionPhase.BLUFF_RESOLVE
+        } else {
+            com.example.ui.gameengine.DesireAuctionPhase.AUCTION_ACTIVE
+        }
+        gs.desireAuctionState = com.example.ui.gameengine.DesireAuctionOperationalState(
+            phase = phase,
+            currentRoundNumber = currentRoundNumber.coerceAtLeast(1),
+            lotSequenceNumber = lotSequenceNumber.coerceAtLeast(1),
+            selectedLevel = selectedLevel.coerceIn(1, 5),
+            initialCoinsSetting = initialCoinsSetting.coerceAtLeast(10),
+            activeCard = com.example.ui.gameengine.AuctionCardSnapshot(
+                id = activeCard.id,
+                title = activeCard.title,
+                description = activeCard.description,
+                rarity = activeCard.rarity,
+                level = activeCard.level
+            ),
+            currentBidAmount = currentBidAmount.coerceAtLeast(0),
+            highestBidderId = highestBidder?.id,
+            hammerCounter = hammerCounter.coerceIn(0, 3),
+            minBidStep = minBidStep.coerceAtLeast(1),
+            bidSuspenseMessage = bidSuspenseMessage,
+            aiMascotSpeech = aiMascotSpeech,
+            currentGlobalEvent = currentGlobalEvent,
+            players = players.map { p ->
+                com.example.ui.gameengine.AuctionPlayerSnapshot(
+                    id = p.id,
+                    nickname = p.nickname,
+                    avatarColor = p.avatarColor,
+                    coins = p.coins.coerceAtLeast(0),
+                    hasPassed = p.hasPassed,
+                    specialCards = p.specialCards.toList(),
+                    conqueredItems = p.conqueredItems.map { item ->
+                        com.example.ui.gameengine.AuctionCardSnapshot(
+                            id = item.id,
+                            title = item.title,
+                            description = item.description,
+                            rarity = item.rarity,
+                            level = item.level
+                        )
+                    }
+                )
+            },
+            recentLogs = logs.take(40).map { l ->
+                com.example.ui.gameengine.AuctionLogSnapshot(
+                    timestamp = l.timestamp,
+                    text = l.text,
+                    isAlert = l.isAlert
+                )
+            },
+            pendingSettlementEventId = pendingSettlementEventId,
+            deckState = DesireAuctionDeck.exportHistoryState()
+        )
+        if (gs.lifecycleState == com.example.ui.gameengine.MatchLifecycleState.ACTIVE) {
+            if (durable) {
+                com.example.domain.SessionPersistence.saveActiveGameSessionDurable(auctionContext, gs)
+            } else {
+                com.example.domain.SessionPersistence.saveActiveGameSession(auctionContext, gs)
+            }
+        }
+    }
+
+    // Persiste carta e deck iniciais assim que a sessão é aberta (se ainda não houver estado operacional salvo)
+    LaunchedEffect(auctionSessionKey) {
+        if (session != null && session.desireAuctionState == null && currentScreen == "auction") {
+            syncAndCheckpointAuction(durable = false)
+        }
+    }
+
+    DisposableEffect(auctionSessionKey) {
+        onDispose {
+            if (session != null && session.lifecycleState == com.example.ui.gameengine.MatchLifecycleState.ACTIVE &&
+                (currentScreen == "auction" || currentScreen == "bluff_resolve")
+            ) {
+                syncAndCheckpointAuction(durable = true)
+            }
+        }
     }
 
     // Secret Desire Dialog
@@ -396,18 +629,20 @@ fun DesireAuctionGameScreen(
     var customBidPlayer by remember { mutableStateOf<AuctionPlayer?>(null) }
 
     // Roll Next Card
-    fun rollNextCard() {
+    fun rollNextCard(persistCheckpoint: Boolean = true) {
         activeCard = DesireAuctionDeck.drawNextCard(selectedLevel)
 
         currentBidAmount = 0
         highestBidder = null
         hammerCounter = 0
+        pendingSettlementEventId = null
         bidSuspenseMessage = "Abertos os lances para: ${activeCard.title}!"
 
         players.forEach { it.hasPassed = false }
 
         // Trigger Event every 3 rounds
         currentRoundNumber++
+        lotSequenceNumber++
         session?.currentRound = currentRoundNumber
         if (currentRoundNumber % 3 == 0) {
             val event = AuctionGlobalEvent.values().filter { it != AuctionGlobalEvent.NONE }.random()
@@ -448,6 +683,9 @@ fun DesireAuctionGameScreen(
         }
 
         addLog("🃏 Nova carta no leilão: ${activeCard.title} (${activeCard.rarity.label} ${activeCard.rarity.stars})")
+        if (persistCheckpoint) {
+            syncAndCheckpointAuction(durable = false)
+        }
     }
 
     // Main background layout
@@ -602,6 +840,7 @@ fun DesireAuctionGameScreen(
                                 bidSuspenseMessage = "${player.nickname} cobriu com $amount moedas!"
                                 addLog("🔥 ${player.nickname} cobriu a aposta: $amount Moedas!", isAlert = true)
                                 aiMascotSpeech = "🔥 O lance subiu para $amount moedas por ${player.nickname}!"
+                                syncAndCheckpointAuction(durable = false)
                             }
                         },
                         onOpenCustomBid = { player ->
@@ -614,7 +853,13 @@ fun DesireAuctionGameScreen(
                             addLog("👀 ${player.nickname} passou a vez.")
                             val activeContenders = players.filter { !it.hasPassed }
                             if (activeContenders.size <= 1 && highestBidder != null) {
+                                pendingSettlementEventId = session?.let {
+                                    com.example.domain.SessionPersistence.auctionSettleEventId(it.matchId, currentRoundNumber, lotSequenceNumber)
+                                }
                                 currentScreen = "bluff_resolve"
+                                syncAndCheckpointAuction(durable = true)
+                            } else {
+                                syncAndCheckpointAuction(durable = false)
                             }
                         },
                         onApplyPower = { player, power ->
@@ -656,6 +901,7 @@ fun DesireAuctionGameScreen(
                                     addLog("🛡️ ESCUDO: ${player.nickname} ativou proteção total contra penalidades!")
                                 }
                             }
+                            syncAndCheckpointAuction(durable = true)
                         },
                         onHammerClick = {
                             if (highestBidder != null) {
@@ -663,13 +909,19 @@ fun DesireAuctionGameScreen(
                                 if (hammerCounter == 1) {
                                     bidSuspenseMessage = "Dou-lhe uma! Alguém cobrirá ${highestBidder!!.nickname}?"
                                     aiMascotSpeech = "Dou-lhe UMA! Vai deixar arrematar por $currentBidAmount?"
+                                    syncAndCheckpointAuction(durable = false)
                                 } else if (hammerCounter == 2) {
                                     bidSuspenseMessage = "Dou-lhe duas! Última chance de cobrir!"
                                     aiMascotSpeech = "Dou-lhe DUAS! Quem arrisca cobrir?"
+                                    syncAndCheckpointAuction(durable = false)
                                 } else if (hammerCounter >= 3) {
                                     bidSuspenseMessage = "VENDIDO para ${highestBidder!!.nickname}!"
                                     addLog("🎉 VENDIDO! ${highestBidder!!.nickname} arrematou por $currentBidAmount moedas!", isAlert = true)
+                                    pendingSettlementEventId = session?.let {
+                                        com.example.domain.SessionPersistence.auctionSettleEventId(it.matchId, currentRoundNumber, lotSequenceNumber)
+                                    }
                                     currentScreen = "bluff_resolve"
+                                    syncAndCheckpointAuction(durable = true)
                                 }
                             }
                         },
@@ -683,54 +935,175 @@ fun DesireAuctionGameScreen(
                         winner = highestBidder,
                         bidAmount = currentBidAmount,
                         onPayAndExecute = {
+                            val settledCard = activeCard
+                            val settledBid = currentBidAmount
+                            val xpEarned = settledCard.rarity.baseValuePoints * 2
                             highestBidder?.let { w ->
-                                w.coins -= currentBidAmount
-                                w.conqueredItems.add(activeCard)
-                                lotsWonTotal++
-                                addLog("✅ ${w.nickname} pagou $currentBidAmount moedas e conquistou: ${activeCard.title}!")
+                                val gs = session
+                                val eventId = if (gs != null) {
+                                    pendingSettlementEventId ?: com.example.domain.SessionPersistence.auctionSettleEventId(
+                                        gs.matchId,
+                                        currentRoundNumber,
+                                        lotSequenceNumber
+                                    )
+                                } else null
 
-                                // Record card played in ViewModel & Room DB
-                                vm?.recordCardPlayed(
-                                    gameTitle = "Leilão do Amor",
-                                    category = activeCard.rarity.label,
-                                    cardId = activeCard.id,
-                                    cardText = activeCard.title + ": " + activeCard.description,
-                                    intensityLevel = activeCard.level,
-                                    playerWhoAnswered = w.nickname
-                                )
+                                val existingLedger = if (eventId != null) {
+                                    com.example.domain.SessionPersistence.getEventRecord(auctionContext, eventId)
+                                } else null
 
-                                val xpEarned = activeCard.rarity.baseValuePoints * 2
-                                if (xpEarned > 0) {
-                                    onAddXp(xpEarned)
-                                    matchXpEarned += xpEarned
-                                    session?.recordXpEarned(xpEarned)
-                                    onAdvanceGameProgress(game.title, xpEarned)
+                                if (existingLedger?.snapshotState != com.example.ui.gameengine.EffectDeliveryState.CONFIRMED) {
+                                    if (gs != null && eventId != null) {
+                                        com.example.domain.SessionPersistence.beginOrResumeEvent(
+                                            auctionContext,
+                                            com.example.domain.LedgerEventRecord(
+                                                eventId = eventId,
+                                                matchId = gs.matchId,
+                                                operationType = "auction_settle",
+                                                snapshotState = com.example.ui.gameengine.EffectDeliveryState.PENDING,
+                                                xpState = if (xpEarned > 0) com.example.ui.gameengine.EffectDeliveryState.PENDING else com.example.ui.gameengine.EffectDeliveryState.NOT_APPLICABLE,
+                                                xpAmount = xpEarned,
+                                                roomHistoryState = if (vm != null) com.example.ui.gameengine.EffectDeliveryState.PENDING else com.example.ui.gameengine.EffectDeliveryState.NOT_APPLICABLE,
+                                                gameProgressState = if (xpEarned > 0) com.example.ui.gameengine.EffectDeliveryState.PENDING else com.example.ui.gameengine.EffectDeliveryState.NOT_APPLICABLE,
+                                                gameProgressTitle = game.title,
+                                                gameProgressXp = xpEarned
+                                            )
+                                        )
+                                    }
+                                    w.coins = (w.coins - settledBid).coerceAtLeast(0)
+                                    w.conqueredItems.add(settledCard)
+                                    lotsWonTotal++
+                                    if (xpEarned > 0) {
+                                        matchXpEarned += xpEarned
+                                        session?.recordXpEarned(xpEarned)
+                                    }
+                                    addLog("✅ ${w.nickname} pagou $settledBid moedas e conquistou: ${settledCard.title}!")
+                                    onSetSuccessMessage("Carta conquistada com sucesso! +$xpEarned XP")
+
+                                    rollNextCard(persistCheckpoint = false)
+                                    currentScreen = "auction"
+                                    syncAndCheckpointAuction(durable = true)
+                                    if (gs != null && eventId != null) {
+                                        com.example.domain.SessionPersistence.updateEventEffectState(
+                                            context = auctionContext,
+                                            eventId = eventId,
+                                            matchId = gs.matchId,
+                                            operationType = "auction_settle",
+                                            snapshotState = com.example.ui.gameengine.EffectDeliveryState.CONFIRMED
+                                        )
+                                    }
+                                } else {
+                                    rollNextCard(persistCheckpoint = false)
+                                    currentScreen = "auction"
+                                    syncAndCheckpointAuction(durable = true)
                                 }
-                                syncAuctionStatsToSession()
-                                onSetSuccessMessage("Carta conquistada com sucesso! +$xpEarned XP")
+
+                                // Efeitos externos protegidos individualmente pelo PersistenceEventLedger
+                                if (vm != null) {
+                                    if (gs != null && eventId != null) {
+                                        com.example.domain.SessionPersistence.executeIdempotentRoomHistoryEffect(
+                                            context = auctionContext,
+                                            matchId = gs.matchId,
+                                            eventId = eventId,
+                                            operationType = "auction_settle"
+                                        ) {
+                                            vm.recordCardPlayed(
+                                                gameTitle = "Leilão do Amor",
+                                                category = settledCard.rarity.label,
+                                                cardId = settledCard.id,
+                                                cardText = settledCard.title + ": " + settledCard.description,
+                                                intensityLevel = settledCard.level,
+                                                playerWhoAnswered = w.nickname
+                                            )
+                                        }
+                                    } else {
+                                        vm.recordCardPlayed(
+                                            gameTitle = "Leilão do Amor",
+                                            category = settledCard.rarity.label,
+                                            cardId = settledCard.id,
+                                            cardText = settledCard.title + ": " + settledCard.description,
+                                            intensityLevel = settledCard.level,
+                                            playerWhoAnswered = w.nickname
+                                        )
+                                    }
+                                }
+
+                                if (xpEarned > 0) {
+                                    if (gs != null && eventId != null) {
+                                        com.example.domain.SessionPersistence.executeIdempotentXpEffect(
+                                            context = auctionContext,
+                                            matchId = gs.matchId,
+                                            eventId = eventId,
+                                            amount = xpEarned,
+                                            operationType = "auction_settle",
+                                            applyXp = { onAddXp(it) }
+                                        )
+                                        com.example.domain.SessionPersistence.executeIdempotentGameProgressEffect(
+                                            context = auctionContext,
+                                            matchId = gs.matchId,
+                                            eventId = eventId,
+                                            gameTitle = game.title,
+                                            xpEarned = xpEarned,
+                                            operationType = "auction_settle",
+                                            applyProgress = { title, xp -> onAdvanceGameProgress(title, xp) }
+                                        )
+                                    } else {
+                                        onAddXp(xpEarned)
+                                        onAdvanceGameProgress(game.title, xpEarned)
+                                    }
+                                }
+                            } ?: run {
+                                rollNextCard(persistCheckpoint = false)
+                                currentScreen = "auction"
+                                syncAndCheckpointAuction(durable = true)
                             }
-                            rollNextCard()
-                            currentScreen = "auction"
                         },
                         onBluffForfeit = {
                             highestBidder?.let { w ->
-                                bluffsForfeitedTotal++
-                                bluffsByPlayerId[w.id] = (bluffsByPlayerId[w.id] ?: 0) + 1
-                                val hasProtection = w.specialCards.contains(SpecialCardType.PROTECTION)
-                                if (hasProtection) {
-                                    w.specialCards.remove(SpecialCardType.PROTECTION)
-                                    addLog("🛡️ ESCUDO USADO! ${w.nickname} desistiu mas não pagou multa graças ao Escudo!")
-                                    onSetSuccessMessage("Escudo te salvou da multa de blefe!")
-                                } else {
-                                    val penalty = (currentBidAmount * 0.50).roundToInt().coerceAtLeast(5)
-                                    w.coins = (w.coins - penalty).coerceAtLeast(0)
-                                    addLog("🚫 DESISTÊNCIA/BLEFE: ${w.nickname} desistiu e pagou multa de - $penalty moedas (50%)!", isAlert = true)
-                                    onSetSuccessMessage("Desistiu do leilão! Multa de $penalty moedas cobrada.")
+                                val gs = session
+                                val eventId = if (gs != null) {
+                                    pendingSettlementEventId ?: com.example.domain.SessionPersistence.auctionSettleEventId(
+                                        gs.matchId,
+                                        currentRoundNumber,
+                                        lotSequenceNumber
+                                    )
+                                } else null
+                                val alreadyApplied = eventId != null &&
+                                    com.example.domain.SessionPersistence.getEventRecord(auctionContext, eventId)
+                                        ?.snapshotState == com.example.ui.gameengine.EffectDeliveryState.CONFIRMED
+
+                                if (!alreadyApplied) {
+                                    bluffsForfeitedTotal++
+                                    bluffsByPlayerId[w.id] = (bluffsByPlayerId[w.id] ?: 0) + 1
+                                    val hasProtection = w.specialCards.contains(SpecialCardType.PROTECTION)
+                                    if (hasProtection) {
+                                        w.specialCards.remove(SpecialCardType.PROTECTION)
+                                        addLog("🛡️ ESCUDO USADO! ${w.nickname} desistiu mas não pagou multa graças ao Escudo!")
+                                        onSetSuccessMessage("Escudo te salvou da multa de blefe!")
+                                    } else {
+                                        val penalty = (currentBidAmount * 0.50).roundToInt().coerceAtLeast(5)
+                                        w.coins = (w.coins - penalty).coerceAtLeast(0)
+                                        addLog("🚫 DESISTÊNCIA/BLEFE: ${w.nickname} desistiu e pagou multa de - $penalty moedas (50%)!", isAlert = true)
+                                        onSetSuccessMessage("Desistiu do leilão! Multa de $penalty moedas cobrada.")
+                                    }
                                 }
-                                syncAuctionStatsToSession()
+                                rollNextCard(persistCheckpoint = false)
+                                currentScreen = "auction"
+                                syncAndCheckpointAuction(durable = true)
+                                if (gs != null && eventId != null) {
+                                    com.example.domain.SessionPersistence.updateEventEffectState(
+                                        context = auctionContext,
+                                        eventId = eventId,
+                                        matchId = gs.matchId,
+                                        operationType = "auction_settle",
+                                        snapshotState = com.example.ui.gameengine.EffectDeliveryState.CONFIRMED
+                                    )
+                                }
+                            } ?: run {
+                                rollNextCard(persistCheckpoint = false)
+                                currentScreen = "auction"
+                                syncAndCheckpointAuction(durable = true)
                             }
-                            rollNextCard()
-                            currentScreen = "auction"
                         }
                     )
                 }
@@ -804,6 +1177,7 @@ fun DesireAuctionGameScreen(
                             bidSuspenseMessage = "${player.nickname} fez um lance firme de $chosen moedas!"
                             addLog("🔥 ${player.nickname} deu um lance personalizado de $chosen Moedas!", isAlert = true)
                             showCustomBidModal = false
+                            syncAndCheckpointAuction(durable = false)
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = RichRose)
@@ -868,6 +1242,7 @@ fun DesireAuctionGameScreen(
                             bidSuspenseMessage = "Abertos os lances para o Desejo Secreto do Casal!"
                             addLog("🤫 Um desejo secreto do casal entrou em leilão!", isAlert = true)
                             showSecretDesireModal = false
+                            syncAndCheckpointAuction(durable = true)
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = RichRose)
