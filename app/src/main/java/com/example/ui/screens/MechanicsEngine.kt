@@ -445,7 +445,9 @@ fun MechanicsEngine(
     userProfile: UserProfile? = null,
     partnerProfile: UserProfile? = null,
     gameSession: com.example.ui.gameengine.GameSession? = null,
-    onFinishGame: ((com.example.ui.gameengine.GameStats) -> Unit)? = null
+    onFinishGame: ((com.example.ui.gameengine.GameStats) -> Unit)? = null,
+    onAdvanceGameProgressConfirmed: ((String, Int, (Boolean) -> Unit) -> Unit)? = null,
+    onAddXpDurable: ((Int) -> Boolean)? = null
 ) {
     if (game.id == "never_have_i_ever") {
         NeverHaveIEverGameScreen(
@@ -458,7 +460,9 @@ fun MechanicsEngine(
             userProfile = userProfile,
             partnerProfile = partnerProfile,
             session = gameSession,
-            onFinishGame = onFinishGame
+            onFinishGame = onFinishGame,
+            onAdvanceGameProgressConfirmed = onAdvanceGameProgressConfirmed,
+            onAddXpDurable = onAddXpDurable
         )
         return
     }
@@ -771,14 +775,25 @@ fun MechanicsEngine(
                     xpAmount = amount
                 )
             )
-            com.example.domain.SessionPersistence.executeIdempotentXpEffect(
-                context = mechanicsContext,
-                matchId = targetSession.matchId,
-                eventId = eventId,
-                amount = amount,
-                operationType = "TOD_XP_REWARD"
-            ) { xpToCredit ->
-                onAddXp(xpToCredit)
+            if (onAddXpDurable != null) {
+                com.example.domain.SessionPersistence.executeIdempotentXpEffectDurableAsync(
+                    context = mechanicsContext,
+                    matchId = targetSession.matchId,
+                    eventId = eventId,
+                    amount = amount,
+                    operationType = "TOD_XP_REWARD",
+                    applyXpDurable = onAddXpDurable
+                )
+            } else {
+                com.example.domain.SessionPersistence.executeIdempotentXpEffect(
+                    context = mechanicsContext,
+                    matchId = targetSession.matchId,
+                    eventId = eventId,
+                    amount = amount,
+                    operationType = "TOD_XP_REWARD"
+                ) { xpToCredit ->
+                    onAddXp(xpToCredit)
+                }
             }
         } else {
             onAddXp(amount)

@@ -65,7 +65,14 @@ class MainActivity : ComponentActivity() {
         val pendingClosure = com.example.domain.SessionPersistence.loadPendingTerminalClosure(this)
         if (pendingClosure != null) {
             recoveredPendingClosure = if (pendingClosure.lifecycleState == com.example.ui.gameengine.MatchLifecycleState.CLOSING) {
-                com.example.domain.SessionPersistence.completeRecoverableClosure(this, pendingClosure.matchId) ?: pendingClosure
+                when (val completed = com.example.domain.SessionPersistence.completeRecoverableClosure(
+                    context = this,
+                    matchId = pendingClosure.matchId,
+                    expectedClosureId = pendingClosure.closureId
+                )) {
+                    is com.example.domain.ClosurePersistenceResult.Persisted -> completed.record
+                    is com.example.domain.ClosurePersistenceResult.Failed -> pendingClosure
+                }
             } else {
                 pendingClosure
             }
@@ -340,18 +347,30 @@ class MainActivity : ComponentActivity() {
                                     } else null
 
                                     if (alreadyPersistedTerminal != null) {
-                                        hasCompletedCurrentMatch = true
-                                        if (alreadyPersistedTerminal.lifecycleState == com.example.ui.gameengine.MatchLifecycleState.CLOSING) {
-                                            com.example.domain.SessionPersistence.completeRecoverableClosure(this@MainActivity, alreadyPersistedTerminal.matchId)
+                                        val resolvedTerminal = if (alreadyPersistedTerminal.lifecycleState == com.example.ui.gameengine.MatchLifecycleState.CLOSING) {
+                                            when (val completeResult = com.example.domain.SessionPersistence.completeRecoverableClosure(
+                                                context = this@MainActivity,
+                                                matchId = alreadyPersistedTerminal.matchId,
+                                                expectedClosureId = alreadyPersistedTerminal.closureId
+                                            )) {
+                                                is com.example.domain.ClosurePersistenceResult.Persisted -> completeResult.record
+                                                is com.example.domain.ClosurePersistenceResult.Failed -> null
+                                            }
+                                        } else {
+                                            alreadyPersistedTerminal
                                         }
-                                        lastCompletedMatchId = alreadyPersistedTerminal.matchId
-                                        vm.recordCompletedMatchSummary(alreadyPersistedTerminal.summary)
-                                        com.example.ui.gameengine.SessionConstitution.activeSession = null
-                                        isGameplayActive = false
-                                        vm.navigateTo("SUMMARY")
+                                        if (resolvedTerminal != null) {
+                                            hasCompletedCurrentMatch = true
+                                            sessionSnapshot?.lifecycleState = com.example.ui.gameengine.MatchLifecycleState.COMPLETED
+                                            lastCompletedMatchId = resolvedTerminal.matchId
+                                            recoveredPendingClosure = resolvedTerminal
+                                            vm.recordCompletedMatchSummary(resolvedTerminal.summary)
+                                            com.example.ui.gameengine.SessionConstitution.activeSession = null
+                                            isGameplayActive = false
+                                            vm.navigateTo("SUMMARY")
+                                        }
                                     } else if (!hasCompletedCurrentMatch) {
-                                        hasCompletedCurrentMatch = true
-                                        // Sequência recuperável (3.8):
+                                        // Sequência recuperável transacional (2.2.5-R1):
                                         // 1-2. Constrói o resumo definitivo com base nos dados reais
                                         val completedSummary = com.example.domain.GameIdentityContract.buildCompletedSummary(
                                             session = sessionSnapshot,
@@ -359,24 +378,41 @@ class MainActivity : ComponentActivity() {
                                             fallbackContract = vm.activeNavigationContract.value
                                         )
                                         // 3. Persiste CLOSING + closureId + resumo ANTES de limpar a sessão ativa
-                                        val closureRecord = com.example.domain.SessionPersistence.beginRecoverableClosure(
+                                        when (val beginResult = com.example.domain.SessionPersistence.beginRecoverableClosure(
                                             context = this@MainActivity,
                                             session = sessionSnapshot,
                                             summary = completedSummary
-                                        )
-                                        // 4-5-7. Confirma COMPLETED e remove apenas a sessão ativa mantendo resumo recuperável
-                                        com.example.domain.SessionPersistence.completeRecoverableClosure(
-                                            context = this@MainActivity,
-                                            matchId = closureRecord.matchId
-                                        )
-                                        sessionSnapshot?.lifecycleState = com.example.ui.gameengine.MatchLifecycleState.COMPLETED
-                                        lastCompletedMatchId = closureRecord.matchId
-                                        recoveredPendingClosure = closureRecord.copy(lifecycleState = com.example.ui.gameengine.MatchLifecycleState.COMPLETED)
-                                        // 6. Entrega o resumo consolidado
-                                        vm.recordCompletedMatchSummary(completedSummary)
-                                        com.example.ui.gameengine.SessionConstitution.activeSession = null
-                                        isGameplayActive = false
-                                        vm.navigateTo("SUMMARY")
+                                        )) {
+                                            is com.example.domain.ClosurePersistenceResult.Failed -> {
+                                                // Commit falhou: preserva sessão ativa e NÃO avança para SUMMARY
+                                                hasCompletedCurrentMatch = false
+                                            }
+                                            is com.example.domain.ClosurePersistenceResult.Persisted -> {
+                                                // 4-5-7. Confirma COMPLETED e remove apenas a sessão ativa mantendo resumo recuperável
+                                                when (val completeResult = com.example.domain.SessionPersistence.completeRecoverableClosure(
+                                                    context = this@MainActivity,
+                                                    matchId = beginResult.record.matchId,
+                                                    expectedClosureId = beginResult.record.closureId
+                                                )) {
+                                                    is com.example.domain.ClosurePersistenceResult.Failed -> {
+                                                        // Registro CLOSING já existe com segurança; preserva sessão para retry/recuperação
+                                                        recoveredPendingClosure = beginResult.record
+                                                        hasCompletedCurrentMatch = false
+                                                    }
+                                                    is com.example.domain.ClosurePersistenceResult.Persisted -> {
+                                                        hasCompletedCurrentMatch = true
+                                                        sessionSnapshot?.lifecycleState = com.example.ui.gameengine.MatchLifecycleState.COMPLETED
+                                                        lastCompletedMatchId = completeResult.record.matchId
+                                                        recoveredPendingClosure = completeResult.record
+                                                        // 6. Entrega o resumo consolidado
+                                                        vm.recordCompletedMatchSummary(completeResult.record.summary)
+                                                        com.example.ui.gameengine.SessionConstitution.activeSession = null
+                                                        isGameplayActive = false
+                                                        vm.navigateTo("SUMMARY")
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
 
@@ -396,7 +432,11 @@ class MainActivity : ComponentActivity() {
                                             userProfile = user,
                                             partnerProfile = partner,
                                             session = activeSession,
-                                            onFinishGame = { stats -> finishCurrentMatch(stats) }
+                                            onFinishGame = { stats -> finishCurrentMatch(stats) },
+                                            onAdvanceGameProgressConfirmed = { title, xp, onResult ->
+                                                vm.advanceGameProgressConfirmed(title, xp, onResult)
+                                            },
+                                            onAddXpDurable = { amount -> vm.addXpDurable(amount) }
                                         )
                                     }
 
@@ -412,7 +452,11 @@ class MainActivity : ComponentActivity() {
                                             partnerProfile = partner,
                                             session = activeSession,
                                             onFinishGame = { stats -> finishCurrentMatch(stats) },
-                                            vm = vm
+                                            vm = vm,
+                                            onAdvanceGameProgressConfirmed = { title, xp, onResult ->
+                                                vm.advanceGameProgressConfirmed(title, xp, onResult)
+                                            },
+                                            onAddXpDurable = { amount -> vm.addXpDurable(amount) }
                                         )
                                     }
 
@@ -427,7 +471,11 @@ class MainActivity : ComponentActivity() {
                                             userProfile = user,
                                             partnerProfile = partner,
                                             gameSession = activeSession,
-                                            onFinishGame = { stats -> finishCurrentMatch(stats) }
+                                            onFinishGame = { stats -> finishCurrentMatch(stats) },
+                                            onAdvanceGameProgressConfirmed = { title, xp, onResult ->
+                                                vm.advanceGameProgressConfirmed(title, xp, onResult)
+                                            },
+                                            onAddXpDurable = { amount -> vm.addXpDurable(amount) }
                                         )
                                     }
                                 }
@@ -505,13 +553,13 @@ class MainActivity : ComponentActivity() {
                                             ?: recoveredPendingClosure?.matchId
                                             ?: "summary_${completedSummary?.gameId.orEmpty()}_${completedSummary?.durationSeconds ?: 0L}"
                                         val bonusEventId = com.example.domain.SessionPersistence.memoryBonusEventId(bonusMatchId)
-                                        com.example.domain.SessionPersistence.executeIdempotentXpEffect(
+                                        com.example.domain.SessionPersistence.executeIdempotentXpEffectDurableAsync(
                                             context = this@MainActivity,
                                             matchId = bonusMatchId,
                                             eventId = bonusEventId,
                                             amount = 150,
                                             operationType = "memory_bonus",
-                                            applyXp = { amount -> vm.addXp(amount) }
+                                            applyXpDurable = { amount -> vm.addXpDurable(amount) }
                                         )
                                     },
                                     onPlayAgain = {

@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.MatchResumeEnginesUiSprint225Test" tests="6" skipped="0" failures="0" errors="0" timestamp="2026-12-21T13:38:01.867Z" hostname="localhost" time="1.327">
+  <properties/>
+  <testcase name="mechanicsEngine_coldStartResumeInRoundSummary_doesNotDuplicateTurnOrXp" classname="com.example.MatchResumeEnginesUiSprint225Test" time="0.348"/>
+  <testcase name="inProcessPauseAndResume_neverHaveIEver_preservesExactStateViaDisposableCheckpoint" classname="com.example.MatchResumeEnginesUiSprint225Test" time="0.159"/>
+  <testcase name="mechanicsEngine_coldStartResumeInPlayerAction_preservesPausedTimerAndCompletesWithoutNpe" classname="com.example.MatchResumeEnginesUiSprint225Test" time="0.294"/>
+  <testcase name="neverHaveIEver_coldStartResume_preservesQuestionWithoutRedrawAndCompletesPendingConsequenceOnce" classname="com.example.MatchResumeEnginesUiSprint225Test" time="0.213"/>
+  <testcase name="desireAuction_coldStartResumeInBluffResolve_preservesCoinsSpentPowersAndSettlesIdempotently" classname="com.example.MatchResumeEnginesUiSprint225Test" time="0.238"/>
+  <testcase name="memoryBonusEvent_andUnstartedSessionPolicy_enforceIdempotencyAndZeroOrphans" classname="com.example.MatchResumeEnginesUiSprint225Test" time="0.067"/>
+  <system-out><![CDATA[[LGD SOUND HOOK] Trigggering audio cue: lgd_reward_claimed (Triggered upon earning XP/achievement rewards)
+]]></system-out>
+  <system-err><![CDATA[java.lang.IllegalStateException: play() called on uninitialized AudioTrack.
+	at android.media.AudioTrack.play(AudioTrack.java:2992)
+	at java.base/jdk.internal.reflect.DirectMethodHandleAccessor.invoke(DirectMethodHandleAccessor.java:103)
+	at org.robolectric.util.ReflectionHelpers.callInstanceMethod(ReflectionHelpers.java:383)
+	at org.robolectric.internal.bytecode.ShadowImpl.directlyOn(ShadowImpl.java:50)
+	at org.robolectric.shadow.api.Shadow.directlyOn(Shadow.java:61)
+	at org.robolectric.shadows.ShadowAudioTrack.play(ShadowAudioTrack.java:475)
+	at android.media.AudioTrack.play(AudioTrack.java)
+	at com.example.ui.immersion.AmbientSoundEngine$playSfx$1.invokeSuspend(AmbientSoundEngine.kt:282)
+	at kotlin.coroutines.jvm.internal.BaseContinuationImpl.resumeWith(ContinuationImpl.kt:33)
+	at kotlinx.coroutines.DispatchedTask.run(DispatchedTask.kt:100)
+	at kotlinx.coroutines.scheduling.CoroutineScheduler.runSafely(CoroutineScheduler.kt:586)
+	at kotlinx.coroutines.scheduling.CoroutineScheduler$Worker.executeTask(CoroutineScheduler.kt:829)
+	at kotlinx.coroutines.scheduling.CoroutineScheduler$Worker.runWorker(CoroutineScheduler.kt:717)
+	at kotlinx.coroutines.scheduling.CoroutineScheduler$Worker.run(CoroutineScheduler.kt:704)
+]]></system-err>
+</testsuite>

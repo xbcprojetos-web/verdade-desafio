@@ -12,6 +12,10 @@ interface IPlayerProfileStorage {
     fun saveProfile(profile: PlayerProfile)
     fun getStatistics(): PlayerStatistics
     fun saveStatistics(stats: PlayerStatistics)
+    fun saveStatisticsDurable(stats: PlayerStatistics): Boolean {
+        saveStatistics(stats)
+        return true
+    }
     fun getPreferences(): PlayerPreferences
     fun savePreferences(preferences: PlayerPreferences)
     fun isProfileCreated(): Boolean
@@ -26,6 +30,12 @@ class PlayerProfileStorage(context: Context) : IPlayerProfileStorage {
     private val prefs: SharedPreferences = context.getSharedPreferences("player_profile_prefs", Context.MODE_PRIVATE)
 
     companion object {
+        /**
+         * Hook interno para injeção controlada de falha de commit em testes de persistência.
+         * Em produção executa exclusivamente `editor.commit()`.
+         */
+        internal var commitExecutorHook: ((SharedPreferences.Editor) -> Boolean)? = null
+
         private const val KEY_PROFILE_EXISTS = "key_profile_exists"
         private const val KEY_ID = "key_id"
         private const val KEY_DISPLAY_NAME = "key_display_name"
@@ -119,6 +129,23 @@ class PlayerProfileStorage(context: Context) : IPlayerProfileStorage {
             putString(KEY_FAVORITE_MODE, stats.favoriteMode)
             putString(KEY_FAVORITE_PACK, stats.favoritePack)
             apply()
+        }
+    }
+
+    override fun saveStatisticsDurable(stats: PlayerStatistics): Boolean {
+        val editor = prefs.edit()
+            .putInt(KEY_XP, stats.xp)
+            .putInt(KEY_LEVEL, stats.level)
+            .putInt(KEY_CURRENT_STREAK, stats.currentStreak)
+            .putInt(KEY_TOTAL_MATCHES, stats.totalMatches)
+            .putInt(KEY_ACHIEVEMENTS_UNLOCKED, stats.achievementsUnlocked)
+            .putString(KEY_FAVORITE_MODE, stats.favoriteMode)
+            .putString(KEY_FAVORITE_PACK, stats.favoritePack)
+        val hook = commitExecutorHook
+        return try {
+            if (hook != null) hook.invoke(editor) else editor.commit()
+        } catch (_: Exception) {
+            false
         }
     }
 

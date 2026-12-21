@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.example.domain.CanonicalGameId
 import com.example.domain.CanonicalPackId
+import com.example.domain.ClosurePersistenceResult
 import com.example.domain.GameIdentityContract
 import com.example.domain.LedgerEventRecord
 import com.example.domain.MatchNavigationContract
@@ -631,7 +632,9 @@ class MatchPersistenceContractSprint225Test {
             nowMillis = 340_000L
         )
 
-        val closureRecord = SessionPersistence.beginRecoverableClosure(context, session, summary)
+        val beginResult = SessionPersistence.beginRecoverableClosure(context, session, summary)
+        assertTrue(beginResult is ClosurePersistenceResult.Persisted)
+        val closureRecord = (beginResult as ClosurePersistenceResult.Persisted).record
         assertEquals(MatchLifecycleState.CLOSING, closureRecord.lifecycleState)
         assertEquals(MatchLifecycleState.CLOSING, session.lifecycleState)
         assertNull("loadActiveGameSession não deve retomar partida em CLOSING", SessionPersistence.loadActiveGameSession(context))
@@ -650,9 +653,10 @@ class MatchPersistenceContractSprint225Test {
         assertEquals(summary.playerStandings.size, pending.summary.playerStandings.size)
         assertEquals(summary.truthOrDareStats, pending.summary.truthOrDareStats)
 
-        val completed = SessionPersistence.completeRecoverableClosure(context, pending.matchId)
-        assertNotNull(completed)
-        assertEquals(MatchLifecycleState.COMPLETED, completed!!.lifecycleState)
+        val completeResult = SessionPersistence.completeRecoverableClosure(context, pending.matchId, expectedClosureId = pending.closureId)
+        assertTrue(completeResult is ClosurePersistenceResult.Persisted)
+        val completed = (completeResult as ClosurePersistenceResult.Persisted).record
+        assertEquals(MatchLifecycleState.COMPLETED, completed.lifecycleState)
         assertNotNull(SessionPersistence.loadPendingTerminalClosure(context))
 
         SessionPersistence.acknowledgeTerminalSummary(context, session.matchId)

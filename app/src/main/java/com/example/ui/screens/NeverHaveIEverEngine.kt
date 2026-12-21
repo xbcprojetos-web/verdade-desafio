@@ -68,7 +68,9 @@ fun NeverHaveIEverGameScreen(
     userProfile: UserProfile? = null,
     partnerProfile: UserProfile? = null,
     session: com.example.ui.gameengine.GameSession? = null,
-    onFinishGame: ((com.example.ui.gameengine.GameStats) -> Unit)? = null
+    onFinishGame: ((com.example.ui.gameengine.GameStats) -> Unit)? = null,
+    onAdvanceGameProgressConfirmed: ((String, Int, (Boolean) -> Unit) -> Unit)? = null,
+    onAddXpDurable: ((Int) -> Boolean)? = null
 ) {
     val coroutineScope = rememberCoroutineScope()
     val nhieContext = androidx.compose.ui.platform.LocalContext.current
@@ -252,14 +254,25 @@ fun NeverHaveIEverGameScreen(
                 matchXpEarned += amount
                 session.recordXpEarned(amount)
             }
-            com.example.domain.SessionPersistence.executeIdempotentXpEffect(
-                context = nhieContext,
-                matchId = session.matchId,
-                eventId = eventId,
-                amount = amount,
-                operationType = "nhie_answer",
-                applyXp = { onAddXp(it) }
-            )
+            if (onAddXpDurable != null) {
+                com.example.domain.SessionPersistence.executeIdempotentXpEffectDurableAsync(
+                    context = nhieContext,
+                    matchId = session.matchId,
+                    eventId = eventId,
+                    amount = amount,
+                    operationType = "nhie_answer",
+                    applyXpDurable = onAddXpDurable
+                )
+            } else {
+                com.example.domain.SessionPersistence.executeIdempotentXpEffect(
+                    context = nhieContext,
+                    matchId = session.matchId,
+                    eventId = eventId,
+                    amount = amount,
+                    operationType = "nhie_answer",
+                    applyXp = { onAddXp(it) }
+                )
+            }
         } else {
             onAddXp(amount)
             matchXpEarned += amount
@@ -357,15 +370,28 @@ fun NeverHaveIEverGameScreen(
             val stats = buildNhieGameStats()
             if (stats.actionsCompleted > 0 && stats.xpEarned > 0) {
                 if (session != null) {
-                    com.example.domain.SessionPersistence.executeIdempotentGameProgressEffect(
-                        context = nhieContext,
-                        matchId = session.matchId,
-                        eventId = com.example.domain.SessionPersistence.closureEventId(session.matchId),
-                        gameTitle = game.title,
-                        xpEarned = stats.xpEarned,
-                        operationType = "closure",
-                        applyProgress = { title, xp -> onAdvanceGameProgress(title, xp) }
-                    )
+                    val closureEvtId = com.example.domain.SessionPersistence.closureEventId(session.matchId)
+                    if (onAdvanceGameProgressConfirmed != null) {
+                        com.example.domain.SessionPersistence.executeIdempotentGameProgressEffectAsync(
+                            context = nhieContext,
+                            matchId = session.matchId,
+                            eventId = closureEvtId,
+                            gameTitle = game.title,
+                            xpEarned = stats.xpEarned,
+                            operationType = "closure",
+                            dispatchProgress = onAdvanceGameProgressConfirmed
+                        )
+                    } else {
+                        com.example.domain.SessionPersistence.executeIdempotentGameProgressEffect(
+                            context = nhieContext,
+                            matchId = session.matchId,
+                            eventId = closureEvtId,
+                            gameTitle = game.title,
+                            xpEarned = stats.xpEarned,
+                            operationType = "closure",
+                            applyProgress = { title, xp -> onAdvanceGameProgress(title, xp) }
+                        )
+                    }
                 } else {
                     onAdvanceGameProgress(game.title, stats.xpEarned)
                 }

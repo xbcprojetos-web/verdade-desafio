@@ -80,6 +80,46 @@ class RelationshipViewModel(application: Application) : AndroidViewModel(applica
         }
     }
 
+    /**
+     * Registra histórico de carta no Room e só emite confirmação real via [onResult]
+     * após a conclusão efetiva da gravação `suspend` em Dispatchers.IO.
+     */
+    fun recordCardPlayedConfirmed(
+        gameTitle: String,
+        category: String,
+        cardId: String = "",
+        cardText: String,
+        intensityLevel: Int = 1,
+        participantNames: String = "",
+        playerWhoAnswered: String = "",
+        targetPlayer: String = "",
+        completed: Boolean = true,
+        onResult: (Boolean) -> Unit
+    ) {
+        viewModelScope.launch {
+            val succeeded = try {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    repository.recordGameHistory(
+                        gameTitle = gameTitle,
+                        category = category,
+                        cardId = cardId,
+                        cardText = cardText,
+                        intensityLevel = intensityLevel,
+                        participantNames = participantNames,
+                        playerWhoAnswered = playerWhoAnswered,
+                        targetPlayer = targetPlayer,
+                        completed = completed
+                    )
+                }
+                true
+            } catch (e: Exception) {
+                Log.e("RelationshipViewModel", "Falha ao confirmar histórico de carta no Room", e)
+                false
+            }
+            onResult(succeeded)
+        }
+    }
+
     fun updateSafetyFilters(
         maxIntensityLevel: Int,
         allowNsfw: Boolean,
@@ -191,6 +231,29 @@ class RelationshipViewModel(application: Application) : AndroidViewModel(applica
         }
     }
 
+    /**
+     * Atualiza progresso de jogo no Room e só emite confirmação real via [onResult]
+     * após a conclusão efetiva da operação `suspend` em Dispatchers.IO.
+     */
+    fun advanceGameProgressConfirmed(
+        gameTitle: String,
+        xpEarned: Int,
+        onResult: (Boolean) -> Unit
+    ) {
+        viewModelScope.launch {
+            val succeeded = try {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    repository.advanceGameLevelProgress(gameTitle, xpEarned)
+                }
+                true
+            } catch (e: Exception) {
+                Log.e("RelationshipViewModel", "Falha ao confirmar progresso no Room", e)
+                false
+            }
+            onResult(succeeded)
+        }
+    }
+
     // Game XP & Levels
     val playerXp = MutableStateFlow(500)
     val isPremiumUser = MutableStateFlow(false)
@@ -235,8 +298,24 @@ class RelationshipViewModel(application: Application) : AndroidViewModel(applica
     }
 
     fun addXp(amount: Int) {
-        playerXp.value = playerXp.value + amount
+        playerXp.update { it + amount }
         com.example.domain.profile.PlayerProfileManager.addXp(amount)
+    }
+
+    /**
+     * Aplica XP global com confirmação durável via PlayerProfileManager.addXpDurable.
+     * Só incrementa playerXp em memória quando o commit durável é confirmado.
+     */
+    fun addXpDurable(amount: Int): Boolean {
+        if (amount <= 0) return false
+        val committed = com.example.domain.profile.PlayerProfileManager.addXpDurable(
+            amount = amount,
+            context = getApplication()
+        )
+        if (committed) {
+            playerXp.update { it + amount }
+        }
+        return committed
     }
 
     fun updateProfiles(uName: String, uNick: String, pName: String, pNick: String, sim: Boolean) {

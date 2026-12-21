@@ -97,6 +97,11 @@ data class TerminalClosureRecord(
     val updatedAtMillis: Long = System.currentTimeMillis()
 )
 
+sealed class ClosurePersistenceResult {
+    data class Persisted(val record: TerminalClosureRecord) : ClosurePersistenceResult()
+    data class Failed(val reason: String, val throwable: Throwable? = null) : ClosurePersistenceResult()
+}
+
 object SessionSnapshotValidator {
     fun validateAndBuildSession(
         root: JSONObject,
@@ -828,12 +833,16 @@ object SessionPersistence {
     // SERIALIZAÇÃO IMUTÁVEL NA ORIGEM (SCHEMA V2)
     // -------------------------------------------------------------------------
 
-    fun serializeActiveGameSession(session: GameSession, sequenceNumber: Long = checkpointSequence.get()): String {
+    fun serializeActiveGameSession(
+        session: GameSession,
+        sequenceNumber: Long = checkpointSequence.get(),
+        lifecycleStateOverride: MatchLifecycleState? = null
+    ): String {
         val root = JSONObject()
         root.put("schemaVersion", SCHEMA_VERSION)
         root.put("checkpointSeq", sequenceNumber)
         root.put("matchId", session.matchId)
-        root.put("lifecycleState", session.lifecycleState.name)
+        root.put("lifecycleState", (lifecycleStateOverride ?: session.lifecycleState).name)
         root.put("closureId", session.closureId)
         root.put("isFinished", session.isFinished)
 
@@ -1622,6 +1631,362 @@ object SessionPersistence {
         }
     }
 
+    // =========================================================================
+    // MICRO-SPRINT 2.2.5-R1 — CONFIRMAÇÃO REAL DE DESTINO (XP DURÁVEL E ROOM)
+    // =========================================================================
+
+    private fun runDurableXpOnWorker(
+        appContext: Context,
+        matchId: String,
+        eventId: String,
+        amount: Int,
+        operationType: String,
+        applyXpDurable: (Int) -> Boolean
+    ): EffectDeliveryState {
+        val prefs = activePrefs(appContext)
+        val map = readLedgerMapInternal(prefs)
+        val existing = map[eventId]
+        val currentState = existing?.xpState ?: EffectDeliveryState.PENDING
+
+        return when (currentState) {
+            EffectDeliveryState.CONFIRMED -> EffectDeliveryState.CONFIRMED
+            EffectDeliveryState.DISPATCHED_UNCONFIRMED, EffectDeliveryState.INDETERMINATE -> {
+                val base = existing ?: LedgerEventRecord(eventId = eventId, matchId = matchId, operationType = operationType)
+                map[eventId] = base.copy(
+                    xpState = EffectDeliveryState.INDETERMINATE,
+                    xpAmount = amount,
+                    updatedAtMillis = System.currentTimeMillis()
+                )
+                writeLedgerMapInternal(prefs, map)
+                EffectDeliveryState.INDETERMINATE
+            }
+            EffectDeliveryState.PENDING, EffectDeliveryState.NOT_APPLICABLE -> {
+                val base = existing ?: LedgerEventRecord(eventId = eventId, matchId = matchId, operationType = operationType)
+                map[eventId] = base.copy(
+                    xpState = EffectDeliveryState.DISPATCHED_UNCONFIRMED,
+                    xpAmount = amount,
+                    updatedAtMillis = System.currentTimeMillis()
+                )
+                if (!writeLedgerMapInternal(prefs, map)) {
+                    recordFailure(
+                        "executeIdempotentXpEffectDurable",
+                        0L,
+                        "Falha ao persistir DISPATCHED_UNCONFIRMED antes do commit de XP"
+                    )
+                    return EffectDeliveryState.PENDING
+                }
+
+                val committed = try {
+                    applyXpDurable(amount)
+                } catch (e: Exception) {
+                    recordFailure("executeIdempotentXpEffectDurable", 0L, e.message ?: "Exceção ao commitar XP durável", e)
+                    false
+                }
+
+                if (committed) {
+                    val refreshed = readLedgerMapInternal(prefs)
+                    val cur = refreshed[eventId] ?: base
+                    refreshed[eventId] = cur.copy(
+                        xpState = EffectDeliveryState.CONFIRMED,
+                        xpAmount = amount,
+                        updatedAtMillis = System.currentTimeMillis()
+                    )
+                    if (writeLedgerMapInternal(prefs, refreshed)) {
+                        EffectDeliveryState.CONFIRMED
+                    } else {
+                        recordFailure(
+                            "executeIdempotentXpEffectDurable",
+                            0L,
+                            "XP commitado no destino, mas falha ao confirmar CONFIRMED no ledger"
+                        )
+                        EffectDeliveryState.DISPATCHED_UNCONFIRMED
+                    }
+                } else {
+                    recordFailure(
+                        "executeIdempotentXpEffectDurable",
+                        0L,
+                        "Commit durável de XP retornou false; evento não promovido para CONFIRMED"
+                    )
+                    val refreshed = readLedgerMapInternal(prefs)
+                    val cur = refreshed[eventId] ?: base
+                    refreshed[eventId] = cur.copy(
+                        xpState = EffectDeliveryState.INDETERMINATE,
+                        xpAmount = amount,
+                        updatedAtMillis = System.currentTimeMillis()
+                    )
+                    writeLedgerMapInternal(prefs, refreshed)
+                    EffectDeliveryState.INDETERMINATE
+                }
+            }
+        }
+    }
+
+    /**
+     * Executa crédito de XP global durável fora da Main Thread (no worker sequencial),
+     * promovendo o evento no ledger para CONFIRMED somente quando [applyXpDurable] retorna true.
+     */
+    fun executeIdempotentXpEffectDurable(
+        context: Context,
+        matchId: String,
+        eventId: String,
+        amount: Int,
+        operationType: String,
+        applyXpDurable: (Int) -> Boolean
+    ): EffectDeliveryState {
+        if (amount <= 0) return EffectDeliveryState.NOT_APPLICABLE
+        val appContext = context.applicationContext
+        return try {
+            persistenceExecutor.submit<EffectDeliveryState> {
+                runDurableXpOnWorker(appContext, matchId, eventId, amount, operationType, applyXpDurable)
+            }.get(3000L, TimeUnit.MILLISECONDS)
+        } catch (e: Exception) {
+            recordFailure("executeIdempotentXpEffectDurable", 0L, e.message ?: "Timeout/erro executando XP durável", e)
+            EffectDeliveryState.INDETERMINATE
+        }
+    }
+
+    /**
+     * Versão não bloqueante para a UI: enfileira a execução durável de XP no worker fora da Main Thread.
+     */
+    fun executeIdempotentXpEffectDurableAsync(
+        context: Context,
+        matchId: String,
+        eventId: String,
+        amount: Int,
+        operationType: String,
+        onCompleted: ((EffectDeliveryState) -> Unit)? = null,
+        applyXpDurable: (Int) -> Boolean
+    ) {
+        if (amount <= 0) {
+            onCompleted?.invoke(EffectDeliveryState.NOT_APPLICABLE)
+            return
+        }
+        val appContext = context.applicationContext
+        persistenceExecutor.execute {
+            val state = try {
+                runDurableXpOnWorker(appContext, matchId, eventId, amount, operationType, applyXpDurable)
+            } catch (e: Exception) {
+                recordFailure("executeIdempotentXpEffectDurableAsync", 0L, e.message ?: "Erro executando XP durável assíncrono", e)
+                EffectDeliveryState.INDETERMINATE
+            }
+            onCompleted?.invoke(state)
+        }
+    }
+
+    /**
+     * Executa registro de histórico no Room com confirmação real assíncrona.
+     * - Grava DISPATCHED_UNCONFIRMED antes de disparar o Room.
+     * - Retorna DISPATCHED_UNCONFIRMED imediatamente enquanto a operação está em voo.
+     * - Promove para CONFIRMED somente quando [dispatchRoomRecord] aciona `onResult(true)`.
+     * - Em caso de falha (`onResult(false)` ou exceção), grava INDETERMINATE e registra falha.
+     */
+    fun executeIdempotentRoomHistoryEffectAsync(
+        context: Context,
+        matchId: String,
+        eventId: String,
+        operationType: String,
+        onStateUpdated: ((EffectDeliveryState) -> Unit)? = null,
+        dispatchRoomRecord: (onResult: (Boolean) -> Unit) -> Unit
+    ): EffectDeliveryState {
+        val appContext = context.applicationContext
+        val preDispatchState = try {
+            persistenceExecutor.submit<EffectDeliveryState> {
+                val prefs = activePrefs(appContext)
+                val map = readLedgerMapInternal(prefs)
+                val existing = map[eventId]
+                val current = existing?.roomHistoryState ?: EffectDeliveryState.PENDING
+                when (current) {
+                    EffectDeliveryState.CONFIRMED -> EffectDeliveryState.CONFIRMED
+                    EffectDeliveryState.DISPATCHED_UNCONFIRMED, EffectDeliveryState.INDETERMINATE -> {
+                        val base = existing ?: LedgerEventRecord(eventId = eventId, matchId = matchId, operationType = operationType)
+                        map[eventId] = base.copy(
+                            roomHistoryState = EffectDeliveryState.INDETERMINATE,
+                            updatedAtMillis = System.currentTimeMillis()
+                        )
+                        writeLedgerMapInternal(prefs, map)
+                        EffectDeliveryState.INDETERMINATE
+                    }
+                    EffectDeliveryState.PENDING, EffectDeliveryState.NOT_APPLICABLE -> {
+                        val base = existing ?: LedgerEventRecord(eventId = eventId, matchId = matchId, operationType = operationType)
+                        map[eventId] = base.copy(
+                            roomHistoryState = EffectDeliveryState.DISPATCHED_UNCONFIRMED,
+                            updatedAtMillis = System.currentTimeMillis()
+                        )
+                        if (writeLedgerMapInternal(prefs, map)) {
+                            EffectDeliveryState.DISPATCHED_UNCONFIRMED
+                        } else {
+                            recordFailure("executeIdempotentRoomHistoryEffectAsync", 0L, "Falha ao gravar DISPATCHED_UNCONFIRMED no ledger")
+                            EffectDeliveryState.PENDING
+                        }
+                    }
+                }
+            }.get(3000L, TimeUnit.MILLISECONDS)
+        } catch (e: Exception) {
+            recordFailure("executeIdempotentRoomHistoryEffectAsync", 0L, e.message ?: "Erro preparando ledger Room", e)
+            return EffectDeliveryState.INDETERMINATE
+        }
+
+        if (preDispatchState != EffectDeliveryState.DISPATCHED_UNCONFIRMED) {
+            onStateUpdated?.invoke(preDispatchState)
+            return preDispatchState
+        }
+
+        val settled = java.util.concurrent.atomic.AtomicBoolean(false)
+        try {
+            dispatchRoomRecord { succeeded ->
+                if (!settled.compareAndSet(false, true)) return@dispatchRoomRecord
+                persistenceExecutor.execute {
+                    val finalState = if (succeeded) {
+                        EffectDeliveryState.CONFIRMED
+                    } else {
+                        recordFailure("executeIdempotentRoomHistoryEffectAsync", 0L, "Gravação de histórico no Room retornou falha")
+                        EffectDeliveryState.INDETERMINATE
+                    }
+                    val prefs = activePrefs(appContext)
+                    val map = readLedgerMapInternal(prefs)
+                    val cur = map[eventId] ?: LedgerEventRecord(eventId = eventId, matchId = matchId, operationType = operationType)
+                    map[eventId] = cur.copy(
+                        roomHistoryState = finalState,
+                        updatedAtMillis = System.currentTimeMillis()
+                    )
+                    val committed = writeLedgerMapInternal(prefs, map)
+                    val reportedState = if (committed) finalState else {
+                        recordFailure("executeIdempotentRoomHistoryEffectAsync", 0L, "Falha ao persistir estado final $finalState no ledger")
+                        EffectDeliveryState.DISPATCHED_UNCONFIRMED
+                    }
+                    onStateUpdated?.invoke(reportedState)
+                }
+            }
+            return EffectDeliveryState.DISPATCHED_UNCONFIRMED
+        } catch (e: Exception) {
+            settled.set(true)
+            recordFailure("executeIdempotentRoomHistoryEffectAsync", 0L, e.message ?: "Exceção ao disparar histórico Room", e)
+            updateEventEffectState(
+                context = appContext,
+                eventId = eventId,
+                matchId = matchId,
+                operationType = operationType,
+                roomHistoryState = EffectDeliveryState.INDETERMINATE
+            )
+            onStateUpdated?.invoke(EffectDeliveryState.INDETERMINATE)
+            return EffectDeliveryState.INDETERMINATE
+        }
+    }
+
+    /**
+     * Executa atualização de progresso no Room com confirmação real assíncrona.
+     * - Grava DISPATCHED_UNCONFIRMED antes de disparar o Room.
+     * - Retorna DISPATCHED_UNCONFIRMED imediatamente enquanto a operação está em voo.
+     * - Promove para CONFIRMED somente quando [dispatchProgress] aciona `onResult(true)`.
+     * - Em caso de falha (`onResult(false)` ou exceção), grava INDETERMINATE e registra falha.
+     */
+    fun executeIdempotentGameProgressEffectAsync(
+        context: Context,
+        matchId: String,
+        eventId: String,
+        gameTitle: String,
+        xpEarned: Int,
+        operationType: String,
+        onStateUpdated: ((EffectDeliveryState) -> Unit)? = null,
+        dispatchProgress: (String, Int, (Boolean) -> Unit) -> Unit
+    ): EffectDeliveryState {
+        if (xpEarned <= 0 || gameTitle.isBlank()) {
+            onStateUpdated?.invoke(EffectDeliveryState.NOT_APPLICABLE)
+            return EffectDeliveryState.NOT_APPLICABLE
+        }
+        val appContext = context.applicationContext
+        val preDispatchState = try {
+            persistenceExecutor.submit<EffectDeliveryState> {
+                val prefs = activePrefs(appContext)
+                val map = readLedgerMapInternal(prefs)
+                val existing = map[eventId]
+                val current = existing?.gameProgressState ?: EffectDeliveryState.PENDING
+                when (current) {
+                    EffectDeliveryState.CONFIRMED -> EffectDeliveryState.CONFIRMED
+                    EffectDeliveryState.DISPATCHED_UNCONFIRMED, EffectDeliveryState.INDETERMINATE -> {
+                        val base = existing ?: LedgerEventRecord(eventId = eventId, matchId = matchId, operationType = operationType)
+                        map[eventId] = base.copy(
+                            gameProgressState = EffectDeliveryState.INDETERMINATE,
+                            gameProgressTitle = gameTitle,
+                            gameProgressXp = xpEarned,
+                            updatedAtMillis = System.currentTimeMillis()
+                        )
+                        writeLedgerMapInternal(prefs, map)
+                        EffectDeliveryState.INDETERMINATE
+                    }
+                    EffectDeliveryState.PENDING, EffectDeliveryState.NOT_APPLICABLE -> {
+                        val base = existing ?: LedgerEventRecord(eventId = eventId, matchId = matchId, operationType = operationType)
+                        map[eventId] = base.copy(
+                            gameProgressState = EffectDeliveryState.DISPATCHED_UNCONFIRMED,
+                            gameProgressTitle = gameTitle,
+                            gameProgressXp = xpEarned,
+                            updatedAtMillis = System.currentTimeMillis()
+                        )
+                        if (writeLedgerMapInternal(prefs, map)) {
+                            EffectDeliveryState.DISPATCHED_UNCONFIRMED
+                        } else {
+                            recordFailure("executeIdempotentGameProgressEffectAsync", 0L, "Falha ao gravar DISPATCHED_UNCONFIRMED no ledger")
+                            EffectDeliveryState.PENDING
+                        }
+                    }
+                }
+            }.get(3000L, TimeUnit.MILLISECONDS)
+        } catch (e: Exception) {
+            recordFailure("executeIdempotentGameProgressEffectAsync", 0L, e.message ?: "Erro preparando ledger de progresso", e)
+            return EffectDeliveryState.INDETERMINATE
+        }
+
+        if (preDispatchState != EffectDeliveryState.DISPATCHED_UNCONFIRMED) {
+            onStateUpdated?.invoke(preDispatchState)
+            return preDispatchState
+        }
+
+        val settled = java.util.concurrent.atomic.AtomicBoolean(false)
+        try {
+            dispatchProgress(gameTitle, xpEarned) { succeeded ->
+                if (!settled.compareAndSet(false, true)) return@dispatchProgress
+                persistenceExecutor.execute {
+                    val finalState = if (succeeded) {
+                        EffectDeliveryState.CONFIRMED
+                    } else {
+                        recordFailure("executeIdempotentGameProgressEffectAsync", 0L, "Gravação de progresso no Room retornou falha")
+                        EffectDeliveryState.INDETERMINATE
+                    }
+                    val prefs = activePrefs(appContext)
+                    val map = readLedgerMapInternal(prefs)
+                    val cur = map[eventId] ?: LedgerEventRecord(eventId = eventId, matchId = matchId, operationType = operationType)
+                    map[eventId] = cur.copy(
+                        gameProgressState = finalState,
+                        gameProgressTitle = gameTitle,
+                        gameProgressXp = xpEarned,
+                        updatedAtMillis = System.currentTimeMillis()
+                    )
+                    val committed = writeLedgerMapInternal(prefs, map)
+                    val reportedState = if (committed) finalState else {
+                        recordFailure("executeIdempotentGameProgressEffectAsync", 0L, "Falha ao persistir estado final $finalState no ledger")
+                        EffectDeliveryState.DISPATCHED_UNCONFIRMED
+                    }
+                    onStateUpdated?.invoke(reportedState)
+                }
+            }
+            return EffectDeliveryState.DISPATCHED_UNCONFIRMED
+        } catch (e: Exception) {
+            settled.set(true)
+            recordFailure("executeIdempotentGameProgressEffectAsync", 0L, e.message ?: "Exceção ao disparar progresso Room", e)
+            updateEventEffectState(
+                context = appContext,
+                eventId = eventId,
+                matchId = matchId,
+                operationType = operationType,
+                gameProgressState = EffectDeliveryState.INDETERMINATE,
+                gameProgressTitle = gameTitle,
+                gameProgressXp = xpEarned
+            )
+            onStateUpdated?.invoke(EffectDeliveryState.INDETERMINATE)
+            return EffectDeliveryState.INDETERMINATE
+        }
+    }
+
     /**
      * Na reabertura/recarga, classifica explicitamente eventos confirmados, pendentes e indeterminados.
      * Qualquer efeito em DISPATCHED_UNCONFIRMED de um processo interrompido passa a INDETERMINATE.
@@ -1929,99 +2294,158 @@ object SessionPersistence {
     }
 
     /**
-     * Passo 3 do encerramento recuperável: persiste CLOSING, closureId e o resumo ANTES de limpar a sessão ativa.
+     * Passo 3 do encerramento recuperável (transacional):
+     * - NÃO muta `session.lifecycleState` antes da confirmação durável do commit.
+     * - Persiste CLOSING, closureId e o resumo ANTES de alterar qualquer estado ou registrar no ledger.
+     * - Se `commitDurable()` retornar false ou lançar exceção, retorna `ClosurePersistenceResult.Failed`,
+     *   preservando a sessão ativa intacta e retomável.
      */
     fun beginRecoverableClosure(
         context: Context,
         session: GameSession?,
         summary: CompletedMatchSummary
-    ): TerminalClosureRecord {
-        val matchId = session?.matchId ?: UUID.randomUUID().toString()
+    ): ClosurePersistenceResult {
+        val matchId = session?.matchId?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
         val closureId = closureEventId(matchId)
-        session?.lifecycleState = MatchLifecycleState.CLOSING
         val seq = nextSequence(context)
-        val activeClosingJson = session?.let { serializeActiveGameSession(it, seq) }
+        val activeClosingJson = session?.let {
+            serializeActiveGameSession(
+                session = it,
+                sequenceNumber = seq,
+                lifecycleStateOverride = MatchLifecycleState.CLOSING
+            )
+        }
         val appContext = context.applicationContext
 
-        return persistenceExecutor.submit<TerminalClosureRecord> {
-            val prefs = activePrefs(appContext)
-            val existingTerminal = loadTerminalClosureInternal(prefs)
-            if (existingTerminal != null && existingTerminal.matchId == matchId) {
-                return@submit existingTerminal
-            }
+        return try {
+            persistenceExecutor.submit<ClosurePersistenceResult> {
+                val prefs = activePrefs(appContext)
+                val existingTerminal = loadTerminalClosureInternal(prefs)
+                if (existingTerminal != null && existingTerminal.matchId == matchId && existingTerminal.closureId.isNotBlank()) {
+                    session?.lifecycleState = existingTerminal.lifecycleState
+                    return@submit ClosurePersistenceResult.Persisted(existingTerminal)
+                }
 
-            val record = TerminalClosureRecord(
-                matchId = matchId,
-                closureId = closureId,
-                lifecycleState = MatchLifecycleState.CLOSING,
-                summary = summary,
-                updatedAtMillis = System.currentTimeMillis()
-            )
-            val terminalObj = JSONObject().apply {
-                put("matchId", record.matchId)
-                put("closureId", record.closureId)
-                put("lifecycleState", record.lifecycleState.name)
-                put("updatedAtMillis", record.updatedAtMillis)
-                put("summary", serializeCompletedSummary(record.summary))
-            }
-
-            val closedIds = readClosedMatchIdsInternal(prefs)
-            closedIds.add(matchId)
-            val closedArr = JSONArray().apply { closedIds.toList().takeLast(50).forEach { put(it) } }
-
-            val editor = prefs.edit()
-                .putString(KEY_TERMINAL_CLOSURE_JSON, terminalObj.toString())
-                .putString(KEY_CLOSED_MATCH_IDS_JSON, closedArr.toString())
-                .putLong(KEY_LAST_CHECKPOINT_SEQ, seq)
-            if (activeClosingJson != null) {
-                editor.putString(KEY_ACTIVE_MATCH_JSON, activeClosingJson)
-            }
-            if (commitDurable(editor)) {
-                lastPersistedSequence.set(seq)
-            } else {
-                recordFailure("beginRecoverableClosure", seq, "commit() retornou false")
-            }
-
-            // Registra closureId no ledger
-            val map = readLedgerMapInternal(prefs)
-            if (closureId !in map) {
-                map[closureId] = LedgerEventRecord(
-                    eventId = closureId,
+                val record = TerminalClosureRecord(
                     matchId = matchId,
-                    operationType = "closure",
-                    snapshotState = EffectDeliveryState.CONFIRMED
+                    closureId = closureId,
+                    lifecycleState = MatchLifecycleState.CLOSING,
+                    summary = summary,
+                    updatedAtMillis = System.currentTimeMillis()
                 )
-                writeLedgerMapInternal(prefs, map)
-            }
+                val terminalObj = JSONObject().apply {
+                    put("matchId", record.matchId)
+                    put("closureId", record.closureId)
+                    put("lifecycleState", record.lifecycleState.name)
+                    put("updatedAtMillis", record.updatedAtMillis)
+                    put("summary", serializeCompletedSummary(record.summary))
+                }
 
-            record
-        }.get(3000L, TimeUnit.MILLISECONDS)
+                val closedIds = readClosedMatchIdsInternal(prefs)
+                closedIds.add(matchId)
+                val closedArr = JSONArray().apply { closedIds.toList().takeLast(50).forEach { put(it) } }
+
+                val editor = prefs.edit()
+                    .putString(KEY_TERMINAL_CLOSURE_JSON, terminalObj.toString())
+                    .putString(KEY_CLOSED_MATCH_IDS_JSON, closedArr.toString())
+                    .putLong(KEY_LAST_CHECKPOINT_SEQ, seq)
+                if (activeClosingJson != null) {
+                    editor.putString(KEY_ACTIVE_MATCH_JSON, activeClosingJson)
+                }
+
+                val committed = try {
+                    commitDurable(editor)
+                } catch (e: Exception) {
+                    recordFailure("beginRecoverableClosure", seq, e.message ?: "Exceção no commit durável", e)
+                    return@submit ClosurePersistenceResult.Failed(
+                        reason = e.message ?: "Exceção no commit durável de beginRecoverableClosure",
+                        throwable = e
+                    )
+                }
+
+                if (!committed) {
+                    recordFailure("beginRecoverableClosure", seq, "commit() retornou false")
+                    return@submit ClosurePersistenceResult.Failed("commit() retornou false em beginRecoverableClosure")
+                }
+
+                // Somente após commit durável confirmado: atualiza sequência, lifecycle em memória e ledger
+                lastPersistedSequence.set(seq)
+                session?.lifecycleState = MatchLifecycleState.CLOSING
+
+                val map = readLedgerMapInternal(prefs)
+                if (closureId !in map) {
+                    map[closureId] = LedgerEventRecord(
+                        eventId = closureId,
+                        matchId = matchId,
+                        operationType = "closure",
+                        snapshotState = EffectDeliveryState.CONFIRMED
+                    )
+                    writeLedgerMapInternal(prefs, map)
+                }
+
+                ClosurePersistenceResult.Persisted(record)
+            }.get(3000L, TimeUnit.MILLISECONDS)
+        } catch (e: Exception) {
+            recordFailure("beginRecoverableClosure", seq, e.message ?: "Falha executando beginRecoverableClosure", e)
+            ClosurePersistenceResult.Failed(e.message ?: "Falha executando beginRecoverableClosure", e)
+        }
     }
 
     /**
-     * Passos 5 e 7 do encerramento recuperável: confirma COMPLETED e limpa a sessão ativa,
-     * preservando o resumo terminal recuperável até confirmação pela UI.
+     * Passos 5 e 7 do encerramento recuperável (transacional):
+     * - Exige registro terminal já persistido e válido para [matchId] (e [expectedClosureId], se informado).
+     * - Se o registro estiver ausente, inválido ou divergente, retorna `ClosurePersistenceResult.Failed`
+     *   SEM remover `KEY_ACTIVE_MATCH_JSON`.
+     * - Remove `KEY_ACTIVE_MATCH_JSON` e confirma `COMPLETED` apenas quando o commit durável retorna true.
      */
-    fun completeRecoverableClosure(context: Context, matchId: String): TerminalClosureRecord? {
-        val seq = nextSequence(context)
+    fun completeRecoverableClosure(
+        context: Context,
+        matchId: String,
+        expectedClosureId: String? = null
+    ): ClosurePersistenceResult {
+        if (matchId.isBlank()) {
+            recordFailure("completeRecoverableClosure", 0L, "matchId vazio; encerramento abortado")
+            return ClosurePersistenceResult.Failed("matchId vazio")
+        }
         val appContext = context.applicationContext
-        return persistenceExecutor.submit<TerminalClosureRecord?> {
-            val prefs = activePrefs(appContext)
-            val existing = loadTerminalClosureInternal(prefs)
-            val updated = if (existing != null && existing.matchId == matchId) {
-                existing.copy(
+        return try {
+            persistenceExecutor.submit<ClosurePersistenceResult> {
+                val prefs = activePrefs(appContext)
+                val existing = loadTerminalClosureInternal(prefs)
+
+                if (existing == null) {
+                    recordFailure(
+                        "completeRecoverableClosure",
+                        0L,
+                        "Registro terminal ausente para matchId=$matchId; KEY_ACTIVE_MATCH_JSON preservada"
+                    )
+                    return@submit ClosurePersistenceResult.Failed("Registro terminal ausente para matchId=$matchId")
+                }
+
+                if (existing.matchId != matchId) {
+                    recordFailure(
+                        "completeRecoverableClosure",
+                        0L,
+                        "matchId divergente no registro terminal (esperado=$matchId, persistido=${existing.matchId}); KEY_ACTIVE_MATCH_JSON preservada"
+                    )
+                    return@submit ClosurePersistenceResult.Failed("matchId divergente no registro terminal")
+                }
+
+                if (existing.closureId.isBlank() || (expectedClosureId != null && existing.closureId != expectedClosureId)) {
+                    recordFailure(
+                        "completeRecoverableClosure",
+                        0L,
+                        "closureId ausente ou divergente (esperado=$expectedClosureId, persistido=${existing.closureId}); KEY_ACTIVE_MATCH_JSON preservada"
+                    )
+                    return@submit ClosurePersistenceResult.Failed("closureId ausente ou divergente")
+                }
+
+                val seq = nextSequence(appContext)
+                val updated = existing.copy(
                     lifecycleState = MatchLifecycleState.COMPLETED,
                     updatedAtMillis = System.currentTimeMillis()
                 )
-            } else {
-                existing
-            }
 
-            val editor = prefs.edit()
-                .remove(KEY_ACTIVE_MATCH_JSON)
-                .putLong(KEY_LAST_CHECKPOINT_SEQ, seq)
-
-            if (updated != null) {
                 val terminalObj = JSONObject().apply {
                     put("matchId", updated.matchId)
                     put("closureId", updated.closureId)
@@ -2029,20 +2453,41 @@ object SessionPersistence {
                     put("updatedAtMillis", updated.updatedAtMillis)
                     put("summary", serializeCompletedSummary(updated.summary))
                 }
-                editor.putString(KEY_TERMINAL_CLOSURE_JSON, terminalObj.toString())
-            }
 
-            val closedIds = readClosedMatchIdsInternal(prefs)
-            if (matchId.isNotBlank()) closedIds.add(matchId)
-            editor.putString(KEY_CLOSED_MATCH_IDS_JSON, JSONArray().apply { closedIds.toList().takeLast(50).forEach { put(it) } }.toString())
+                val closedIds = readClosedMatchIdsInternal(prefs)
+                closedIds.add(matchId)
 
-            if (commitDurable(editor)) {
+                val editor = prefs.edit()
+                    .remove(KEY_ACTIVE_MATCH_JSON)
+                    .putLong(KEY_LAST_CHECKPOINT_SEQ, seq)
+                    .putString(KEY_TERMINAL_CLOSURE_JSON, terminalObj.toString())
+                    .putString(
+                        KEY_CLOSED_MATCH_IDS_JSON,
+                        JSONArray().apply { closedIds.toList().takeLast(50).forEach { put(it) } }.toString()
+                    )
+
+                val committed = try {
+                    commitDurable(editor)
+                } catch (e: Exception) {
+                    recordFailure("completeRecoverableClosure", seq, e.message ?: "Exceção no commit durável", e)
+                    return@submit ClosurePersistenceResult.Failed(
+                        reason = e.message ?: "Exceção no commit durável de completeRecoverableClosure",
+                        throwable = e
+                    )
+                }
+
+                if (!committed) {
+                    recordFailure("completeRecoverableClosure", seq, "commit() retornou false")
+                    return@submit ClosurePersistenceResult.Failed("commit() retornou false em completeRecoverableClosure")
+                }
+
                 lastPersistedSequence.set(seq)
-            } else {
-                recordFailure("completeRecoverableClosure", seq, "commit() retornou false")
-            }
-            updated
-        }.get(3000L, TimeUnit.MILLISECONDS)
+                ClosurePersistenceResult.Persisted(updated)
+            }.get(3000L, TimeUnit.MILLISECONDS)
+        } catch (e: Exception) {
+            recordFailure("completeRecoverableClosure", 0L, e.message ?: "Falha executando completeRecoverableClosure", e)
+            ClosurePersistenceResult.Failed(e.message ?: "Falha executando completeRecoverableClosure", e)
+        }
     }
 
     private fun loadTerminalClosureInternal(prefs: SharedPreferences): TerminalClosureRecord? {

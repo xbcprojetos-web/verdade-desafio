@@ -1,0 +1,94 @@
+# MANIFEST.sha256 — Micro-Sprint 2.2.5-R1
+# Format: <sha256>  <bytes>  <path>
+# Reference untouched file verification:
+# ff8141af352aa34d6139164c8df4b7696119e9217901ea1268b9e38e9da3e9d6  3702  app/PIPELINE_SELECTION_AUDIT_FINAL.md (UNCHANGED)
+
+# --- Sprint Production & Test Files (11 files) ---
+4a37fe5e982afa2b0559187ab8f48cf065d447aaaeed70a7d347ce2011593c41  7811  app/src/main/java/com/example/domain/profile/PlayerProfileStorage.kt
+7627e2519c84e6bbe240becf93a2ac0c75b917590be07507b850ab1d1e66d55e  5180  app/src/main/java/com/example/domain/profile/PlayerProfileManager.kt
+66ae427786e59a304daf37d24670b5d596ff3a5585b825a50737cdffdcfcaf03  12391  app/src/main/java/com/example/ui/viewmodel/RelationshipViewModel.kt
+33941c11609e22ff5dbe133c5e1a53d154038dc5164db87db96fda6b0abab2a5  124023  app/src/main/java/com/example/domain/SessionPersistence.kt
+9e54d663d7a3af470eda3da06d6388113cddecc3aadbcd118cc4e5cc0d6310e1  46886  app/src/main/java/com/example/MainActivity.kt
+7138980e48f2576ef57a3ebf8ac8cfd249bc24f2d2b25d5b3deebb37fe99e8ac  444189  app/src/main/java/com/example/ui/screens/MechanicsEngine.kt
+13a67a3d932459b5f6ec11e9961210e023f43b6864e6c7c7571b4a0ec72e0be2  122363  app/src/main/java/com/example/ui/screens/NeverHaveIEverEngine.kt
+4d6459531051191704bf7f1cd346364c113af10bf3e2fba367ae09777d3e75be  92098  app/src/main/java/com/example/ui/screens/DesireAuctionEngine.kt
+057d9dd4b91e8a39e7aa8c4dff5ce77fbcc898036d6c295baf8eff038bb85b49  13979  app/src/test/java/com/example/PipelineSelectionAuditTest.kt
+fc77ddd1b41071574ee2497c162abe64af740867565b5423dfb50374201c9746  45675  app/src/test/java/com/example/MatchPersistenceContractSprint225Test.kt
+b9be5971dd7a720a33734c7cbdc626e5d6a07be9674bf093438c89758a0a5a54  33725  app/src/test/java/com/example/MatchPersistenceHardeningSprint225R1Test.kt
+
+# --- Audit Artifacts (75 files) ---
+1c9c168befd81f4783196b2ca691bbe8abf0cd245d0b9eec079d68083627d832  14204  audit/micro-sprint-2.2.5-r1/README.md
+f2199d936a78d46b7ea93fbbfa78aa8610f85f6b980acd557dd93767546901ac  2260  audit/micro-sprint-2.2.5-r1/gradle-compile.log
+2f19611b41a6e7009bf55f127e3692b2c9f407bd70621350feaa24b6c1ce0a4c  1913  audit/micro-sprint-2.2.5-r1/gradle-test.log
+d53efbd421f462e054117dd6009d98bd2a5bd88e1ca57d0b9a959e823721d167  4265  audit/micro-sprint-2.2.5-r1/html-report/com.example.ContentDistributionSprint2Test/index.html
+7de2760613f7235992d6ae7983ab78d76bd30c13c83e082ad08147b1b5ee0d77  4266  audit/micro-sprint-2.2.5-r1/html-report/com.example.ContentDistributionSprint2Test/testZeroIdCollisionsAndExactInventoryAudit.html
+9c604ac271ef05b9c6234669fbf8764a9e83aab645a22b567e4884a756e4c486  4332  audit/micro-sprint-2.2.5-r1/html-report/com.example.ContinuousMatchSprint21Test/index.html
+8f6904328a1628ee98888513c220344ae56b1e054c0c383c220127c047e04eb0  2983  audit/micro-sprint-2.2.5-r1/html-report/com.example.EnterpriseContentGeneratorTest/index.html
+153c15ba3e61f986bfaf115c0e48eba9de1ceefe0239986f04363e41c9b7ff4d  2816  audit/micro-sprint-2.2.5-r1/html-report/com.example.ExampleRobolectricTest/index.html
+cfc3ed765dd55df3abf922f72cfabf99db2492a0e2e4e5da0ec83f821734c258  2303  audit/micro-sprint-2.2.5-r1/html-report/com.example.ExampleUnitTest/index.html
+0eab2d9efdf3e7b4cef081adfc84696cbe66b3e35504a3fb2301f843de4311c6  2591  audit/micro-sprint-2.2.5-r1/html-report/com.example.ExperienceComposerTest/index.html
+fa97d95efc8d86b432c57f8d1cd1879cada403a997b836abd6f4a037c04d377b  2991  audit/micro-sprint-2.2.5-r1/html-report/com.example.ExperienceCoreTest/index.html
+25b0a3180934f3eaa91aa61fe6878d9ca12b3b2a6eb0d705affaa653fe3ed0a3  2341  audit/micro-sprint-2.2.5-r1/html-report/com.example.ExperienceCurveTest/index.html
+a533ec9685f9cc19d9785794d40a6c94888dd2052f254666fe6ad3895327edc5  2506  audit/micro-sprint-2.2.5-r1/html-report/com.example.ExperienceDNATest/index.html
+85eb82029ccfdc0ba0dc4cb1a3a1ec7763b23dfb4c3b7c1adddbcfcc886e2a3d  2342  audit/micro-sprint-2.2.5-r1/html-report/com.example.ExperiencePlanTest/index.html
+d6df32d676d6415d902e575f3ccb13e97bcc70964de8d5393d690cf79518b89e  2328  audit/micro-sprint-2.2.5-r1/html-report/com.example.ExperiencePlayerTest/index.html
+96f648da9dc9dbea9bb5c0f6b37473433c5b17476315142bc89410c3e448b4f9  10191  audit/micro-sprint-2.2.5-r1/html-report/com.example.GameIdentityNavigationSprint22Test/backFromLobbyAndSwitchingGames_clearsStaleDraftAndPreventsStateLeak.html
+dea4c6bbf98447de683d8320f0c3005875874842e6c6cda027bde4f7ce83fd10  4913  audit/micro-sprint-2.2.5-r1/html-report/com.example.GameIdentityNavigationSprint22Test/index.html
+e1005dc7760ff0735d3571bef6a5f99c4dc64894fb929c25e134886f248d65e5  11970  audit/micro-sprint-2.2.5-r1/html-report/com.example.GameIdentityNavigationSprint22Test/neverHaveIEver_alwaysRoutesToOwnEngine_forbidsModeId_andSurvivesPackChangesAndReplay.html
+6e04e6a33c378abca6bb9c874f733a025ddbde8d7e76d15b9e5bc5b91e16a3e2  10199  audit/micro-sprint-2.2.5-r1/html-report/com.example.GameIdentityNavigationSprint22Test/partyAndHotModes_neverCollideAcrossContractSessionExperienceOrSummary.html
+d1c511aef6a11972e5b6600b528188645e9bf2433538a129a58bcdb4baf9dc47  10166  audit/micro-sprint-2.2.5-r1/html-report/com.example.GameIdentityNavigationSprint22Test/truthOrDare_allFourOfficialModes_keepDistinctCanonicalIdentity.html
+ca7f2a4b741de5543e0abce44c1b5a65a15eebf5408a4d3cdf500f999ae4dcec  3060  audit/micro-sprint-2.2.5-r1/html-report/com.example.GameIdentityNavigationUiSprint22Test/index.html
+6582d3feb4455f66f673df672ecf2cc36b31092fdc447020afc92136716c1802  5114  audit/micro-sprint-2.2.5-r1/html-report/com.example.GameModalityAndLobbyComprehensiveTest/index.html
+acd4636128190cd9f2e9661829efddba5a42a505800676cf830d926495ba4489  2334  audit/micro-sprint-2.2.5-r1/html-report/com.example.GreetingScreenshotTest/index.html
+ab5f24983fdd0bcd2d376ddfca66c56c3759392616b353080e095560b34f655e  2750  audit/micro-sprint-2.2.5-r1/html-report/com.example.IntentEngineTest/index.html
+3f8a8ddc0fd019883b9c1ffca5be94fa6830a6c8a31f6c03320cc18176c49067  5403  audit/micro-sprint-2.2.5-r1/html-report/com.example.MatchConfigContractSprint223Test/index.html
+c6492a88b253895ea16551c641291b2d94f7a04b9d43a6b3c6be72fed44a1e32  5730  audit/micro-sprint-2.2.5-r1/html-report/com.example.MatchConfigEnginesUiSprint223Test/index.html
+bb01efafd2b6c8a1a897f2c6c957ccb385e97e63e1a952db7124358f588af8ad  5600  audit/micro-sprint-2.2.5-r1/html-report/com.example.MatchPersistenceContractSprint225Test/index.html
+f476807c0bc25e94a9d645677b499c5d4dd4066fcdf9baaa228e31cbf35883fc  5806  audit/micro-sprint-2.2.5-r1/html-report/com.example.MatchPersistenceHardeningSprint225R1Test/index.html
+b105872e0719fe9026ede4c94d100e9c18803b04d55a83b5522096477006cffc  4184  audit/micro-sprint-2.2.5-r1/html-report/com.example.MatchResumeEnginesUiSprint225Test/index.html
+49d0666f514b3413a1159b0283416e0808af224bde3ad4f604cdad788394c978  4488  audit/micro-sprint-2.2.5-r1/html-report/com.example.MatchResumeEnginesUiSprint225Test/mechanicsEngine_coldStartResumeInPlayerAction_preservesPausedTimerAndCompletesWithoutNpe.html
+7529da0922417f270e5d312f17d3a8c2697255085f61e3ff325d7d166be3afb8  5067  audit/micro-sprint-2.2.5-r1/html-report/com.example.MatchStatsEnginesUiSprint224Test/index.html
+2f1d48c1096f9fde927734a7c700144a9e69a1e516920ad6e4b4c69b44f93470  4734  audit/micro-sprint-2.2.5-r1/html-report/com.example.MatchStatsEnginesUiSprint224Test/mechanicsEngine_realActionsAndBottomExit_preservesSessionAndEmitsExactStats.html
+b7befc1d3e9cf65f67dbef397b794cfb1fc7b53792b8ec4fd0757d23fe380495  5483  audit/micro-sprint-2.2.5-r1/html-report/com.example.MatchStatsSummarySprint224Test/index.html
+61987f0fcb613410bdf2ac703fca7a2d06b6c09ba59210f9c2e1177d29f6969f  3277  audit/micro-sprint-2.2.5-r1/html-report/com.example.MomentEngineTest/index.html
+4e2764269b984db3b4f27706dd82d9caca97faa58a373e2cad19c781cf1dc47c  2398  audit/micro-sprint-2.2.5-r1/html-report/com.example.PipelineSelectionAuditTest/executeAuditAndSimulation.html
+a3dd8a39c9e0dd1eb87eef3ff710973361d5bed013e5d98cf7bc9d42d9ebddcd  2407  audit/micro-sprint-2.2.5-r1/html-report/com.example.PipelineSelectionAuditTest/index.html
+e4705f358c18f345003852c6a5e4feaf739c76b682f3ff23349752defb06e213  11829  audit/micro-sprint-2.2.5-r1/html-report/com.example.ProductionHardeningSprint1Test/index.html
+1ddf897c47351c74bb1a48e7fba1dca3160a25051ef74f1c374ea807ba3691df  2567  audit/micro-sprint-2.2.5-r1/html-report/com.example.RecommendationEngineTest/index.html
+39d46a113fce4fcd3259b68177b2899d6852536dfe7c5c856efe365cc4cf53ff  3478  audit/micro-sprint-2.2.5-r1/html-report/com.example.SessionConstitutionTest/index.html
+4288e367bbba7231e8875ef71af16951a30dc427d31e621cb78d7e004f7f66c8  2555  audit/micro-sprint-2.2.5-r1/html-report/com.example.TransitionEngineTest/index.html
+8eb3c88dad4612e7afc2f72c69f91e7535597d62910d069d74ad2b70a0206285  2839  audit/micro-sprint-2.2.5-r1/html-report/com.example.WebGuestServerAndQrTest/index.html
+ae3edaf7d2e0cdfbd9919e0c89fcabbc6c593118515e82a13567005dc10bbf08  2449  audit/micro-sprint-2.2.5-r1/html-report/css/base-style.css
+7e5a63bb31295a4a5627ca9d8f8bd463bd91c035577fa2b4d020713936083a08  2201  audit/micro-sprint-2.2.5-r1/html-report/css/style.css
+9db575f54bc6115eb6d3b8624171f49639cbcba31034a933a76056714baf76b1  10064  audit/micro-sprint-2.2.5-r1/html-report/index.html
+3aadca4fcf721dca618b54c0e93c93c37884c8d25aa2c9cb92782a3db9ffa605  6718  audit/micro-sprint-2.2.5-r1/html-report/js/report.js
+885e23f15e1b60d0b70ca95d2b284d0f8f7826c846dab7078ce509386a1dcdb4  3258  audit/micro-sprint-2.2.5-r1/test-results/TEST-com.example.ContentDistributionSprint2Test.xml
+4fdbb6b880ada67f52ce123291b1c031782fe4392e7a11ef8ffebdfcd33e922d  1508  audit/micro-sprint-2.2.5-r1/test-results/TEST-com.example.ContinuousMatchSprint21Test.xml
+b3d5feb71c30dcc842579b2e7bd7b17d3110a760a526a0cbb387ba303e3f1ddc  795  audit/micro-sprint-2.2.5-r1/test-results/TEST-com.example.EnterpriseContentGeneratorTest.xml
+69c83ab15c8d11d7c9ee9f985a31530cb7a9d41b003c1e87cd4b9544cb0fc6a0  676  audit/micro-sprint-2.2.5-r1/test-results/TEST-com.example.ExampleRobolectricTest.xml
+b8c944ca974a44cb7f50b902b18faa231200462b7a37cb846b23427ba797ccee  401  audit/micro-sprint-2.2.5-r1/test-results/TEST-com.example.ExampleUnitTest.xml
+80f06ba558e1bbab3a1eb204ad65bcd8a3977b3a875cda39323ca10a2f0ab798  556  audit/micro-sprint-2.2.5-r1/test-results/TEST-com.example.ExperienceComposerTest.xml
+7b83f33c725e8c1da89a8f42591abbc8acec6c0782c4bd8e35e7b260c334dcb8  757  audit/micro-sprint-2.2.5-r1/test-results/TEST-com.example.ExperienceCoreTest.xml
+9c4ca3a1383908533d0c609059a71794d1ff476ebce2494a8489595e48b07091  422  audit/micro-sprint-2.2.5-r1/test-results/TEST-com.example.ExperienceCurveTest.xml
+7d8a91296fd0ad94822c067caccc1f6c6f8a59bb5226a3031195bd83b9f8f208  506  audit/micro-sprint-2.2.5-r1/test-results/TEST-com.example.ExperienceDNATest.xml
+cddabc19cc7ee5f0cfb5dc492148d825cbca785b42ba54755ab11e4ff0d7e852  420  audit/micro-sprint-2.2.5-r1/test-results/TEST-com.example.ExperiencePlanTest.xml
+0f275e651009f2ebf93f7b54cc9e51b88acfbaddfe02895f214accd8b83afcf8  416  audit/micro-sprint-2.2.5-r1/test-results/TEST-com.example.ExperiencePlayerTest.xml
+23be95198c2803976e2f79c97a32b245bb5c283620c409339b1dc6da704944b6  33730  audit/micro-sprint-2.2.5-r1/test-results/TEST-com.example.GameIdentityNavigationSprint22Test.xml
+7b68b45bb08f0edcfeff99a2b764acefd63fcc4bfe4de3fc631044738b3e6d5d  832  audit/micro-sprint-2.2.5-r1/test-results/TEST-com.example.GameIdentityNavigationUiSprint22Test.xml
+0850dd68cb4b7b7af0579ad01153ac19660b6fb202f6946eca8985cc64e1da09  2086  audit/micro-sprint-2.2.5-r1/test-results/TEST-com.example.GameModalityAndLobbyComprehensiveTest.xml
+3c69df3e560144269702dfca723a6003cf943ad64df098dbadb5de4eb18de98f  418  audit/micro-sprint-2.2.5-r1/test-results/TEST-com.example.GreetingScreenshotTest.xml
+ba8a13653779e0736c171ae902c07c715682e052905fc19c90c20d3f2df3a87c  628  audit/micro-sprint-2.2.5-r1/test-results/TEST-com.example.IntentEngineTest.xml
+d03397f63b102afd16501080fb859be4ee9d872539ae7c63d2aee30a7bd5cb04  2132  audit/micro-sprint-2.2.5-r1/test-results/TEST-com.example.MatchConfigContractSprint223Test.xml
+dfc918a6cd79bc111989cde2821b99178fc674345d570a11c9e36a06f96560ac  2344  audit/micro-sprint-2.2.5-r1/test-results/TEST-com.example.MatchConfigEnginesUiSprint223Test.xml
+2d308fad2367d99032b68a1c813e85068164bd0eabd206397ad8c0522cbc085b  2286  audit/micro-sprint-2.2.5-r1/test-results/TEST-com.example.MatchPersistenceContractSprint225Test.xml
+f63fe555fccc3cbf5c9975ea3595cfb4a652ab4cd406ff8ef6637ee753bbd4f4  2443  audit/micro-sprint-2.2.5-r1/test-results/TEST-com.example.MatchPersistenceHardeningSprint225R1Test.xml
+6627d0ce517084bff5a11ce9e32ff8142b600cd02c12325a1fa5a19c52a82edb  2728  audit/micro-sprint-2.2.5-r1/test-results/TEST-com.example.MatchResumeEnginesUiSprint225Test.xml
+8888d3f9a0854871347a62da702bb8db121a13c5993619d1e7fa2ba6190be1f4  3559  audit/micro-sprint-2.2.5-r1/test-results/TEST-com.example.MatchStatsEnginesUiSprint224Test.xml
+8afd7f6c3cf28fee596d2bb79b55b1460c3cbb13f637f650b836071839aae1c9  2153  audit/micro-sprint-2.2.5-r1/test-results/TEST-com.example.MatchStatsSummarySprint224Test.xml
+d550eeb2b522e58c1925392338a9a80fe6657b1b98b2c9df9dad94995f462f01  896  audit/micro-sprint-2.2.5-r1/test-results/TEST-com.example.MomentEngineTest.xml
+5ed5b8f173f9456a87be7a02c1904bd88c6018f1bcf89984c2ff60f37c869673  467  audit/micro-sprint-2.2.5-r1/test-results/TEST-com.example.PipelineSelectionAuditTest.xml
+1562adcb224d105a1f17356c64388f5248e01fd53d64942cfc37cc75c834f583  5698  audit/micro-sprint-2.2.5-r1/test-results/TEST-com.example.ProductionHardeningSprint1Test.xml
+22d1d65944bceeaba99f45f25426420f50a8640638673fb796bb8f534688328c  547  audit/micro-sprint-2.2.5-r1/test-results/TEST-com.example.RecommendationEngineTest.xml
+cb1c387e039fcb0cb2835deb3b3dd3f721ecdc7c4fc9289ad77b17b72703441b  1035  audit/micro-sprint-2.2.5-r1/test-results/TEST-com.example.SessionConstitutionTest.xml
+7e8a43e404c6089abdce38b79ff686d85a550a27014952a16a64ec92fb796bc7  535  audit/micro-sprint-2.2.5-r1/test-results/TEST-com.example.TransitionEngineTest.xml
+918fc72b35db357db466c6a407a5ef8181475ee18d66a054c69d7e0732d44fc9  690  audit/micro-sprint-2.2.5-r1/test-results/TEST-com.example.WebGuestServerAndQrTest.xml

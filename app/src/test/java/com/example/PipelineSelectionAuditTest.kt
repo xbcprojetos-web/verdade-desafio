@@ -245,8 +245,9 @@ class PipelineSelectionAuditTest {
 
             report.append("--- \n**Auditoria de Decisão do Content Selection Pipeline - Status: APROVADO**\n")
 
-        // Write file to root workspace
-        val file = File("PIPELINE_SELECTION_AUDIT_FINAL.md")
+        // Write file to build reports directory (never mutate versioned source tree)
+        val file = File("build/reports/pipeline_selection_audit_final.md")
+        file.parentFile?.mkdirs()
         file.writeText(report.toString())
         println("Relatório gerado com sucesso!")
         assertTrue(totalUniqueItemsSelected > 0)

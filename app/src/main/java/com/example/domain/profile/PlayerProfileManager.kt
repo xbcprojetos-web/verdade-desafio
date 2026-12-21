@@ -12,6 +12,8 @@ import kotlinx.coroutines.flow.asStateFlow
 object PlayerProfileManager {
 
     private var storage: IPlayerProfileStorage? = null
+    private var boundContext: Context? = null
+    private val statsLock = Any()
 
     private val _playerProfile = MutableStateFlow<PlayerProfile?>(null)
     val playerProfile: StateFlow<PlayerProfile?> = _playerProfile.asStateFlow()
@@ -26,8 +28,10 @@ object PlayerProfileManager {
     val achievements: StateFlow<List<PlayerAchievement>> = _achievements.asStateFlow()
 
     fun init(context: Context) {
-        if (storage == null) {
-            val appStorage = PlayerProfileStorage(context.applicationContext)
+        val appContext = context.applicationContext
+        if (storage == null || boundContext !== appContext) {
+            boundContext = appContext
+            val appStorage = PlayerProfileStorage(appContext)
             storage = appStorage
             loadData(appStorage)
         }
@@ -50,7 +54,7 @@ object PlayerProfileManager {
     }
 
     fun isProfileCreated(context: Context? = null): Boolean {
-        if (storage == null && context != null) {
+        if (context != null) {
             init(context)
         }
         return storage?.isProfileCreated() == true && _playerProfile.value != null
@@ -83,12 +87,38 @@ object PlayerProfileManager {
     }
 
     fun addXp(amount: Int) {
-        val currentStats = _statistics.value
-        val newXp = currentStats.xp + amount
-        val newLevel = PlayerStatistics.calculateLevel(newXp)
-        val updated = currentStats.copy(xp = newXp, level = newLevel)
-        _statistics.value = updated
-        storage?.saveStatistics(updated)
+        synchronized(statsLock) {
+            val currentStats = _statistics.value
+            val newXp = currentStats.xp + amount
+            val newLevel = PlayerStatistics.calculateLevel(newXp)
+            val updated = currentStats.copy(xp = newXp, level = newLevel)
+            _statistics.value = updated
+            storage?.saveStatistics(updated)
+        }
+    }
+
+    /**
+     * Persiste XP global de forma durável via Editor.commit().
+     * Atualiza o StateFlow em memória somente após confirmação do commit.
+     * Deve ser chamado fora da Main Thread (ex.: via SessionPersistence.executeIdempotentXpEffectDurable).
+     */
+    fun addXpDurable(amount: Int, context: Context? = null): Boolean {
+        if (amount <= 0) return false
+        if (context != null) {
+            init(context)
+        }
+        val activeStorage = storage ?: return false
+        return synchronized(statsLock) {
+            val currentStats = _statistics.value
+            val newXp = currentStats.xp + amount
+            val newLevel = PlayerStatistics.calculateLevel(newXp)
+            val updated = currentStats.copy(xp = newXp, level = newLevel)
+            val committed = activeStorage.saveStatisticsDurable(updated)
+            if (committed) {
+                _statistics.value = updated
+            }
+            committed
+        }
     }
 
     fun recordMatchPlayed(mode: String = "Festa", pack: String = "🎲 Clássico") {
