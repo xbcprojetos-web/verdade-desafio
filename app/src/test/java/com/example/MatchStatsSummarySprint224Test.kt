@@ -463,4 +463,131 @@ class MatchStatsSummarySprint224Test {
         assertFalse(auctionShare.contains("Verdades"))
         assertFalse(auctionShare.contains("ACEITAS"))
     }
+
+    // -------------------------------------------------------------------------
+    // 8. Regressão 2.2.4: sessões legadas com scores positivos e XP zero jamais inferem XP de scores
+    // -------------------------------------------------------------------------
+    @Test
+    fun legacyNeverHaveIEverSession_withPositiveScoresAndZeroXp_neverInfersXpFromScoresInSummaryOrShare() {
+        val contract = MatchNavigationContract(
+            gameId = CanonicalGameId.NEVER_HAVE_I_EVER,
+            modeId = null,
+            packId = GameIdentityContract.defaultPackIdFor(CanonicalGameId.NEVER_HAVE_I_EVER, null),
+            authorizedIntensity = 2,
+            participants = listOf("Ana", "Bruno")
+        )
+        val session = GameIdentityContract.createSessionFromContract(contract, isPremium = true)
+        val p0 = session.orderedPlayers()[0]
+        val p1 = session.orderedPlayers()[1]
+        // syncNhieStatsToSession grava confissões em scores; sem XP registrado, XP deve ser 0
+        session.scores[p0.id] = 4
+        session.scores[p1.id] = 2
+        session.neverHaveIEverConfessions[p0.id] = 4
+        session.neverHaveIEverConfessions[p1.id] = 2
+        session.neverHaveIEverDrinks[p0.id] = 4
+        session.neverHaveIEverDrinks[p1.id] = 2
+        session.historyAcceptedCount = 6
+        session.completedRoundsCount = 3
+        session.sessionXpEarned = 0
+
+        val summary = GameIdentityContract.buildCompletedSummary(
+            session = session,
+            stats = GameStats(timePlayedSeconds = 125L, hasExplicitMetrics = false, xpEarned = 0),
+            fallbackContract = contract
+        )
+
+        assertEquals("Scores de confissões no Eu Nunca não podem virar XP", 0, summary.xpEarned)
+        assertEquals("Ana", summary.mvpName)
+        assertEquals(6, summary.cardsPlayed)
+
+        val sharedText = SocialShareManager.formatSessionSummaryText(summary)
+        assertTrue(sharedText.contains("⭐ XP da Partida: *+0 XP*"))
+        assertFalse(sharedText.contains("+6 XP"))
+
+        // Quando sessionXpEarned for efetivamente registrado, deve refletir o valor real
+        session.recordXpEarned(45)
+        val summaryWithSessionXp = GameIdentityContract.buildCompletedSummary(
+            session = session,
+            stats = GameStats(timePlayedSeconds = 125L, hasExplicitMetrics = false, xpEarned = 0),
+            fallbackContract = contract
+        )
+        assertEquals(45, summaryWithSessionXp.xpEarned)
+        assertTrue(SocialShareManager.formatSessionSummaryText(summaryWithSessionXp).contains("⭐ XP da Partida: *+45 XP*"))
+    }
+
+    @Test
+    fun legacyDesireAuctionSession_withPositiveScoresAndZeroXp_neverInfersXpFromScoresInSummaryOrShare() {
+        val contract = MatchNavigationContract(
+            gameId = CanonicalGameId.DESIRE_AUCTION,
+            modeId = null,
+            packId = GameIdentityContract.defaultPackIdFor(CanonicalGameId.DESIRE_AUCTION, null),
+            authorizedIntensity = 3,
+            participants = listOf("Rafael", "Camila")
+        )
+        val session = GameIdentityContract.createSessionFromContract(contract, isPremium = true)
+        val p0 = session.orderedPlayers()[0]
+        val p1 = session.orderedPlayers()[1]
+        // syncAuctionStatsToSession grava valor total (itens + moedas) em scores; jamais pode virar XP
+        session.scores[p0.id] = 85
+        session.scores[p1.id] = 150
+        session.auctionLotsWon[p1.id] = 1
+        session.auctionCoinsRemaining[p0.id] = 85
+        session.auctionCoinsRemaining[p1.id] = 70
+        session.historyAcceptedCount = 1
+        session.completedRoundsCount = 1
+        session.sessionXpEarned = 0
+
+        val summary = GameIdentityContract.buildCompletedSummary(
+            session = session,
+            stats = GameStats(timePlayedSeconds = 240L, hasExplicitMetrics = false, xpEarned = 0),
+            fallbackContract = contract
+        )
+
+        assertEquals("Pontuação patrimonial do Leilão (85 + 150 = 235) não pode virar XP", 0, summary.xpEarned)
+        assertEquals("Camila", summary.mvpName)
+        assertEquals("150 pts", summary.mvpScoreLabel)
+
+        val sharedText = SocialShareManager.formatSessionSummaryText(summary)
+        assertTrue(sharedText.contains("⭐ XP da Partida: *+0 XP*"))
+        assertFalse(sharedText.contains("+235 XP"))
+
+        // Quando stats.xpEarned for explicitamente informado em chamada legada, respeita o valor real
+        val summaryWithStatsXp = GameIdentityContract.buildCompletedSummary(
+            session = session,
+            stats = GameStats(timePlayedSeconds = 240L, hasExplicitMetrics = false, xpEarned = 90),
+            fallbackContract = contract
+        )
+        assertEquals(90, summaryWithStatsXp.xpEarned)
+        assertTrue(SocialShareManager.formatSessionSummaryText(summaryWithStatsXp).contains("⭐ XP da Partida: *+90 XP*"))
+    }
+
+    @Test
+    fun legacyTruthOrDareSession_withPositiveScoresAndZeroXp_neverInfersXpFromScoresInSummaryOrShare() {
+        val contract = MatchNavigationContract(
+            gameId = CanonicalGameId.TRUTH_OR_DARE,
+            modeId = TruthOrDareModeId.CASAL,
+            packId = CanonicalPackId.CASAL,
+            authorizedIntensity = 3,
+            participants = listOf("Ana", "Bruno")
+        )
+        val session = GameIdentityContract.createSessionFromContract(contract, isPremium = true)
+        val p0 = session.orderedPlayers()[0]
+        val p1 = session.orderedPlayers()[1]
+        session.scores[p0.id] = 120
+        session.scores[p1.id] = 60
+        session.historyAcceptedCount = 2
+        session.completedRoundsCount = 1
+        session.sessionXpEarned = 0
+
+        val summary = GameIdentityContract.buildCompletedSummary(
+            session = session,
+            stats = GameStats(timePlayedSeconds = 180L, hasExplicitMetrics = false, xpEarned = 0),
+            fallbackContract = contract
+        )
+
+        assertEquals("Scores em sessão legada sem XP registrado não podem ser convertidos em XP", 0, summary.xpEarned)
+        val sharedText = SocialShareManager.formatSessionSummaryText(summary)
+        assertTrue(sharedText.contains("⭐ XP da Partida: *+0 XP*"))
+        assertFalse(sharedText.contains("+180 XP"))
+    }
 }

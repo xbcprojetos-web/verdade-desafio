@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<testsuite name="com.example.PipelineSelectionAuditTest" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-12-19T00:10:08.644Z" hostname="localhost" time="11.529">
+<testsuite name="com.example.PipelineSelectionAuditTest" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-12-21T10:30:34.923Z" hostname="localhost" time="12.864">
   <properties/>
-  <testcase name="executeAuditAndSimulation" classname="com.example.PipelineSelectionAuditTest" time="11.526"/>
+  <testcase name="executeAuditAndSimulation" classname="com.example.PipelineSelectionAuditTest" time="12.861"/>
   <system-out><![CDATA[Relatório gerado com sucesso!
 ]]></system-out>
   <system-err><![CDATA[]]></system-err>

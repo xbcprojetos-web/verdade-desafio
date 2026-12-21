@@ -627,7 +627,11 @@ object GameIdentityContract {
                 skipped = 0
                 rounds = 0
                 cardsPlayed = 0
-                xp = (session?.sessionXpEarned ?: 0).coerceAtLeast(0)
+                xp = when {
+                    stats.xpEarned > 0 -> stats.xpEarned
+                    (session?.sessionXpEarned ?: 0) > 0 -> session!!.sessionXpEarned
+                    else -> 0
+                }
             } else {
                 accepted = if (session != null && sessionActions > 0) sessionAccepted else legacyWins
                 skipped = sessionSkipped
@@ -640,7 +644,7 @@ object GameIdentityContract {
                 xp = when {
                     stats.xpEarned > 0 -> stats.xpEarned
                     (session?.sessionXpEarned ?: 0) > 0 -> session!!.sessionXpEarned
-                    else -> session?.scores?.values?.sum()?.coerceAtLeast(0) ?: 0
+                    else -> 0
                 }
             }
         }

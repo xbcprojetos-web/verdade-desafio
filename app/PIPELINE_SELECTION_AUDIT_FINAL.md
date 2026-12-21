@@ -60,26 +60,26 @@ Este relatório consolida a auditoria completa do banco de dados de conteúdo e 
 ### 3.1 Distribuição de Categorias Sorteadas
 | Categoria Sorteada | Ocorrências | Frequência (%)
 |---|---|---|
-| Ação Adulta | 131 | 13.10% |
-| Pergunta | 455 | 45.50% |
-| Ação Romântica | 71 | 7.10% |
-| Ação Física | 176 | 17.60% |
-| Ação Sensual | 66 | 6.60% |
-| Você Prefere | 77 | 7.70% |
-| Eu Nunca | 24 | 2.40% |
+| Ação Adulta | 96 | 9.60% |
+| Pergunta | 500 | 50.00% |
+| Ação Romântica | 65 | 6.50% |
+| Ação Sensual | 99 | 9.90% |
+| Ação Física | 153 | 15.30% |
+| Você Prefere | 66 | 6.60% |
+| Eu Nunca | 21 | 2.10% |
 
 ### 3.2 Distribuição de Intensidades Reais Sorteadas
 | Intensidade Real | Ocorrências | Frequência (%)
 |---|---|---|
-| Nível 4 | 148 | 14.80% |
-| Nível 3 | 158 | 15.80% |
-| Nível 1 | 325 | 32.50% |
-| Nível 5 | 115 | 11.50% |
-| Nível 2 | 254 | 25.40% |
+| Nível 5 | 150 | 15.00% |
+| Nível 4 | 118 | 11.80% |
+| Nível 2 | 190 | 19.00% |
+| Nível 1 | 314 | 31.40% |
+| Nível 3 | 228 | 22.80% |
 
 ### 3.3 Utilização e Aproveitamento do Banco de Conteúdos
-- **Aproveitamento do Banco**: 425 / 501 itens únicos sorteados (84.8% de alcance total)
-- **Conteúdos repetidos pelo menos uma vez**: 290 itens
+- **Aproveitamento do Banco**: 417 / 501 itens únicos sorteados (83.2% de alcance total)
+- **Conteúdos repetidos pelo menos uma vez**: 300 itens
 - **Frequência de repetição máxima de um item**: 5 vezes (demonstrando alta robustez contra repetições consecutivas devido ao Filtro de Repetição Severo de -150f)
 
 ### 3.4 Utilização de Cada Biblioteca de Conteúdo (UCL)
