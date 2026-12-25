@@ -1,15 +1,15 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<testsuite name="com.example.MatchStatsEnginesUiSprint224Test" tests="9" skipped="0" failures="0" errors="0" timestamp="2026-12-21T13:38:03.210Z" hostname="localhost" time="2.027">
+<testsuite name="com.example.MatchStatsEnginesUiSprint224Test" tests="9" skipped="0" failures="0" errors="0" timestamp="2026-12-25T00:13:28.843Z" hostname="localhost" time="2.149">
   <properties/>
-  <testcase name="desireAuctionEngine_realLotWinAndBluff_computesChampionAndMetricsAccurately" classname="com.example.MatchStatsEnginesUiSprint224Test" time="0.322"/>
-  <testcase name="desireAuctionEngine_standaloneWithoutOnFinishGame_preservesInternalSummaryScreen" classname="com.example.MatchStatsEnginesUiSprint224Test" time="0.11"/>
-  <testcase name="mechanicsEngine_realActionsAndBottomExit_preservesSessionAndEmitsExactStats" classname="com.example.MatchStatsEnginesUiSprint224Test" time="0.67"/>
-  <testcase name="neverHaveIEverEngine_immediateExitWithoutAnswers_emitsZeroActionsAndZeroXp" classname="com.example.MatchStatsEnginesUiSprint224Test" time="0.105"/>
-  <testcase name="sessionSummaryScreen_rendersNeverHaveIEverLabelsRealXpDurationAndNoFakeAchievementsOnZeroActions" classname="com.example.MatchStatsEnginesUiSprint224Test" time="0.103"/>
-  <testcase name="neverHaveIEverEngine_withPenaltiesEnabled_neverDoneIsNeverCountedAsSkip" classname="com.example.MatchStatsEnginesUiSprint224Test" time="0.146"/>
-  <testcase name="sessionSummaryScreen_rendersDesireAuctionLabelsRankingUnlockedAchievementsRealXpAndDuration" classname="com.example.MatchStatsEnginesUiSprint224Test" time="0.105"/>
-  <testcase name="neverHaveIEverEngine_recordsAlreadyDoneNeverDoneAndSkipSeparatelyWithoutOffByOne" classname="com.example.MatchStatsEnginesUiSprint224Test" time="0.155"/>
-  <testcase name="mechanicsEngine_topBarImmediateExit_transmitsZeroActionsWithoutHardcoded120sOrFakeXp" classname="com.example.MatchStatsEnginesUiSprint224Test" time="0.306"/>
+  <testcase name="desireAuctionEngine_realLotWinAndBluff_computesChampionAndMetricsAccurately" classname="com.example.MatchStatsEnginesUiSprint224Test" time="0.342"/>
+  <testcase name="desireAuctionEngine_standaloneWithoutOnFinishGame_preservesInternalSummaryScreen" classname="com.example.MatchStatsEnginesUiSprint224Test" time="0.121"/>
+  <testcase name="mechanicsEngine_realActionsAndBottomExit_preservesSessionAndEmitsExactStats" classname="com.example.MatchStatsEnginesUiSprint224Test" time="0.647"/>
+  <testcase name="neverHaveIEverEngine_immediateExitWithoutAnswers_emitsZeroActionsAndZeroXp" classname="com.example.MatchStatsEnginesUiSprint224Test" time="0.102"/>
+  <testcase name="sessionSummaryScreen_rendersNeverHaveIEverLabelsRealXpDurationAndNoFakeAchievementsOnZeroActions" classname="com.example.MatchStatsEnginesUiSprint224Test" time="0.192"/>
+  <testcase name="neverHaveIEverEngine_withPenaltiesEnabled_neverDoneIsNeverCountedAsSkip" classname="com.example.MatchStatsEnginesUiSprint224Test" time="0.266"/>
+  <testcase name="sessionSummaryScreen_rendersDesireAuctionLabelsRankingUnlockedAchievementsRealXpAndDuration" classname="com.example.MatchStatsEnginesUiSprint224Test" time="0.125"/>
+  <testcase name="neverHaveIEverEngine_recordsAlreadyDoneNeverDoneAndSkipSeparatelyWithoutOffByOne" classname="com.example.MatchStatsEnginesUiSprint224Test" time="0.163"/>
+  <testcase name="mechanicsEngine_topBarImmediateExit_transmitsZeroActionsWithoutHardcoded120sOrFakeXp" classname="com.example.MatchStatsEnginesUiSprint224Test" time="0.184"/>
   <system-out><![CDATA[[LGD SOUND HOOK] Trigggering audio cue: lgd_wheel_start (Triggered when the cosmic wheel begins spinning)
 [LGD SOUND HOOK] Trigggering audio cue: lgd_wheel_stop (Triggered when the cosmic wheel comes to a full stop)
 [LGD SOUND HOOK] Trigggering audio cue: lgd_player_selected (Triggered when the wheel finishes selecting the protagonist)

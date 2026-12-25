@@ -14,8 +14,12 @@ import com.example.domain.MatchNavigationContract
 import com.example.domain.PersistenceWriteResult
 import com.example.domain.SessionPersistence
 import com.example.domain.TruthOrDareModeId
+import com.example.domain.profile.IPlayerProfileStorage
+import com.example.domain.profile.PlayerPreferences
+import com.example.domain.profile.PlayerProfile
 import com.example.domain.profile.PlayerProfileManager
 import com.example.domain.profile.PlayerProfileStorage
+import com.example.domain.profile.PlayerStatistics
 import com.example.ui.gameengine.ContentDirectorAI
 import com.example.ui.gameengine.EffectDeliveryState
 import com.example.ui.gameengine.GameSession
@@ -85,6 +89,7 @@ class MatchPersistenceHardeningSprint225R1Test {
     fun tearDown() {
         SessionPersistence.commitExecutorHook = null
         PlayerProfileStorage.commitExecutorHook = null
+        PlayerProfileManager.setStorageForTesting(null)
         SessionPersistence.clearLedgerAndClosureForTesting(context)
         SessionPersistence.clearFailureLogs()
         ContentDirectorAI.resetDirector()
@@ -683,6 +688,73 @@ class MatchPersistenceHardeningSprint225R1Test {
             fallbackContract = contract
         )
         assertEquals("XP nunca deve ser inferido de scores, moedas ou confissões", 0, summary.xpEarned)
+    }
+
+    @Test
+    fun groupC_nonDurableStorageImplementation_cannotReturnSuccessOrConfirmLedger() {
+        val legacySaveCalls = AtomicInteger(0)
+        var inMemoryStats = PlayerStatistics(xp = 40, level = PlayerStatistics.calculateLevel(40))
+
+        // Implementação alternativa de IPlayerProfileStorage que NÃO implementa persistência durável
+        val nonDurableStorage = object : IPlayerProfileStorage {
+            override fun getProfile(): PlayerProfile? = null
+            override fun saveProfile(profile: PlayerProfile) {}
+            override fun getStatistics(): PlayerStatistics = inMemoryStats
+            override fun saveStatistics(stats: PlayerStatistics) {
+                legacySaveCalls.incrementAndGet()
+                inMemoryStats = stats
+            }
+            override fun getPreferences(): PlayerPreferences = PlayerPreferences()
+            override fun savePreferences(preferences: PlayerPreferences) {}
+            override fun isProfileCreated(): Boolean = true
+            override fun clearProfile() {
+                inMemoryStats = PlayerStatistics()
+            }
+        }
+
+        // 1. Contrato direto da interface: deve falhar com segurança (false) e nunca delegar para saveStatistics()
+        val directResult = nonDurableStorage.saveStatisticsDurable(inMemoryStats.copy(xp = 120))
+        assertFalse("Implementação sem persistência durável nunca pode retornar sucesso", directResult)
+        assertEquals("Fallback fail-safe não pode acionar saveStatistics() legado", 0, legacySaveCalls.get())
+        assertEquals(40, inMemoryStats.xp)
+
+        // 2. Contrato via PlayerProfileManager.addXpDurable e Ledger: nunca muta memória nem confirma CONFIRMED
+        PlayerProfileManager.setStorageForTesting(nonDurableStorage)
+        try {
+            val matchId = "match_non_durable_contract"
+            val eventId = SessionPersistence.memoryBonusEventId(matchId)
+            val execCount = AtomicInteger(0)
+
+            assertFalse(
+                "PlayerProfileManager.addXpDurable deve retornar false com storage não durável",
+                PlayerProfileManager.addXpDurable(80)
+            )
+            assertEquals("StateFlow em memória não deve mudar sem commit durável", 40, PlayerProfileManager.statistics.value.xp)
+            assertEquals(0, legacySaveCalls.get())
+
+            val ledgerState = SessionPersistence.executeIdempotentXpEffectDurable(
+                context = context,
+                matchId = matchId,
+                eventId = eventId,
+                amount = 80,
+                operationType = "memory_bonus"
+            ) { amount ->
+                execCount.incrementAndGet()
+                PlayerProfileManager.addXpDurable(amount)
+            }
+
+            assertEquals("Ledger não pode marcar CONFIRMED para storage não durável", EffectDeliveryState.INDETERMINATE, ledgerState)
+            assertEquals(EffectDeliveryState.INDETERMINATE, SessionPersistence.getEventRecord(context, eventId)?.xpState)
+            assertEquals(1, execCount.get())
+            assertEquals(0, legacySaveCalls.get())
+            assertEquals(40, PlayerProfileManager.statistics.value.xp)
+            assertTrue(
+                "Falha deve ser registrada em PersistenceFailureLog",
+                SessionPersistence.getFailureLogs().any { it.operation == "executeIdempotentXpEffectDurable" }
+            )
+        } finally {
+            PlayerProfileManager.setStorageForTesting(null)
+        }
     }
 
     // =========================================================================

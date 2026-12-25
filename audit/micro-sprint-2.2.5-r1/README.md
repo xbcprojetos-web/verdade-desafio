@@ -20,8 +20,8 @@
 ### Bloqueio B — Confirmação prematura no Ledger (Room e XP global)
 - **Causa raiz anterior:** `RelationshipViewModel.recordCardPlayed()` e `advanceGameProgress()` lançavam coroutines fire-and-forget em `viewModelScope.launch`, fazendo o Ledger marcar `CONFIRMED` antes da conclusão real da gravação no Room. `PlayerProfileStorage.saveStatistics()` usava `SharedPreferences.Editor.apply()` assíncrono sem retorno booleano, fazendo `PlayerProfileManager.addXp()` mutar estado e o Ledger confirmar sem confirmação durável em disco.
 - **Correção aplicada:**
-  - `PlayerProfileStorage`: adicionado `saveStatisticsDurable(stats): Boolean` usando `Editor.commit()` (com hook interno `commitExecutorHook` para injeção determinística de falha em testes), preservando `saveStatistics` legado.
-  - `PlayerProfileManager`: adicionado `addXpDurable(amount, context): Boolean` sincronizado, atualizando `_statistics` somente após `saveStatisticsDurable` retornar `true`, preservando `addXp` legado.
+  - `PlayerProfileStorage`: adicionado `saveStatisticsDurable(stats): Boolean` na interface `IPlayerProfileStorage` com contrato **fail-safe** (`fun saveStatisticsDurable(stats: PlayerStatistics): Boolean = false`, sem jamais delegar ao `saveStatistics()`/`apply()` legado nem retornar `true` sem persistência durável) e implementado em `PlayerProfileStorage` usando `Editor.commit()` (com hook interno `commitExecutorHook` para injeção determinística de falha em testes), preservando `saveStatistics` legado.
+  - `PlayerProfileManager`: adicionado `addXpDurable(amount, context): Boolean` sincronizado, atualizando `_statistics` somente após `saveStatisticsDurable` retornar `true`, preservando `addXp` legado (e adicionado `internal fun setStorageForTesting(...)` exclusivo para validação contratual de implementações alternativas de `IPlayerProfileStorage`).
   - `RelationshipViewModel`: adicionados `recordCardPlayedConfirmed(...)`, `advanceGameProgressConfirmed(...)` (executando o `suspend` real de `RelationshipRepository` em `Dispatchers.IO` e emitindo `onResult(true/false)` somente após conclusão/exceção, sem alterar `RelationshipRepository` ou schema Room) e `addXpDurable(amount): Boolean`.
   - `SessionPersistence`: adicionados `executeIdempotentXpEffectDurable`, `executeIdempotentXpEffectDurableAsync`, `executeIdempotentRoomHistoryEffectAsync` e `executeIdempotentGameProgressEffectAsync`. O Ledger grava `DISPATCHED_UNCONFIRMED` antes do disparo e só promove para `CONFIRMED` mediante confirmação real do destino (`true`), marcando `INDETERMINATE` em falha/exceção/interrupção sem replay cego.
   - `MainActivity`, `MechanicsEngine`, `NeverHaveIEverEngine` e `DesireAuctionEngine`: fluxos ativos conectados às APIs confirmáveis/duráveis, preservando assinaturas padrão compatíveis com testes existentes.
@@ -35,9 +35,11 @@
 ## 2. Comandos Executados
 
 ```bash
-./gradlew :app:assembleDebug :app:compileDebugUnitTestKotlin --console=plain 2>&1 | tee audit/micro-sprint-2.2.5-r1/gradle-compile.log
+./gradlew :app:compileDebugKotlin --rerun :app:compileDebugUnitTestKotlin --rerun :app:assembleDebug --rerun --console=plain 2>&1 | tee audit/micro-sprint-2.2.5-r1/gradle-compile.log
 ./gradlew :app:testDebugUnitTest --rerun --console=plain 2>&1 | tee audit/micro-sprint-2.2.5-r1/gradle-test.log
 ```
+
+*(Na execução acima, `:app:compileDebugKotlin`, `:app:compileDebugUnitTestKotlin` e `:app:assembleDebug` executaram recompilação integral com `--rerun`, sem resultado `UP-TO-DATE`.)*
 
 ---
 
@@ -53,7 +55,7 @@
   7. `app/src/main/java/com/example/ui/screens/NeverHaveIEverEngine.kt`
   8. `app/src/main/java/com/example/ui/screens/DesireAuctionEngine.kt`
 - **Testes adicionados (1 arquivo):**
-  1. `app/src/test/java/com/example/MatchPersistenceHardeningSprint225R1Test.kt` (12 testes cobrindo Grupos A, B, C e D)
+  1. `app/src/test/java/com/example/MatchPersistenceHardeningSprint225R1Test.kt` (13 testes cobrindo Grupos A, B, C e D, incluindo teste contratual de implementação não durável de `IPlayerProfileStorage`)
 - **Testes modificados (2 arquivos):**
   1. `app/src/test/java/com/example/MatchPersistenceContractSprint225Test.kt` (adaptação do Teste #7 ao retorno `ClosurePersistenceResult.Persisted`)
   2. `app/src/test/java/com/example/PipelineSelectionAuditTest.kt` (redirecionamento de saída para `build/reports/pipeline_selection_audit_final.md`)
@@ -62,7 +64,7 @@
 
 ---
 
-## 4. Resultados da Suíte de Testes (30 classes · 191/191 aprovados)
+## 4. Resultados da Suíte de Testes (30 classes · 192/192 aprovados)
 
 | Classe de Teste | Testes | Aprovados | Falhas | Erros | Ignorados |
 |---|---:|---:|---:|---:|---:|
@@ -85,7 +87,7 @@
 | `com.example.MatchConfigContractSprint223Test` | 11 | 11 | 0 | 0 | 0 |
 | `com.example.MatchConfigEnginesUiSprint223Test` | 13 | 13 | 0 | 0 | 0 |
 | `com.example.MatchPersistenceContractSprint225Test` | 11 | 11 | 0 | 0 | 0 |
-| `com.example.MatchPersistenceHardeningSprint225R1Test` | 12 | 12 | 0 | 0 | 0 |
+| `com.example.MatchPersistenceHardeningSprint225R1Test` | 13 | 13 | 0 | 0 | 0 |
 | `com.example.MatchResumeEnginesUiSprint225Test` | 6 | 6 | 0 | 0 | 0 |
 | `com.example.MatchStatsEnginesUiSprint224Test` | 9 | 9 | 0 | 0 | 0 |
 | `com.example.MatchStatsSummarySprint224Test` | 11 | 11 | 0 | 0 | 0 |
@@ -96,11 +98,11 @@
 | `com.example.SessionConstitutionTest` | 6 | 6 | 0 | 0 | 0 |
 | `com.example.TransitionEngineTest` | 2 | 2 | 0 | 0 | 0 |
 | `com.example.WebGuestServerAndQrTest` | 3 | 3 | 0 | 0 | 0 |
-| **TOTAL** | **191** | **191** | **0** | **0** | **0** |
+| **TOTAL** | **192** | **192** | **0** | **0** | **0** |
 
 ---
 
-## 5. Registro de Testes com Falha Injetada (`MatchPersistenceHardeningSprint225R1Test`)
+## 5. Registro de Testes com Falha Injetada (`MatchPersistenceHardeningSprint225R1Test` — 13/13)
 
 - **Grupo A (Encerramento Transacional):**
   - `groupA_beginRecoverableClosureCommitFailure_keepsSessionActiveAndResumable` — injeta `SessionPersistence.commitExecutorHook = { false }`; comprova `Failed`, `session.lifecycleState == ACTIVE`, registro de falha em `PersistenceFailureLog`, ausência de `TerminalClosureRecord` e retomada íntegra da partida.
@@ -112,21 +114,23 @@
   - `groupB_roomHistoryAndProgressAsync_callbackFailureMarksIndeterminateWithoutConfirming` — comprova `INDETERMINATE` e ausência de replay cego quando destino falha (`false`).
   - `groupB_roomAsync_processInterruptionBeforeCallback_reconcilesToIndeterminateNoBlindReplay` — simula morte do processo antes do callback e comprova reconciliação para `INDETERMINATE` sem duplicação.
   - `groupB_realRoomViewModelConfirmedApis_writeRealRowsBeforeConfirmingLedger` — valida gravação real em SQLite via `RelationshipViewModel.recordCardPlayedConfirmed` e `advanceGameProgressConfirmed` antes da confirmação no Ledger.
-- **Grupo C (XP Global Durável):**
+- **Grupo C (XP Global Durável e Contrato de `IPlayerProfileStorage`):**
   - `groupC_durableXpSuccess_runsOffMainThreadPersistsAndConfirmsLedger` — comprova execução fora da Main Thread (`Looper.getMainLooper().thread !== Thread.currentThread()`), persistência real em `player_profile_prefs`, `CONFIRMED` no Ledger e idempotência.
   - `groupC_durableXpInjectedCommitFailure_doesNotConfirmDoesNotMutateMemoryAndLogsFailure` — injeta `PlayerProfileStorage.commitExecutorHook = { false }`; comprova `INDETERMINATE` (nunca `CONFIRMED`), preservação do XP em memória/disco, log de falha e não duplicação na recuperação.
   - `groupC_noXpInferenceFromScoresCoinsOrConfessions` — confirma preservação da regra homologada no 2.2.4 (sem inferir XP de scores, moedas ou confissões).
+  - `groupC_nonDurableStorageImplementation_cannotReturnSuccessOrConfirmLedger` — instancia implementação alternativa de `IPlayerProfileStorage` sem override durável; comprova retorno `false`, `0` chamadas ao `saveStatistics()` legado, preservação do XP em memória e estado `INDETERMINATE` (nunca `CONFIRMED`) no Ledger.
 - **Grupo D (Compatibilidade e Isolamento de Relatório):**
   - `groupD_legacyApisRemainCompatibleWhileDurableApisWorkSideBySide` — confirma coexistência limpa das APIs legadas e duráveis.
   - Evidência externa verificada: `app/PIPELINE_SELECTION_AUDIT_FINAL.md` manteve exatamente o mesmo SHA-256 (`ff8141af352aa34d6139164c8df4b7696119e9217901ea1268b9e38e9da3e9d6`) antes e depois da suíte completa, enquanto `app/build/reports/pipeline_selection_audit_final.md` (3.702 bytes) foi gerado corretamente em `build/reports/`.
 
 ---
 
-## 6. Riscos Residuais Honestos (Limitações Cross-Store)
+## 6. Riscos Residuais Honestos (Limitações Cross-Store e Ambiente de Teste)
 
 1. **Janela residual entre destino externo e confirmação no Ledger (cross-store):** Como `Room` (SQLite), `player_profile_prefs` (`SharedPreferences`) e `vd_active_match_persistence_v1` (`SharedPreferences` do Ledger) são armazenamentos distintos sem transação distribuída (2PC), se o processo morrer no exato intervalo após o commit no destino (Room ou XP global) e antes do commit de `CONFIRMED` no Ledger, o evento permanecerá em `DISPATCHED_UNCONFIRMED` e será reconciliado na reabertura para `INDETERMINATE` (recusando replay cego para priorizar a não duplicação).
 2. **UI de erro em falha de encerramento:** Quando `beginRecoverableClosure` ou `completeRecoverableClosure` falha em `MainActivity.finishCurrentMatch()`, a sessão ativa é preservada intacta para nova tentativa (sem perda de dados nem limpeza indevida), porém a exibição de um feedback visual dedicado (banner/toast específico de retry) pode ser refinada em etapa futura de UX.
 3. **Semântica de Room sem alteração de schema:** `RelationshipRepository.recordGameHistory()` internamente também chama `advanceGameLevelProgress(gameTitle, 20)`. Como o schema Room e `RelationshipRepository.kt` permaneceram intocados por escopo, deduplicação forte no nível de tabela SQLite (ex.: constraint UNIQUE por `eventId`) permanece fora do escopo deste micro-sprint.
+4. **Logs `AudioTrack.play() called on uninitialized AudioTrack` em `system-err` (pré-existente em Robolectric):** Os XMLs das suítes de UI `MatchResumeEnginesUiSprint225Test` e `MatchStatsEnginesUiSprint224Test` registram exceções capturadas em `system-err` vindas de `AudioTrack.play()` durante a execução em ambiente Robolectric (sem hardware de áudio real). Os testes permanecem aprovados e o comportamento é pré-existente ao R1 (fora do escopo de áudio deste corretivo), ficando registrado como risco técnico residual para higienização futura do subsistema de áudio em testes JVM.
 
 ---
 

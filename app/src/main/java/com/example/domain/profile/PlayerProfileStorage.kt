@@ -12,10 +12,13 @@ interface IPlayerProfileStorage {
     fun saveProfile(profile: PlayerProfile)
     fun getStatistics(): PlayerStatistics
     fun saveStatistics(stats: PlayerStatistics)
-    fun saveStatisticsDurable(stats: PlayerStatistics): Boolean {
-        saveStatistics(stats)
-        return true
-    }
+    /**
+     * Persiste estatísticas de forma durável com confirmação real.
+     * Contrato fail-safe: implementações sem suporte a persistência durável
+     * não podem declarar sucesso nem delegar ao método legado assíncrono,
+     * retornando false por padrão.
+     */
+    fun saveStatisticsDurable(stats: PlayerStatistics): Boolean = false
     fun getPreferences(): PlayerPreferences
     fun savePreferences(preferences: PlayerPreferences)
     fun isProfileCreated(): Boolean

@@ -1,19 +1,19 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<testsuite name="com.example.GameModalityAndLobbyComprehensiveTest" tests="13" skipped="0" failures="0" errors="0" timestamp="2026-12-21T13:37:49.977Z" hostname="localhost" time="1.335">
+<testsuite name="com.example.GameModalityAndLobbyComprehensiveTest" tests="13" skipped="0" failures="0" errors="0" timestamp="2026-12-25T00:13:14.474Z" hostname="localhost" time="1.423">
   <properties/>
-  <testcase name="testLobbyGuestJoinAndReadyStateToggle" classname="com.example.GameModalityAndLobbyComprehensiveTest" time="0.055"/>
+  <testcase name="testLobbyGuestJoinAndReadyStateToggle" classname="com.example.GameModalityAndLobbyComprehensiveTest" time="0.068"/>
   <testcase name="testGrammarAndPhrasingEnsureVerdadeFormat" classname="com.example.GameModalityAndLobbyComprehensiveTest" time="0.031"/>
-  <testcase name="testPremiumManagerLockRules" classname="com.example.GameModalityAndLobbyComprehensiveTest" time="0.036"/>
-  <testcase name="testLobbyQRPayloadFormat" classname="com.example.GameModalityAndLobbyComprehensiveTest" time="0.033"/>
-  <testcase name="testMechanicsEngineTruthAndDareConvenienceMethods" classname="com.example.GameModalityAndLobbyComprehensiveTest" time="0.244"/>
-  <testcase name="testTruthGenerationAcrossAllIntensitiesAndAtmospheres" classname="com.example.GameModalityAndLobbyComprehensiveTest" time="0.414"/>
-  <testcase name="testDareGenerationAcrossAllIntensitiesAndAtmospheres" classname="com.example.GameModalityAndLobbyComprehensiveTest" time="0.327"/>
-  <testcase name="testUniversalContentLibraryIntegrity" classname="com.example.GameModalityAndLobbyComprehensiveTest" time="0.029"/>
+  <testcase name="testPremiumManagerLockRules" classname="com.example.GameModalityAndLobbyComprehensiveTest" time="0.031"/>
+  <testcase name="testLobbyQRPayloadFormat" classname="com.example.GameModalityAndLobbyComprehensiveTest" time="0.056"/>
+  <testcase name="testMechanicsEngineTruthAndDareConvenienceMethods" classname="com.example.GameModalityAndLobbyComprehensiveTest" time="0.322"/>
+  <testcase name="testTruthGenerationAcrossAllIntensitiesAndAtmospheres" classname="com.example.GameModalityAndLobbyComprehensiveTest" time="0.366"/>
+  <testcase name="testDareGenerationAcrossAllIntensitiesAndAtmospheres" classname="com.example.GameModalityAndLobbyComprehensiveTest" time="0.34"/>
+  <testcase name="testUniversalContentLibraryIntegrity" classname="com.example.GameModalityAndLobbyComprehensiveTest" time="0.03"/>
   <testcase name="testLocalRoomSyncEngineCreationAndPIN" classname="com.example.GameModalityAndLobbyComprehensiveTest" time="0.03"/>
-  <testcase name="testLobbyPacksAndDynamicExperiencePreparation" classname="com.example.GameModalityAndLobbyComprehensiveTest" time="0.038"/>
-  <testcase name="testAllGameModalitiesInRegistry" classname="com.example.GameModalityAndLobbyComprehensiveTest" time="0.032"/>
-  <testcase name="testLobbySettingsUpdateSync" classname="com.example.GameModalityAndLobbyComprehensiveTest" time="0.03"/>
-  <testcase name="testPlayBillingProductIdentifiers" classname="com.example.GameModalityAndLobbyComprehensiveTest" time="0.028"/>
+  <testcase name="testLobbyPacksAndDynamicExperiencePreparation" classname="com.example.GameModalityAndLobbyComprehensiveTest" time="0.034"/>
+  <testcase name="testAllGameModalitiesInRegistry" classname="com.example.GameModalityAndLobbyComprehensiveTest" time="0.036"/>
+  <testcase name="testLobbySettingsUpdateSync" classname="com.example.GameModalityAndLobbyComprehensiveTest" time="0.038"/>
+  <testcase name="testPlayBillingProductIdentifiers" classname="com.example.GameModalityAndLobbyComprehensiveTest" time="0.032"/>
   <system-out><![CDATA[]]></system-out>
   <system-err><![CDATA[]]></system-err>
 </testsuite>

@@ -37,6 +37,23 @@ object PlayerProfileManager {
         }
     }
 
+    /**
+     * Hook interno exclusivo para testes de contrato de IPlayerProfileStorage.
+     */
+    internal fun setStorageForTesting(customStorage: IPlayerProfileStorage?) {
+        synchronized(statsLock) {
+            storage = customStorage
+            boundContext = null
+            if (customStorage != null) {
+                _statistics.value = customStorage.getStatistics()
+                _preferences.value = customStorage.getPreferences()
+            } else {
+                _statistics.value = PlayerStatistics()
+                _preferences.value = PlayerPreferences()
+            }
+        }
+    }
+
     private fun loadData(storage: IPlayerProfileStorage) {
         var profile = storage.getProfile()
         if (profile == null) {

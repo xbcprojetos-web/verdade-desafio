@@ -63,7 +63,7 @@
 </td>
 <td>
 <div class="infoBox duration">
-<div class="counter">0.061s</div>
+<div class="counter">0.046s</div>
 <p>duration</p>
 </div>
 </td>
@@ -85,7 +85,7 @@
 <div class="tab">
 <h2>error output</h2>
 <span class="code">
-<pre id="root-0-test-stderr-truthOrDare_allFourOfficialModes_keepDistinctCanonicalIdentity">Exception in thread &quot;SDK 36 Main Thread @coroutine#21&quot; java.lang.IllegalStateException: Cannot perform this operation because the connection pool has been closed.
+<pre id="root-0-test-stderr-truthOrDare_allFourOfficialModes_keepDistinctCanonicalIdentity">Exception in thread &quot;SDK 36 Main Thread @coroutine#9&quot; java.lang.IllegalStateException: Cannot perform this operation because the connection pool has been closed.
 	at android.database.sqlite.SQLiteConnectionPool.throwIfClosedLocked(SQLiteConnectionPool.java:1110)
 	at android.database.sqlite.SQLiteConnectionPool.waitForConnection(SQLiteConnectionPool.java:723)
 	at android.database.sqlite.SQLiteConnectionPool.acquireConnection(SQLiteConnectionPool.java:406)
@@ -108,7 +108,7 @@
 	at androidx.room.util.DBUtil__DBUtil_androidKt.performSuspending(DBUtil.android.kt:247)
 	at com.example.data.repository.RelationshipRepository.seedDatabase(RelationshipRepository.kt:101)
 	at com.example.ui.viewmodel.RelationshipViewModel$1.invokeSuspend(RelationshipViewModel.kt:264)
-	Suppressed: kotlinx.coroutines.internal.DiagnosticCoroutineContextException: [CoroutineId(21), &quot;coroutine#21&quot;:StandaloneCoroutine{Cancelling}@759227af, Dispatchers.Main.immediate]
+	Suppressed: kotlinx.coroutines.internal.DiagnosticCoroutineContextException: [CoroutineId(9), &quot;coroutine#9&quot;:StandaloneCoroutine{Cancelling}@5d0eff7a, Dispatchers.Main.immediate]
 Caused by: java.lang.IllegalStateException: Cannot perform this operation because the connection pool has been closed.
 	at android.database.sqlite.SQLiteConnectionPool.throwIfClosedLocked(SQLiteConnectionPool.java:1110)
 	at android.database.sqlite.SQLiteConnectionPool.waitForConnection(SQLiteConnectionPool.java:723)
@@ -144,23 +144,46 @@ Caused by: java.lang.Exception: SQLiteConnectionPool.close()
 	at android.database.sqlite.SQLiteDatabase.onAllReferencesReleased(SQLiteDatabase.java)
 	at android.database.sqlite.SQLiteClosable.$$robo$$android_database_sqlite_SQLiteClosable$releaseReference(SQLiteClosable.java:92)
 	at android.database.sqlite.SQLiteClosable.releaseReference(SQLiteClosable.java)
-	at android.database.sqlite.SQLiteDatabase.$$robo$$android_database_sqlite_SQLiteDatabase$rawQueryWithFactory(SQLiteDatabase.java:1854)
-	at android.database.sqlite.SQLiteDatabase.rawQueryWithFactory(SQLiteDatabase.java)
-	at android.database.sqlite.SQLiteDatabase.$$robo$$android_database_sqlite_SQLiteDatabase$rawQueryWithFactory(SQLiteDatabase.java:1823)
-	at android.database.sqlite.SQLiteDatabase.rawQueryWithFactory(SQLiteDatabase.java)
-	at androidx.sqlite.db.framework.FrameworkSQLiteDatabase.query(FrameworkSQLiteDatabase.android.kt:179)
-	at androidx.room.driver.SupportSQLiteStatement$SupportAndroidSQLiteStatement.ensureCursor(SupportSQLiteStatement.android.kt:241)
-	at androidx.room.driver.SupportSQLiteStatement$SupportAndroidSQLiteStatement.getColumnCount(SupportSQLiteStatement.android.kt:160)
-	at androidx.room.util.SQLiteStatementUtil__StatementUtilKt.columnIndexOfCommon(StatementUtil.kt:51)
-	at androidx.room.util.SQLiteStatementUtil.columnIndexOfCommon(Unknown Source)
-	at androidx.room.util.SQLiteStatementUtil__StatementUtil_androidKt.columnIndexOf(StatementUtil.android.kt:31)
-	at androidx.room.util.SQLiteStatementUtil.columnIndexOf(Unknown Source)
-	at androidx.room.util.SQLiteStatementUtil__StatementUtilKt.getColumnIndexOrThrow(StatementUtil.kt:33)
-	at androidx.room.util.SQLiteStatementUtil.getColumnIndexOrThrow(Unknown Source)
-	at com.example.data.db.RelationshipDao_Impl.getProfileDirect$lambda$5(RelationshipDao_Impl.kt:187)
-	at androidx.room.util.DBUtil__DBUtil_androidKt$performSuspending$lambda$1$$inlined$internalPerform$1.invokeSuspend(DBUtil.kt:68)
-	at androidx.room.util.DBUtil__DBUtil_androidKt$performSuspending$lambda$1$$inlined$internalPerform$1.invoke(DBUtil.kt)
-	... 10 more
+	at android.database.sqlite.SQLiteClosable.$$robo$$android_database_sqlite_SQLiteClosable$close(SQLiteClosable.java:124)
+	at android.database.sqlite.SQLiteClosable.close(SQLiteClosable.java)
+	at android.database.sqlite.SQLiteOpenHelper.$$robo$$android_database_sqlite_SQLiteOpenHelper$close(SQLiteOpenHelper.java:472)
+	at android.database.sqlite.SQLiteOpenHelper.close(SQLiteOpenHelper.java)
+	at androidx.sqlite.db.framework.FrameworkSQLiteOpenHelper$OpenHelper.close(FrameworkSQLiteOpenHelper.android.kt:291)
+	at androidx.sqlite.db.framework.FrameworkSQLiteOpenHelper.close(FrameworkSQLiteOpenHelper.android.kt:103)
+	at androidx.room.driver.SupportSQLiteConnectionPool.close(SupportSQLiteConnectionPool.android.kt:46)
+	at androidx.room.RoomConnectionManager.close(RoomConnectionManager.android.kt:138)
+	at androidx.room.RoomDatabase.onClosed(RoomDatabase.android.kt:549)
+	at androidx.room.RoomDatabase.access$onClosed(RoomDatabase.android.kt:95)
+	at androidx.room.RoomDatabase$closeBarrier$1.invoke(RoomDatabase.android.kt:149)
+	at androidx.room.RoomDatabase$closeBarrier$1.invoke(RoomDatabase.android.kt:149)
+	at androidx.room.concurrent.CloseBarrier.close$room_runtime_release(CloseBarrier.kt:91)
+	at androidx.room.RoomDatabase.close(RoomDatabase.android.kt:543)
+	at com.example.ui.viewmodel.RelationshipViewModel.onCleared(RelationshipViewModel.kt:335)
+	at androidx.lifecycle.ViewModel.clear$lifecycle_viewmodel_release(ViewModel.jvm.kt:69)
+	at androidx.lifecycle.ViewModelStore.clear(ViewModelStore.kt:69)
+	at com.example.GameIdentityNavigationSprint22Test.tearDown(GameIdentityNavigationSprint22Test.kt:79)
+	at java.base/jdk.internal.reflect.DirectMethodHandleAccessor.invoke(DirectMethodHandleAccessor.java:103)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
+	at org.junit.runners.model.FrameworkMethod$1.runReflectiveCall(FrameworkMethod.java:59)
+	at org.junit.internal.runners.model.ReflectiveCallable.run(ReflectiveCallable.java:12)
+	at org.junit.runners.model.FrameworkMethod.invokeExplosively(FrameworkMethod.java:56)
+	at org.junit.internal.runners.statements.RunAfters.invokeMethod(RunAfters.java:46)
+	at org.junit.internal.runners.statements.RunAfters.evaluate(RunAfters.java:33)
+	at org.junit.runners.ParentRunner$3.evaluate(ParentRunner.java:306)
+	at org.robolectric.RobolectricTestRunner$HelperTestRunner$1.evaluate(RobolectricTestRunner.java:524)
+	at org.robolectric.internal.SandboxTestRunner.executeInSandbox(SandboxTestRunner.java:494)
+	at org.robolectric.internal.SandboxTestRunner.access$900(SandboxTestRunner.java:67)
+	at org.robolectric.internal.SandboxTestRunner$7.evaluate(SandboxTestRunner.java:442)
+	at org.junit.runners.BlockJUnit4ClassRunner$1.evaluate(BlockJUnit4ClassRunner.java:100)
+	at org.junit.runners.ParentRunner.runLeaf(ParentRunner.java:366)
+	at org.junit.runners.BlockJUnit4ClassRunner.runChild(BlockJUnit4ClassRunner.java:103)
+	at org.robolectric.internal.SandboxTestRunner.access$600(SandboxTestRunner.java:67)
+	at org.robolectric.internal.SandboxTestRunner$6.evaluate(SandboxTestRunner.java:333)
+	at org.robolectric.internal.SandboxTestRunner$3.evaluate(SandboxTestRunner.java:233)
+	at org.robolectric.internal.SandboxTestRunner$5.lambda$evaluate$0(SandboxTestRunner.java:317)
+	at org.robolectric.internal.bytecode.Sandbox.lambda$runOnMainThread$0(Sandbox.java:101)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:317)
+	... 3 more
 </pre>
 <button class="clipboard-copy-btn" aria-label="Copy to clipboard" data-copy-element-id="root-0-test-stderr-truthOrDare_allFourOfficialModes_keepDistinctCanonicalIdentity">Copy</button>
 </span>
@@ -175,7 +198,7 @@ Caused by: java.lang.Exception: SQLiteConnectionPool.close()
 <input id="line-wrapping-toggle" type="checkbox" autocomplete="off"/>
 </label>
 </div>Generated by 
-<a href="https://www.gradle.org">Gradle 9.3.1</a> at Dec 21, 2026, 1:38:20 PM</p>
+<a href="https://www.gradle.org">Gradle 9.3.1</a> at Dec 25, 2026, 12:13:46 AM</p>
 </div>
 </div>
 </body>

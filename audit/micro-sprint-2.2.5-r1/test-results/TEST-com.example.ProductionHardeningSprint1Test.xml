@@ -1,41 +1,41 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<testsuite name="com.example.ProductionHardeningSprint1Test" tests="35" skipped="0" failures="0" errors="0" timestamp="2026-12-21T13:38:16.982Z" hostname="localhost" time="2.855">
+<testsuite name="com.example.ProductionHardeningSprint1Test" tests="35" skipped="0" failures="0" errors="0" timestamp="2026-12-25T00:13:42.690Z" hostname="localhost" time="2.973">
   <properties/>
-  <testcase name="audio_coldInitWithoutSavedPrefs_startsUnmutedWithDefaultVolume" classname="com.example.ProductionHardeningSprint1Test" time="0.08"/>
-  <testcase name="billing_temporaryErrorsDuringForegroundSync_preserveLocalPremium" classname="com.example.ProductionHardeningSprint1Test" time="0.069"/>
-  <testcase name="hostWaitingLobbyView_showsDiagnosticsButtonInDebug" classname="com.example.ProductionHardeningSprint1Test" time="0.098"/>
-  <testcase name="billing_unknownSkuInPurchaseOrRestore_neverGrantsPremium" classname="com.example.ProductionHardeningSprint1Test" time="0.067"/>
-  <testcase name="audio_volumeAndVibrationChanges_areReflectedAccurately" classname="com.example.ProductionHardeningSprint1Test" time="0.054"/>
-  <testcase name="billing_restoreOkWithEmptyList_revokesLocalPremium" classname="com.example.ProductionHardeningSprint1Test" time="0.061"/>
-  <testcase name="billing_serviceError_doesNotGrantPremium" classname="com.example.ProductionHardeningSprint1Test" time="0.052"/>
-  <testcase name="billing_restoreWithConnectionError_doesNotRevokeExistingLocalPremium" classname="com.example.ProductionHardeningSprint1Test" time="0.056"/>
-  <testcase name="billing_itemAlreadyOwnedWithActiveAnnualPurchase_grantsRealPlanAndAcknowledges" classname="com.example.ProductionHardeningSprint1Test" time="0.057"/>
-  <testcase name="audio_soundEffectsToggle_controlsMixerSilentModeAndAmbientSfx" classname="com.example.ProductionHardeningSprint1Test" time="0.057"/>
-  <testcase name="billing_clientDisconnected_blocksPurchaseReconnectsAndNeverGrantsPremium" classname="com.example.ProductionHardeningSprint1Test" time="0.069"/>
-  <testcase name="debugScreenIdentifier_isNotRenderedInReleaseMode" classname="com.example.ProductionHardeningSprint1Test" time="0.082"/>
-  <testcase name="billing_clientNull_blocksPurchaseAndNeverGrantsPremium" classname="com.example.ProductionHardeningSprint1Test" time="0.062"/>
-  <testcase name="billing_mainActivityOnResumeForegroundSync_skipsInitialDuplicateAndUnlocksActiveSubscriptionOnReturn" classname="com.example.ProductionHardeningSprint1Test" time="0.066"/>
-  <testcase name="audio_simulatedAppRestart_preservesPreferencesAndIndividualChannelVolumes" classname="com.example.ProductionHardeningSprint1Test" time="0.059"/>
-  <testcase name="billing_pendingPurchaseApprovedInBackground_unlocksOnForegroundSync" classname="com.example.ProductionHardeningSprint1Test" time="0.056"/>
-  <testcase name="paywall_unavailableProducts_showsUnavailableAndNeverDisplaysHardcodedFakePrices" classname="com.example.ProductionHardeningSprint1Test" time="0.139"/>
-  <testcase name="billing_restoreWithActivePurchase_unlocksRealPlanAndAcknowledges" classname="com.example.ProductionHardeningSprint1Test" time="0.059"/>
-  <testcase name="billing_restoreWhenClientDisconnected_doesNotRevokeExistingLocalPremium" classname="com.example.ProductionHardeningSprint1Test" time="0.076"/>
-  <testcase name="billing_restoreFromBackgroundThread_deliversCallbackAndPaywallUiEffectsOnMainThread" classname="com.example.ProductionHardeningSprint1Test" time="0.272"/>
-  <testcase name="billing_itemAlreadyOwnedWithoutActivePurchase_doesNotGrantPremium" classname="com.example.ProductionHardeningSprint1Test" time="0.083"/>
-  <testcase name="debugScreenIdentifier_isRenderedInDebugMode" classname="com.example.ProductionHardeningSprint1Test" time="0.088"/>
-  <testcase name="billing_offerTokenMissing_blocksPurchaseAndNeverGrantsPremium" classname="com.example.ProductionHardeningSprint1Test" time="0.065"/>
+  <testcase name="audio_coldInitWithoutSavedPrefs_startsUnmutedWithDefaultVolume" classname="com.example.ProductionHardeningSprint1Test" time="0.079"/>
+  <testcase name="billing_temporaryErrorsDuringForegroundSync_preserveLocalPremium" classname="com.example.ProductionHardeningSprint1Test" time="0.061"/>
+  <testcase name="hostWaitingLobbyView_showsDiagnosticsButtonInDebug" classname="com.example.ProductionHardeningSprint1Test" time="0.086"/>
+  <testcase name="billing_unknownSkuInPurchaseOrRestore_neverGrantsPremium" classname="com.example.ProductionHardeningSprint1Test" time="0.099"/>
+  <testcase name="audio_volumeAndVibrationChanges_areReflectedAccurately" classname="com.example.ProductionHardeningSprint1Test" time="0.076"/>
+  <testcase name="billing_restoreOkWithEmptyList_revokesLocalPremium" classname="com.example.ProductionHardeningSprint1Test" time="0.063"/>
+  <testcase name="billing_serviceError_doesNotGrantPremium" classname="com.example.ProductionHardeningSprint1Test" time="0.115"/>
+  <testcase name="billing_restoreWithConnectionError_doesNotRevokeExistingLocalPremium" classname="com.example.ProductionHardeningSprint1Test" time="0.067"/>
+  <testcase name="billing_itemAlreadyOwnedWithActiveAnnualPurchase_grantsRealPlanAndAcknowledges" classname="com.example.ProductionHardeningSprint1Test" time="0.063"/>
+  <testcase name="audio_soundEffectsToggle_controlsMixerSilentModeAndAmbientSfx" classname="com.example.ProductionHardeningSprint1Test" time="0.058"/>
+  <testcase name="billing_clientDisconnected_blocksPurchaseReconnectsAndNeverGrantsPremium" classname="com.example.ProductionHardeningSprint1Test" time="0.066"/>
+  <testcase name="debugScreenIdentifier_isNotRenderedInReleaseMode" classname="com.example.ProductionHardeningSprint1Test" time="0.083"/>
+  <testcase name="billing_clientNull_blocksPurchaseAndNeverGrantsPremium" classname="com.example.ProductionHardeningSprint1Test" time="0.064"/>
+  <testcase name="billing_mainActivityOnResumeForegroundSync_skipsInitialDuplicateAndUnlocksActiveSubscriptionOnReturn" classname="com.example.ProductionHardeningSprint1Test" time="0.076"/>
+  <testcase name="audio_simulatedAppRestart_preservesPreferencesAndIndividualChannelVolumes" classname="com.example.ProductionHardeningSprint1Test" time="0.061"/>
+  <testcase name="billing_pendingPurchaseApprovedInBackground_unlocksOnForegroundSync" classname="com.example.ProductionHardeningSprint1Test" time="0.062"/>
+  <testcase name="paywall_unavailableProducts_showsUnavailableAndNeverDisplaysHardcodedFakePrices" classname="com.example.ProductionHardeningSprint1Test" time="0.152"/>
+  <testcase name="billing_restoreWithActivePurchase_unlocksRealPlanAndAcknowledges" classname="com.example.ProductionHardeningSprint1Test" time="0.066"/>
+  <testcase name="billing_restoreWhenClientDisconnected_doesNotRevokeExistingLocalPremium" classname="com.example.ProductionHardeningSprint1Test" time="0.077"/>
+  <testcase name="billing_restoreFromBackgroundThread_deliversCallbackAndPaywallUiEffectsOnMainThread" classname="com.example.ProductionHardeningSprint1Test" time="0.185"/>
+  <testcase name="billing_itemAlreadyOwnedWithoutActivePurchase_doesNotGrantPremium" classname="com.example.ProductionHardeningSprint1Test" time="0.075"/>
+  <testcase name="debugScreenIdentifier_isRenderedInDebugMode" classname="com.example.ProductionHardeningSprint1Test" time="0.072"/>
+  <testcase name="billing_offerTokenMissing_blocksPurchaseAndNeverGrantsPremium" classname="com.example.ProductionHardeningSprint1Test" time="0.061"/>
   <testcase name="billing_syncOnForegroundWhenDisconnected_reconnectsWithoutRevokingLocalPremium" classname="com.example.ProductionHardeningSprint1Test" time="0.055"/>
-  <testcase name="billing_syncOnForegroundWithoutActiveSubscription_revokesLocalPremium" classname="com.example.ProductionHardeningSprint1Test" time="0.058"/>
-  <testcase name="audio_initWithSavedPlayerPreferences_synchronizesMixerAndAmbientEngine" classname="com.example.ProductionHardeningSprint1Test" time="0.066"/>
-  <testcase name="billing_userCanceled_doesNotGrantPremium" classname="com.example.ProductionHardeningSprint1Test" time="0.054"/>
-  <testcase name="debugScreenIdentifier_copyButtonCopiesAllThreePartsToClipboard" classname="com.example.ProductionHardeningSprint1Test" time="0.169"/>
-  <testcase name="paywall_restoreSuccessDoesNotDuplicateCallbacksAndErrorDoesNotDismissPaywall" classname="com.example.ProductionHardeningSprint1Test" time="0.124"/>
-  <testcase name="hostWaitingLobbyView_hidesDiagnosticsButtonInReleaseAndShowsInDebug" classname="com.example.ProductionHardeningSprint1Test" time="0.069"/>
-  <testcase name="billing_productMissing_blocksPurchaseAndNeverGrantsPremium" classname="com.example.ProductionHardeningSprint1Test" time="0.079"/>
-  <testcase name="paywall_pricesUpdateReactivelyWhenQuerySubscriptionsCompletes" classname="com.example.ProductionHardeningSprint1Test" time="0.108"/>
-  <testcase name="billing_launchBillingFlowFailure_returnsFalseAndNeverGrantsPremium" classname="com.example.ProductionHardeningSprint1Test" time="0.064"/>
-  <testcase name="paywallDialog_clickingSubscribeWithoutPlayBilling_neverGrantsPremium" classname="com.example.ProductionHardeningSprint1Test" time="0.111"/>
-  <testcase name="billing_pendingPurchase_doesNotGrantPremium" classname="com.example.ProductionHardeningSprint1Test" time="0.056"/>
+  <testcase name="billing_syncOnForegroundWithoutActiveSubscription_revokesLocalPremium" classname="com.example.ProductionHardeningSprint1Test" time="0.109"/>
+  <testcase name="audio_initWithSavedPlayerPreferences_synchronizesMixerAndAmbientEngine" classname="com.example.ProductionHardeningSprint1Test" time="0.061"/>
+  <testcase name="billing_userCanceled_doesNotGrantPremium" classname="com.example.ProductionHardeningSprint1Test" time="0.089"/>
+  <testcase name="debugScreenIdentifier_copyButtonCopiesAllThreePartsToClipboard" classname="com.example.ProductionHardeningSprint1Test" time="0.179"/>
+  <testcase name="paywall_restoreSuccessDoesNotDuplicateCallbacksAndErrorDoesNotDismissPaywall" classname="com.example.ProductionHardeningSprint1Test" time="0.125"/>
+  <testcase name="hostWaitingLobbyView_hidesDiagnosticsButtonInReleaseAndShowsInDebug" classname="com.example.ProductionHardeningSprint1Test" time="0.078"/>
+  <testcase name="billing_productMissing_blocksPurchaseAndNeverGrantsPremium" classname="com.example.ProductionHardeningSprint1Test" time="0.058"/>
+  <testcase name="paywall_pricesUpdateReactivelyWhenQuerySubscriptionsCompletes" classname="com.example.ProductionHardeningSprint1Test" time="0.105"/>
+  <testcase name="billing_launchBillingFlowFailure_returnsFalseAndNeverGrantsPremium" classname="com.example.ProductionHardeningSprint1Test" time="0.063"/>
+  <testcase name="paywallDialog_clickingSubscribeWithoutPlayBilling_neverGrantsPremium" classname="com.example.ProductionHardeningSprint1Test" time="0.109"/>
+  <testcase name="billing_pendingPurchase_doesNotGrantPremium" classname="com.example.ProductionHardeningSprint1Test" time="0.063"/>
   <system-out><![CDATA[]]></system-out>
   <system-err><![CDATA[]]></system-err>
 </testsuite>
