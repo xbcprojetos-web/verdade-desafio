@@ -70,7 +70,9 @@ fun NeverHaveIEverGameScreen(
     session: com.example.ui.gameengine.GameSession? = null,
     onFinishGame: ((com.example.ui.gameengine.GameStats) -> Unit)? = null,
     onAdvanceGameProgressConfirmed: ((String, Int, (Boolean) -> Unit) -> Unit)? = null,
-    onAddXpDurable: ((Int) -> Boolean)? = null
+    onAddXpDurable: ((Int) -> Boolean)? = null,
+    onAddXpForEventDurable: ((String, Int) -> com.example.domain.profile.XpEventApplyResult)? = null,
+    onCheckXpEventApplied: ((String) -> Boolean)? = null
 ) {
     val coroutineScope = rememberCoroutineScope()
     val nhieContext = androidx.compose.ui.platform.LocalContext.current
@@ -248,13 +250,28 @@ fun NeverHaveIEverGameScreen(
         if (amount <= 0) return
         if (session != null && !eventId.isNullOrBlank()) {
             val existing = com.example.domain.SessionPersistence.getEventRecord(nhieContext, eventId)
+            val alreadyInDestination = onCheckXpEventApplied?.invoke(eventId) == true
             val alreadyCredited = existing?.xpState == com.example.ui.gameengine.EffectDeliveryState.CONFIRMED ||
-                existing?.xpState == com.example.ui.gameengine.EffectDeliveryState.INDETERMINATE
+                existing?.xpState == com.example.ui.gameengine.EffectDeliveryState.INDETERMINATE ||
+                alreadyInDestination
             if (!alreadyCredited) {
                 matchXpEarned += amount
                 session.recordXpEarned(amount)
             }
-            if (onAddXpDurable != null) {
+            if (onAddXpForEventDurable != null) {
+                val destinationCheck = onCheckXpEventApplied ?: { id ->
+                    com.example.domain.profile.PlayerProfileManager.isXpEventApplied(id, nhieContext)
+                }
+                com.example.domain.SessionPersistence.executeIdempotentXpEffectForEventAsync(
+                    context = nhieContext,
+                    matchId = session.matchId,
+                    eventId = eventId,
+                    amount = amount,
+                    operationType = "nhie_answer",
+                    checkDestinationApplied = destinationCheck,
+                    applyXpForEvent = onAddXpForEventDurable
+                )
+            } else if (onAddXpDurable != null) {
                 com.example.domain.SessionPersistence.executeIdempotentXpEffectDurableAsync(
                     context = nhieContext,
                     matchId = session.matchId,

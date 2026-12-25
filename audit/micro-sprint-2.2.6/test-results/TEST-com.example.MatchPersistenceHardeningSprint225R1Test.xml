@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.MatchPersistenceHardeningSprint225R1Test" tests="13" skipped="0" failures="0" errors="0" timestamp="2026-12-25T00:31:10.580Z" hostname="localhost" time="0.665">
+  <properties/>
+  <testcase name="groupB_roomHistoryAsync_staysDispatchedUnconfirmedUntilCallbackAndPromotesOnlyOnSuccess" classname="com.example.MatchPersistenceHardeningSprint225R1Test" time="0.04"/>
+  <testcase name="groupC_durableXpSuccess_runsOffMainThreadPersistsAndConfirmsLedger" classname="com.example.MatchPersistenceHardeningSprint225R1Test" time="0.063"/>
+  <testcase name="groupA_beginRecoverableClosureCommitFailure_keepsSessionActiveAndResumable" classname="com.example.MatchPersistenceHardeningSprint225R1Test" time="0.038"/>
+  <testcase name="groupC_noXpInferenceFromScoresCoinsOrConfessions" classname="com.example.MatchPersistenceHardeningSprint225R1Test" time="0.034"/>
+  <testcase name="groupA_completeRecoverableClosure_rejectsMissingRecordMismatchedMatchIdAndMismatchedClosureId" classname="com.example.MatchPersistenceHardeningSprint225R1Test" time="0.037"/>
+  <testcase name="groupB_realRoomViewModelConfirmedApis_writeRealRowsBeforeConfirmingLedger" classname="com.example.MatchPersistenceHardeningSprint225R1Test" time="0.162"/>
+  <testcase name="groupB_roomAsync_processInterruptionBeforeCallback_reconcilesToIndeterminateNoBlindReplay" classname="com.example.MatchPersistenceHardeningSprint225R1Test" time="0.064"/>
+  <testcase name="groupA_transientFailureThenRetry_completesClosureAndRemovesActiveSession" classname="com.example.MatchPersistenceHardeningSprint225R1Test" time="0.05"/>
+  <testcase name="groupC_nonDurableStorageImplementation_cannotReturnSuccessOrConfirmLedger" classname="com.example.MatchPersistenceHardeningSprint225R1Test" time="0.036"/>
+  <testcase name="groupA_completeRecoverableClosure_afterFailedBegin_preservesActiveSession" classname="com.example.MatchPersistenceHardeningSprint225R1Test" time="0.033"/>
+  <testcase name="groupD_legacyApisRemainCompatibleWhileDurableApisWorkSideBySide" classname="com.example.MatchPersistenceHardeningSprint225R1Test" time="0.03"/>
+  <testcase name="groupC_durableXpInjectedCommitFailure_doesNotConfirmDoesNotMutateMemoryAndLogsFailure" classname="com.example.MatchPersistenceHardeningSprint225R1Test" time="0.032"/>
+  <testcase name="groupB_roomHistoryAndProgressAsync_callbackFailureMarksIndeterminateWithoutConfirming" classname="com.example.MatchPersistenceHardeningSprint225R1Test" time="0.037"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

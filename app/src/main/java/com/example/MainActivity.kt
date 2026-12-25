@@ -436,7 +436,9 @@ class MainActivity : ComponentActivity() {
                                             onAdvanceGameProgressConfirmed = { title, xp, onResult ->
                                                 vm.advanceGameProgressConfirmed(title, xp, onResult)
                                             },
-                                            onAddXpDurable = { amount -> vm.addXpDurable(amount) }
+                                            onAddXpDurable = { amount -> vm.addXpDurable(amount) },
+                                            onAddXpForEventDurable = { eventId, amount -> vm.addXpForEventDurable(eventId, amount) },
+                                            onCheckXpEventApplied = { eventId -> vm.isXpEventApplied(eventId) }
                                         )
                                     }
 
@@ -456,7 +458,9 @@ class MainActivity : ComponentActivity() {
                                             onAdvanceGameProgressConfirmed = { title, xp, onResult ->
                                                 vm.advanceGameProgressConfirmed(title, xp, onResult)
                                             },
-                                            onAddXpDurable = { amount -> vm.addXpDurable(amount) }
+                                            onAddXpDurable = { amount -> vm.addXpDurable(amount) },
+                                            onAddXpForEventDurable = { eventId, amount -> vm.addXpForEventDurable(eventId, amount) },
+                                            onCheckXpEventApplied = { eventId -> vm.isXpEventApplied(eventId) }
                                         )
                                     }
 
@@ -475,7 +479,9 @@ class MainActivity : ComponentActivity() {
                                             onAdvanceGameProgressConfirmed = { title, xp, onResult ->
                                                 vm.advanceGameProgressConfirmed(title, xp, onResult)
                                             },
-                                            onAddXpDurable = { amount -> vm.addXpDurable(amount) }
+                                            onAddXpDurable = { amount -> vm.addXpDurable(amount) },
+                                            onAddXpForEventDurable = { eventId, amount -> vm.addXpForEventDurable(eventId, amount) },
+                                            onCheckXpEventApplied = { eventId -> vm.isXpEventApplied(eventId) }
                                         )
                                     }
                                 }
@@ -553,13 +559,14 @@ class MainActivity : ComponentActivity() {
                                             ?: recoveredPendingClosure?.matchId
                                             ?: "summary_${completedSummary?.gameId.orEmpty()}_${completedSummary?.durationSeconds ?: 0L}"
                                         val bonusEventId = com.example.domain.SessionPersistence.memoryBonusEventId(bonusMatchId)
-                                        com.example.domain.SessionPersistence.executeIdempotentXpEffectDurableAsync(
+                                        com.example.domain.SessionPersistence.executeIdempotentXpEffectForEventAsync(
                                             context = this@MainActivity,
                                             matchId = bonusMatchId,
                                             eventId = bonusEventId,
                                             amount = 150,
                                             operationType = "memory_bonus",
-                                            applyXpDurable = { amount -> vm.addXpDurable(amount) }
+                                            checkDestinationApplied = { eventId -> vm.isXpEventApplied(eventId) },
+                                            applyXpForEvent = { eventId, amount -> vm.addXpForEventDurable(eventId, amount) }
                                         )
                                     },
                                     onPlayAgain = {

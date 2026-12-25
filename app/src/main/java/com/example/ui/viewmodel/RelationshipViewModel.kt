@@ -318,6 +318,35 @@ class RelationshipViewModel(application: Application) : AndroidViewModel(applica
         return committed
     }
 
+    /**
+     * Verifica no destino persistente se um evento de XP já foi aplicado.
+     */
+    fun isXpEventApplied(eventId: String): Boolean {
+        return com.example.domain.profile.PlayerProfileManager.isXpEventApplied(
+            eventId = eventId,
+            context = getApplication()
+        )
+    }
+
+    /**
+     * Aplica XP global com chave de idempotência persistida atomicamente no destino por [eventId].
+     * Incrementa `playerXp` somente quando o resultado for `Applied` (nunca em `AlreadyApplied` ou `Failed`).
+     */
+    fun addXpForEventDurable(
+        eventId: String,
+        amount: Int
+    ): com.example.domain.profile.XpEventApplyResult {
+        val result = com.example.domain.profile.PlayerProfileManager.addXpForEventDurable(
+            eventId = eventId,
+            amount = amount,
+            context = getApplication()
+        )
+        if (result is com.example.domain.profile.XpEventApplyResult.Applied) {
+            playerXp.update { it + amount }
+        }
+        return result
+    }
+
     fun updateProfiles(uName: String, uNick: String, pName: String, pNick: String, sim: Boolean) {
         viewModelScope.launch {
             repository.saveProfile(UserProfile(1, uName, uNick, isSimulated = false))

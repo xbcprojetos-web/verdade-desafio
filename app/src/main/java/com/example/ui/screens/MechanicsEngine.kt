@@ -447,7 +447,9 @@ fun MechanicsEngine(
     gameSession: com.example.ui.gameengine.GameSession? = null,
     onFinishGame: ((com.example.ui.gameengine.GameStats) -> Unit)? = null,
     onAdvanceGameProgressConfirmed: ((String, Int, (Boolean) -> Unit) -> Unit)? = null,
-    onAddXpDurable: ((Int) -> Boolean)? = null
+    onAddXpDurable: ((Int) -> Boolean)? = null,
+    onAddXpForEventDurable: ((String, Int) -> com.example.domain.profile.XpEventApplyResult)? = null,
+    onCheckXpEventApplied: ((String) -> Boolean)? = null
 ) {
     if (game.id == "never_have_i_ever") {
         NeverHaveIEverGameScreen(
@@ -462,7 +464,9 @@ fun MechanicsEngine(
             session = gameSession,
             onFinishGame = onFinishGame,
             onAdvanceGameProgressConfirmed = onAdvanceGameProgressConfirmed,
-            onAddXpDurable = onAddXpDurable
+            onAddXpDurable = onAddXpDurable,
+            onAddXpForEventDurable = onAddXpForEventDurable,
+            onCheckXpEventApplied = onCheckXpEventApplied
         )
         return
     }
@@ -494,7 +498,11 @@ fun MechanicsEngine(
             userProfile = userProfile,
             partnerProfile = partnerProfile,
             session = gameSession,
-            onFinishGame = onFinishGame
+            onFinishGame = onFinishGame,
+            onAdvanceGameProgressConfirmed = onAdvanceGameProgressConfirmed,
+            onAddXpDurable = onAddXpDurable,
+            onAddXpForEventDurable = onAddXpForEventDurable,
+            onCheckXpEventApplied = onCheckXpEventApplied
         )
         return
     }
@@ -775,7 +783,20 @@ fun MechanicsEngine(
                     xpAmount = amount
                 )
             )
-            if (onAddXpDurable != null) {
+            if (onAddXpForEventDurable != null) {
+                val destinationCheck = onCheckXpEventApplied ?: { id ->
+                    com.example.domain.profile.PlayerProfileManager.isXpEventApplied(id, mechanicsContext)
+                }
+                com.example.domain.SessionPersistence.executeIdempotentXpEffectForEventAsync(
+                    context = mechanicsContext,
+                    matchId = targetSession.matchId,
+                    eventId = eventId,
+                    amount = amount,
+                    operationType = "TOD_XP_REWARD",
+                    checkDestinationApplied = destinationCheck,
+                    applyXpForEvent = onAddXpForEventDurable
+                )
+            } else if (onAddXpDurable != null) {
                 com.example.domain.SessionPersistence.executeIdempotentXpEffectDurableAsync(
                     context = mechanicsContext,
                     matchId = targetSession.matchId,

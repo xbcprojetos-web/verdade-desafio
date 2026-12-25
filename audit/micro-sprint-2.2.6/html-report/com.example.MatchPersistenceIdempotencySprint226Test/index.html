@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=utf-8"/>
+<meta http-equiv="x-ua-compatible" content="IE=edge"/>
+<title>Test results - com.example.MatchPersistenceIdempotencySprint226Test</title>
+<link href="../css/base-style.css" rel="stylesheet" type="text/css"/>
+<link href="../css/style.css" rel="stylesheet" type="text/css"/>
+<script src="../js/report.js" type="text/javascript"></script>
+</head>
+<body>
+<div id="content">
+<div class="breadcrumbs">
+<a class="breadcrumb" href="../index.html">all</a> &gt; 
+<span class="breadcrumb">com.example.MatchPersistenceIdempotencySprint226Test</span>
+</div>
+<div class="tab-container">
+<ul class="tabLinks">
+<li>
+<a class="successGroup" href="#">Gradle Test Run :app:testDebugUnitTest</a>
+</li>
+</ul>
+<div class="tab">
+<h2>Gradle Test Run :app:testDebugUnitTest</h2>
+<h1>MatchPersistenceIdempotencySprint226Test</h1>
+<div class="tab-container">
+<ul class="tabLinks">
+<li>
+<a class="" href="#">summary</a>
+</li>
+</ul>
+<div class="tab">
+<h2>summary</h2>
+<div>
+<div class="summary">
+<table>
+<tr>
+<td>
+<div class="summaryGroup">
+<table>
+<tr>
+<td>
+<div class="infoBox">
+<div class="counter">10</div>
+<p>tests</p>
+</div>
+</td>
+<td>
+<div class="infoBox">
+<div class="counter">0</div>
+<p>failures</p>
+</div>
+</td>
+<td>
+<div class="infoBox">
+<div class="counter">0</div>
+<p>skipped</p>
+</div>
+</td>
+<td>
+<div class="infoBox duration">
+<div class="counter">0.361s</div>
+<p>duration</p>
+</div>
+</td>
+</tr>
+</table>
+</div>
+</td>
+<td>
+<div class="infoBox success successRate">
+<div class="percent">100%</div>
+<p>successful</p>
+</div>
+</td>
+</tr>
+</table>
+</div>
+<table class="test-results">
+<thead>
+<tr>
+<th>Child</th>
+<th hidden="">Name</th>
+<th>Tests</th>
+<th>Failures</th>
+<th>Skipped</th>
+<th>Duration</th>
+<th>Success rate</th>
+</tr>
+</thead>
+<tr>
+<td class="success">scenario01_sameEventIdExecutedTwice_appliesXpOnceAtDestinationAndLedger</td>
+<td class="path" hidden="">scenario01_sameEventIdExecutedTwice_appliesXpOnceAtDestinationAndLedger</td>
+<td>1</td>
+<td>0</td>
+<td>0</td>
+<td>0.034s</td>
+<td class="success">100%</td>
+</tr>
+<tr>
+<td class="success">scenario02_interruptionAfterEffectPersistenceBeforeLedgerConfirmation_preservesDestinationProofWithoutPrematureConfirmation</td>
+<td class="path" hidden="">scenario02_interruptionAfterEffectPersistenceBeforeLedgerConfirmation_preservesDestinationProofWithoutPrematureConfirmation</td>
+<td>1</td>
+<td>0</td>
+<td>0</td>
+<td>0.031s</td>
+<td class="success">100%</td>
+</tr>
+<tr>
+<td class="success">scenario03_recoveryOfIndeterminateEvent_reconcilesWithDestinationProofAndNeverReplaysBlindly</td>
+<td class="path" hidden="">scenario03_recoveryOfIndeterminateEvent_reconcilesWithDestinationProofAndNeverReplaysBlindly</td>
+<td>1</td>
+<td>0</td>
+<td>0</td>
+<td>0.032s</td>
+<td class="success">100%</td>
+</tr>
+<tr>
+<td class="success">scenario04_repeatedInvocationAfterRecovery_neverDuplicatesOrReplaysBlindly</td>
+<td class="path" hidden="">scenario04_repeatedInvocationAfterRecovery_neverDuplicatesOrReplaysBlindly</td>
+<td>1</td>
+<td>0</td>
+<td>0</td>
+<td>0.034s</td>
+<td class="success">100%</td>
+</tr>
+<tr>
+<td class="success">scenario05_concurrentAttemptsSameEvent_xpAndAsyncRoomExecuteOnceWithoutStateCorruption</td>
+<td class="path" hidden="">scenario05_concurrentAttemptsSameEvent_xpAndAsyncRoomExecuteOnceWithoutStateCorruption</td>
+<td>1</td>
+<td>0</td>
+<td>0</td>
+<td>0.037s</td>
+<td class="success">100%</td>
+</tr>
+<tr>
+<td class="success">scenario06_xpPersistenceFailure_doesNotMutateMemoryDiskOrConfirmLedger</td>
+<td class="path" hidden="">scenario06_xpPersistenceFailure_doesNotMutateMemoryDiskOrConfirmLedger</td>
+<td>1</td>
+<td>0</td>
+<td>0</td>
+<td>0.034s</td>
+<td class="success">100%</td>
+</tr>
+<tr>
+<td class="success">scenario07_ledgerConfirmationFailure_neverReportsConfirmedAndReconcilesCleanlyLater</td>
+<td class="path" hidden="">scenario07_ledgerConfirmationFailure_neverReportsConfirmedAndReconcilesCleanlyLater</td>
+<td>1</td>
+<td>0</td>
+<td>0</td>
+<td>0.034s</td>
+<td class="success">100%</td>
+</tr>
+<tr>
+<td class="success">scenario08_unconfirmedEventsAreNeverPresentedAsConfirmed</td>
+<td class="path" hidden="">scenario08_unconfirmedEventsAreNeverPresentedAsConfirmed</td>
+<td>1</td>
+<td>0</td>
+<td>0</td>
+<td>0.046s</td>
+<td class="success">100%</td>
+</tr>
+<tr>
+<td class="success">scenario09_alreadyConfirmedEffectsArePreservedAcrossFailuresAndReconciliation</td>
+<td class="path" hidden="">scenario09_alreadyConfirmedEffectsArePreservedAcrossFailuresAndReconciliation</td>
+<td>1</td>
+<td>0</td>
+<td>0</td>
+<td>0.032s</td>
+<td class="success">100%</td>
+</tr>
+<tr>
+<td class="success">scenario10_legacyFlowsRemainFullyCompatibleWithDestinationIdempotentContract</td>
+<td class="path" hidden="">scenario10_legacyFlowsRemainFullyCompatibleWithDestinationIdempotentContract</td>
+<td>1</td>
+<td>0</td>
+<td>0</td>
+<td>0.041s</td>
+<td class="success">100%</td>
+</tr>
+</table>
+</div>
+</div>
+</div>
+</div>
+</div>
+<div id="footer">
+<p>
+<div>
+<label class="hidden" id="label-for-line-wrapping-toggle" for="line-wrapping-toggle">Wrap lines
+<input id="line-wrapping-toggle" type="checkbox" autocomplete="off"/>
+</label>
+</div>Generated by 
+<a href="https://www.gradle.org">Gradle 9.3.1</a> at Dec 25, 2026, 12:31:31 AM</p>
+</div>
+</div>
+</body>
+</html>

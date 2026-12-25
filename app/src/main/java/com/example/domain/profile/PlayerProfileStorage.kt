@@ -2,6 +2,16 @@ package com.example.domain.profile
 
 import android.content.Context
 import android.content.SharedPreferences
+import org.json.JSONArray
+
+/**
+ * Resultado explícito da aplicação durável e idempotente de XP por eventId no destino persistente.
+ */
+sealed class XpEventApplyResult {
+    data class Applied(val updatedStats: PlayerStatistics) : XpEventApplyResult()
+    data class AlreadyApplied(val currentStats: PlayerStatistics) : XpEventApplyResult()
+    data class Failed(val reason: String, val throwable: Throwable? = null) : XpEventApplyResult()
+}
 
 /**
  * Interface para abstração de persistência do perfil do jogador.
@@ -19,6 +29,20 @@ interface IPlayerProfileStorage {
      * retornando false por padrão.
      */
     fun saveStatisticsDurable(stats: PlayerStatistics): Boolean = false
+
+    /**
+     * Verifica no armazenamento persistente se um evento de XP ([eventId]) já foi aplicado.
+     * Contrato fail-safe: retorna false por padrão.
+     */
+    fun isXpEventApplied(eventId: String): Boolean = false
+
+    /**
+     * Aplica XP de forma atômica e idempotente por [eventId] no armazenamento persistente.
+     * Contrato fail-safe: implementações sem suporte durável retornam Failed.
+     */
+    fun applyXpForEventDurable(eventId: String, amount: Int): XpEventApplyResult =
+        XpEventApplyResult.Failed("Persistência durável idempotente por eventId não suportada")
+
     fun getPreferences(): PlayerPreferences
     fun savePreferences(preferences: PlayerPreferences)
     fun isProfileCreated(): Boolean
@@ -59,6 +83,9 @@ class PlayerProfileStorage(context: Context) : IPlayerProfileStorage {
         private const val KEY_ACHIEVEMENTS_UNLOCKED = "key_achievements_unlocked"
         private const val KEY_FAVORITE_MODE = "key_favorite_mode"
         private const val KEY_FAVORITE_PACK = "key_favorite_pack"
+        private const val KEY_APPLIED_XP_EVENT_IDS = "key_applied_xp_event_ids"
+        private const val MAX_STORED_XP_EVENTS = 500
+        private val durableWriteLock = Any()
 
         // Preferences
         private const val KEY_THEME = "key_theme"
@@ -149,6 +176,82 @@ class PlayerProfileStorage(context: Context) : IPlayerProfileStorage {
             if (hook != null) hook.invoke(editor) else editor.commit()
         } catch (_: Exception) {
             false
+        }
+    }
+
+    private fun readAppliedXpEventIdsInternal(): LinkedHashSet<String> {
+        val raw = prefs.getString(KEY_APPLIED_XP_EVENT_IDS, null) ?: return linkedSetOf()
+        val result = linkedSetOf<String>()
+        runCatching {
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val id = arr.optString(i, "").trim()
+                if (id.isNotBlank()) result.add(id)
+            }
+        }
+        return result
+    }
+
+    override fun isXpEventApplied(eventId: String): Boolean {
+        val normalized = eventId.trim()
+        if (normalized.isBlank()) return false
+        return synchronized(durableWriteLock) {
+            normalized in readAppliedXpEventIdsInternal()
+        }
+    }
+
+    override fun applyXpForEventDurable(eventId: String, amount: Int): XpEventApplyResult {
+        val normalized = eventId.trim()
+        if (normalized.isBlank()) {
+            return XpEventApplyResult.Failed("eventId vazio para crédito de XP")
+        }
+        if (amount <= 0) {
+            return XpEventApplyResult.Failed("amount inválido ($amount) para crédito de XP")
+        }
+        return synchronized(durableWriteLock) {
+            val appliedIds = readAppliedXpEventIdsInternal()
+            val currentStats = getStatistics()
+            if (normalized in appliedIds) {
+                return@synchronized XpEventApplyResult.AlreadyApplied(currentStats)
+            }
+
+            val newXp = currentStats.xp + amount
+            val newLevel = PlayerStatistics.calculateLevel(newXp)
+            val updatedStats = currentStats.copy(xp = newXp, level = newLevel)
+
+            appliedIds.add(normalized)
+            val trimmed = if (appliedIds.size > MAX_STORED_XP_EVENTS) {
+                appliedIds.toList().takeLast(MAX_STORED_XP_EVENTS)
+            } else {
+                appliedIds.toList()
+            }
+            val arr = JSONArray().apply { trimmed.forEach { put(it) } }
+
+            val editor = prefs.edit()
+                .putInt(KEY_XP, updatedStats.xp)
+                .putInt(KEY_LEVEL, updatedStats.level)
+                .putInt(KEY_CURRENT_STREAK, updatedStats.currentStreak)
+                .putInt(KEY_TOTAL_MATCHES, updatedStats.totalMatches)
+                .putInt(KEY_ACHIEVEMENTS_UNLOCKED, updatedStats.achievementsUnlocked)
+                .putString(KEY_FAVORITE_MODE, updatedStats.favoriteMode)
+                .putString(KEY_FAVORITE_PACK, updatedStats.favoritePack)
+                .putString(KEY_APPLIED_XP_EVENT_IDS, arr.toString())
+
+            val hook = commitExecutorHook
+            val committed = try {
+                if (hook != null) hook.invoke(editor) else editor.commit()
+            } catch (e: Exception) {
+                return@synchronized XpEventApplyResult.Failed(
+                    reason = e.message ?: "Exceção no commit durável de XP",
+                    throwable = e
+                )
+            }
+
+            if (committed) {
+                XpEventApplyResult.Applied(updatedStats)
+            } else {
+                XpEventApplyResult.Failed("Editor.commit() retornou false em applyXpForEventDurable")
+            }
         }
     }
 

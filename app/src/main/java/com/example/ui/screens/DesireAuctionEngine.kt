@@ -230,7 +230,9 @@ fun DesireAuctionGameScreen(
     onFinishGame: ((com.example.ui.gameengine.GameStats) -> Unit)? = null,
     vm: RelationshipViewModel? = null,
     onAdvanceGameProgressConfirmed: ((String, Int, (Boolean) -> Unit) -> Unit)? = null,
-    onAddXpDurable: ((Int) -> Boolean)? = null
+    onAddXpDurable: ((Int) -> Boolean)? = null,
+    onAddXpForEventDurable: ((String, Int) -> com.example.domain.profile.XpEventApplyResult)? = null,
+    onCheckXpEventApplied: ((String) -> Boolean)? = null
 ) {
     val coroutineScope = rememberCoroutineScope()
     val auctionContext = LocalContext.current
@@ -1033,7 +1035,20 @@ fun DesireAuctionGameScreen(
 
                                 if (xpEarned > 0) {
                                     if (gs != null && eventId != null) {
-                                        if (onAddXpDurable != null) {
+                                        if (onAddXpForEventDurable != null) {
+                                            val destinationCheck = onCheckXpEventApplied ?: { id ->
+                                                com.example.domain.profile.PlayerProfileManager.isXpEventApplied(id, auctionContext)
+                                            }
+                                            com.example.domain.SessionPersistence.executeIdempotentXpEffectForEventAsync(
+                                                context = auctionContext,
+                                                matchId = gs.matchId,
+                                                eventId = eventId,
+                                                amount = xpEarned,
+                                                operationType = "auction_settle",
+                                                checkDestinationApplied = destinationCheck,
+                                                applyXpForEvent = onAddXpForEventDurable
+                                            )
+                                        } else if (onAddXpDurable != null) {
                                             com.example.domain.SessionPersistence.executeIdempotentXpEffectDurableAsync(
                                                 context = auctionContext,
                                                 matchId = gs.matchId,

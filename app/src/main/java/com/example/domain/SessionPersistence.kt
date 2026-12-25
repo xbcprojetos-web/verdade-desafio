@@ -752,6 +752,8 @@ object SessionPersistence {
     private val checkpointSequence = AtomicLong(0L)
     private val lastPersistedSequence = AtomicLong(0L)
     private val failureLogs = CopyOnWriteArrayList<PersistenceFailureLog>()
+    private val inFlightRoomHistoryEvents = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val inFlightGameProgressEvents = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     @Volatile
     var lastValidationReport: SnapshotValidationReport? = null
@@ -827,6 +829,18 @@ object SessionPersistence {
         lastValidationReport = null
         lastRecoveryAuditReport = null
         failureLogs.clear()
+        inFlightRoomHistoryEvents.clear()
+        inFlightGameProgressEvents.clear()
+    }
+
+    /**
+     * Simula reinício frio do processo em testes (limpa rastreadores voláteis em memória
+     * preservando integralmente o estado gravado em disco).
+     */
+    internal fun simulateProcessRestartForTesting() {
+        flushPendingWrites()
+        inFlightRoomHistoryEvents.clear()
+        inFlightGameProgressEvents.clear()
     }
 
     // -------------------------------------------------------------------------
@@ -1773,10 +1787,225 @@ object SessionPersistence {
         }
     }
 
+    // =========================================================================
+    // MICRO-SPRINT 2.2.6 — IDEMPOTÊNCIA NO DESTINO E RECONCILIAÇÃO DETERMINÍSTICA
+    // =========================================================================
+
+    private fun runDestinationIdempotentXpOnWorker(
+        appContext: Context,
+        matchId: String,
+        eventId: String,
+        amount: Int,
+        operationType: String,
+        checkDestinationApplied: (String) -> Boolean,
+        applyXpForEvent: (String, Int) -> com.example.domain.profile.XpEventApplyResult
+    ): EffectDeliveryState {
+        val prefs = activePrefs(appContext)
+        val map = readLedgerMapInternal(prefs)
+        val existing = map[eventId]
+        val currentState = existing?.xpState ?: EffectDeliveryState.PENDING
+        val base = existing ?: LedgerEventRecord(
+            eventId = eventId,
+            matchId = matchId,
+            operationType = operationType,
+            snapshotState = EffectDeliveryState.NOT_APPLICABLE
+        )
+
+        if (currentState == EffectDeliveryState.CONFIRMED) {
+            return EffectDeliveryState.CONFIRMED
+        }
+
+        // 1. Consulta prova persistente no destino antes de qualquer escrita ou bloqueio
+        val alreadyAppliedAtDestination = try {
+            checkDestinationApplied(eventId)
+        } catch (e: Exception) {
+            recordFailure("executeIdempotentXpEffectForEvent", 0L, e.message ?: "Erro consultando idempotência no destino", e)
+            false
+        }
+
+        if (alreadyAppliedAtDestination) {
+            // Destino comprova que eventId já foi gravado atomicamente: reconcilia para CONFIRMED sem duplicar XP
+            map[eventId] = base.copy(
+                xpState = EffectDeliveryState.CONFIRMED,
+                xpAmount = amount,
+                updatedAtMillis = System.currentTimeMillis()
+            )
+            return if (writeLedgerMapInternal(prefs, map)) {
+                EffectDeliveryState.CONFIRMED
+            } else {
+                recordFailure(
+                    "executeIdempotentXpEffectForEvent",
+                    0L,
+                    "Destino comprova persistência de $eventId, mas falha ao confirmar CONFIRMED no ledger"
+                )
+                if (currentState == EffectDeliveryState.DISPATCHED_UNCONFIRMED) {
+                    EffectDeliveryState.DISPATCHED_UNCONFIRMED
+                } else {
+                    EffectDeliveryState.INDETERMINATE
+                }
+            }
+        }
+
+        // 2. Se o evento já estava em DISPATCHED_UNCONFIRMED/INDETERMINATE sem prova no destino: nunca faz replay cego
+        if (currentState == EffectDeliveryState.DISPATCHED_UNCONFIRMED || currentState == EffectDeliveryState.INDETERMINATE) {
+            map[eventId] = base.copy(
+                xpState = EffectDeliveryState.INDETERMINATE,
+                xpAmount = amount,
+                updatedAtMillis = System.currentTimeMillis()
+            )
+            writeLedgerMapInternal(prefs, map)
+            return EffectDeliveryState.INDETERMINATE
+        }
+
+        // 3. Caminho normal: grava DISPATCHED_UNCONFIRMED antes do disparo atômico no destino
+        map[eventId] = base.copy(
+            xpState = EffectDeliveryState.DISPATCHED_UNCONFIRMED,
+            xpAmount = amount,
+            updatedAtMillis = System.currentTimeMillis()
+        )
+        if (!writeLedgerMapInternal(prefs, map)) {
+            recordFailure(
+                "executeIdempotentXpEffectForEvent",
+                0L,
+                "Falha ao gravar DISPATCHED_UNCONFIRMED no ledger antes do commit atômico de XP"
+            )
+            return EffectDeliveryState.PENDING
+        }
+
+        val applyResult = try {
+            applyXpForEvent(eventId, amount)
+        } catch (e: Exception) {
+            com.example.domain.profile.XpEventApplyResult.Failed(
+                reason = e.message ?: "Exceção aplicando XP idempotente",
+                throwable = e
+            )
+        }
+
+        return when (applyResult) {
+            is com.example.domain.profile.XpEventApplyResult.Applied,
+            is com.example.domain.profile.XpEventApplyResult.AlreadyApplied -> {
+                val refreshed = readLedgerMapInternal(prefs)
+                val cur = refreshed[eventId] ?: base
+                refreshed[eventId] = cur.copy(
+                    xpState = EffectDeliveryState.CONFIRMED,
+                    xpAmount = amount,
+                    updatedAtMillis = System.currentTimeMillis()
+                )
+                if (writeLedgerMapInternal(prefs, refreshed)) {
+                    EffectDeliveryState.CONFIRMED
+                } else {
+                    recordFailure(
+                        "executeIdempotentXpEffectForEvent",
+                        0L,
+                        "XP persistido no destino ($eventId), mas falha ao confirmar CONFIRMED no ledger"
+                    )
+                    EffectDeliveryState.DISPATCHED_UNCONFIRMED
+                }
+            }
+            is com.example.domain.profile.XpEventApplyResult.Failed -> {
+                recordFailure(
+                    "executeIdempotentXpEffectForEvent",
+                    0L,
+                    applyResult.reason,
+                    applyResult.throwable
+                )
+                val refreshed = readLedgerMapInternal(prefs)
+                val cur = refreshed[eventId] ?: base
+                refreshed[eventId] = cur.copy(
+                    xpState = EffectDeliveryState.INDETERMINATE,
+                    xpAmount = amount,
+                    updatedAtMillis = System.currentTimeMillis()
+                )
+                writeLedgerMapInternal(prefs, refreshed)
+                EffectDeliveryState.INDETERMINATE
+            }
+        }
+    }
+
     /**
-     * Executa registro de histórico no Room com confirmação real assíncrona.
+     * Executa crédito de XP com idempotência persistente por [eventId] no destino e no Ledger.
+     * - Serializado fora da Main Thread (trata concorrência determinísticamente).
+     * - Reconcilia automaticamente para CONFIRMED quando o destino comprova persistência prévia do eventId.
+     * - Nunca retorna CONFIRMED se o commit do destino ou do Ledger falhar.
+     */
+    fun executeIdempotentXpEffectForEvent(
+        context: Context,
+        matchId: String,
+        eventId: String,
+        amount: Int,
+        operationType: String,
+        checkDestinationApplied: (String) -> Boolean = { id ->
+            com.example.domain.profile.PlayerProfileManager.isXpEventApplied(id, context)
+        },
+        applyXpForEvent: (String, Int) -> com.example.domain.profile.XpEventApplyResult = { id, xp ->
+            com.example.domain.profile.PlayerProfileManager.addXpForEventDurable(id, xp, context)
+        }
+    ): EffectDeliveryState {
+        if (amount <= 0 || eventId.isBlank()) return EffectDeliveryState.NOT_APPLICABLE
+        val appContext = context.applicationContext
+        return try {
+            persistenceExecutor.submit<EffectDeliveryState> {
+                runDestinationIdempotentXpOnWorker(
+                    appContext = appContext,
+                    matchId = matchId,
+                    eventId = eventId,
+                    amount = amount,
+                    operationType = operationType,
+                    checkDestinationApplied = checkDestinationApplied,
+                    applyXpForEvent = applyXpForEvent
+                )
+            }.get(3000L, TimeUnit.MILLISECONDS)
+        } catch (e: Exception) {
+            recordFailure("executeIdempotentXpEffectForEvent", 0L, e.message ?: "Timeout/erro executando XP idempotente", e)
+            EffectDeliveryState.INDETERMINATE
+        }
+    }
+
+    /**
+     * Versão não bloqueante para a UI de [executeIdempotentXpEffectForEvent].
+     */
+    fun executeIdempotentXpEffectForEventAsync(
+        context: Context,
+        matchId: String,
+        eventId: String,
+        amount: Int,
+        operationType: String,
+        checkDestinationApplied: (String) -> Boolean = { id ->
+            com.example.domain.profile.PlayerProfileManager.isXpEventApplied(id, context)
+        },
+        onCompleted: ((EffectDeliveryState) -> Unit)? = null,
+        applyXpForEvent: (String, Int) -> com.example.domain.profile.XpEventApplyResult = { id, xp ->
+            com.example.domain.profile.PlayerProfileManager.addXpForEventDurable(id, xp, context)
+        }
+    ) {
+        if (amount <= 0 || eventId.isBlank()) {
+            onCompleted?.invoke(EffectDeliveryState.NOT_APPLICABLE)
+            return
+        }
+        val appContext = context.applicationContext
+        persistenceExecutor.execute {
+            val state = try {
+                runDestinationIdempotentXpOnWorker(
+                    appContext = appContext,
+                    matchId = matchId,
+                    eventId = eventId,
+                    amount = amount,
+                    operationType = operationType,
+                    checkDestinationApplied = checkDestinationApplied,
+                    applyXpForEvent = applyXpForEvent
+                )
+            } catch (e: Exception) {
+                recordFailure("executeIdempotentXpEffectForEventAsync", 0L, e.message ?: "Erro executando XP idempotente assíncrono", e)
+                EffectDeliveryState.INDETERMINATE
+            }
+            onCompleted?.invoke(state)
+        }
+    }
+
+    /**
+     * Executa registro de histórico no Room com confirmação real assíncrona e guarda de concorrência em voo.
      * - Grava DISPATCHED_UNCONFIRMED antes de disparar o Room.
-     * - Retorna DISPATCHED_UNCONFIRMED imediatamente enquanto a operação está em voo.
+     * - Se já houver disparo concorrente ativo no processo atual, retorna DISPATCHED_UNCONFIRMED sem duplicar disparo nem corromper estado.
      * - Promove para CONFIRMED somente quando [dispatchRoomRecord] aciona `onResult(true)`.
      * - Em caso de falha (`onResult(false)` ou exceção), grava INDETERMINATE e registra falha.
      */
@@ -1789,22 +2018,36 @@ object SessionPersistence {
         dispatchRoomRecord: (onResult: (Boolean) -> Unit) -> Unit
     ): EffectDeliveryState {
         val appContext = context.applicationContext
-        val preDispatchState = try {
-            persistenceExecutor.submit<EffectDeliveryState> {
+        val (preDispatchState, shouldDispatch) = try {
+            persistenceExecutor.submit<Pair<EffectDeliveryState, Boolean>> {
                 val prefs = activePrefs(appContext)
                 val map = readLedgerMapInternal(prefs)
                 val existing = map[eventId]
                 val current = existing?.roomHistoryState ?: EffectDeliveryState.PENDING
                 when (current) {
-                    EffectDeliveryState.CONFIRMED -> EffectDeliveryState.CONFIRMED
-                    EffectDeliveryState.DISPATCHED_UNCONFIRMED, EffectDeliveryState.INDETERMINATE -> {
+                    EffectDeliveryState.CONFIRMED -> EffectDeliveryState.CONFIRMED to false
+                    EffectDeliveryState.DISPATCHED_UNCONFIRMED -> {
+                        if (eventId in inFlightRoomHistoryEvents) {
+                            // Operação concorrente já ativa neste processo: não duplica nem corrompe estado em voo
+                            EffectDeliveryState.DISPATCHED_UNCONFIRMED to false
+                        } else {
+                            val base = existing ?: LedgerEventRecord(eventId = eventId, matchId = matchId, operationType = operationType)
+                            map[eventId] = base.copy(
+                                roomHistoryState = EffectDeliveryState.INDETERMINATE,
+                                updatedAtMillis = System.currentTimeMillis()
+                            )
+                            writeLedgerMapInternal(prefs, map)
+                            EffectDeliveryState.INDETERMINATE to false
+                        }
+                    }
+                    EffectDeliveryState.INDETERMINATE -> {
                         val base = existing ?: LedgerEventRecord(eventId = eventId, matchId = matchId, operationType = operationType)
                         map[eventId] = base.copy(
                             roomHistoryState = EffectDeliveryState.INDETERMINATE,
                             updatedAtMillis = System.currentTimeMillis()
                         )
                         writeLedgerMapInternal(prefs, map)
-                        EffectDeliveryState.INDETERMINATE
+                        EffectDeliveryState.INDETERMINATE to false
                     }
                     EffectDeliveryState.PENDING, EffectDeliveryState.NOT_APPLICABLE -> {
                         val base = existing ?: LedgerEventRecord(eventId = eventId, matchId = matchId, operationType = operationType)
@@ -1813,10 +2056,11 @@ object SessionPersistence {
                             updatedAtMillis = System.currentTimeMillis()
                         )
                         if (writeLedgerMapInternal(prefs, map)) {
-                            EffectDeliveryState.DISPATCHED_UNCONFIRMED
+                            inFlightRoomHistoryEvents.add(eventId)
+                            EffectDeliveryState.DISPATCHED_UNCONFIRMED to true
                         } else {
                             recordFailure("executeIdempotentRoomHistoryEffectAsync", 0L, "Falha ao gravar DISPATCHED_UNCONFIRMED no ledger")
-                            EffectDeliveryState.PENDING
+                            EffectDeliveryState.PENDING to false
                         }
                     }
                 }
@@ -1826,7 +2070,7 @@ object SessionPersistence {
             return EffectDeliveryState.INDETERMINATE
         }
 
-        if (preDispatchState != EffectDeliveryState.DISPATCHED_UNCONFIRMED) {
+        if (!shouldDispatch) {
             onStateUpdated?.invoke(preDispatchState)
             return preDispatchState
         }
@@ -1836,6 +2080,7 @@ object SessionPersistence {
             dispatchRoomRecord { succeeded ->
                 if (!settled.compareAndSet(false, true)) return@dispatchRoomRecord
                 persistenceExecutor.execute {
+                    inFlightRoomHistoryEvents.remove(eventId)
                     val finalState = if (succeeded) {
                         EffectDeliveryState.CONFIRMED
                     } else {
@@ -1860,6 +2105,7 @@ object SessionPersistence {
             return EffectDeliveryState.DISPATCHED_UNCONFIRMED
         } catch (e: Exception) {
             settled.set(true)
+            inFlightRoomHistoryEvents.remove(eventId)
             recordFailure("executeIdempotentRoomHistoryEffectAsync", 0L, e.message ?: "Exceção ao disparar histórico Room", e)
             updateEventEffectState(
                 context = appContext,
@@ -1874,9 +2120,9 @@ object SessionPersistence {
     }
 
     /**
-     * Executa atualização de progresso no Room com confirmação real assíncrona.
+     * Executa atualização de progresso no Room com confirmação real assíncrona e guarda de concorrência em voo.
      * - Grava DISPATCHED_UNCONFIRMED antes de disparar o Room.
-     * - Retorna DISPATCHED_UNCONFIRMED imediatamente enquanto a operação está em voo.
+     * - Se já houver disparo concorrente ativo no processo atual, retorna DISPATCHED_UNCONFIRMED sem duplicar disparo nem corromper estado.
      * - Promove para CONFIRMED somente quando [dispatchProgress] aciona `onResult(true)`.
      * - Em caso de falha (`onResult(false)` ou exceção), grava INDETERMINATE e registra falha.
      */
@@ -1895,15 +2141,30 @@ object SessionPersistence {
             return EffectDeliveryState.NOT_APPLICABLE
         }
         val appContext = context.applicationContext
-        val preDispatchState = try {
-            persistenceExecutor.submit<EffectDeliveryState> {
+        val (preDispatchState, shouldDispatch) = try {
+            persistenceExecutor.submit<Pair<EffectDeliveryState, Boolean>> {
                 val prefs = activePrefs(appContext)
                 val map = readLedgerMapInternal(prefs)
                 val existing = map[eventId]
                 val current = existing?.gameProgressState ?: EffectDeliveryState.PENDING
                 when (current) {
-                    EffectDeliveryState.CONFIRMED -> EffectDeliveryState.CONFIRMED
-                    EffectDeliveryState.DISPATCHED_UNCONFIRMED, EffectDeliveryState.INDETERMINATE -> {
+                    EffectDeliveryState.CONFIRMED -> EffectDeliveryState.CONFIRMED to false
+                    EffectDeliveryState.DISPATCHED_UNCONFIRMED -> {
+                        if (eventId in inFlightGameProgressEvents) {
+                            EffectDeliveryState.DISPATCHED_UNCONFIRMED to false
+                        } else {
+                            val base = existing ?: LedgerEventRecord(eventId = eventId, matchId = matchId, operationType = operationType)
+                            map[eventId] = base.copy(
+                                gameProgressState = EffectDeliveryState.INDETERMINATE,
+                                gameProgressTitle = gameTitle,
+                                gameProgressXp = xpEarned,
+                                updatedAtMillis = System.currentTimeMillis()
+                            )
+                            writeLedgerMapInternal(prefs, map)
+                            EffectDeliveryState.INDETERMINATE to false
+                        }
+                    }
+                    EffectDeliveryState.INDETERMINATE -> {
                         val base = existing ?: LedgerEventRecord(eventId = eventId, matchId = matchId, operationType = operationType)
                         map[eventId] = base.copy(
                             gameProgressState = EffectDeliveryState.INDETERMINATE,
@@ -1912,7 +2173,7 @@ object SessionPersistence {
                             updatedAtMillis = System.currentTimeMillis()
                         )
                         writeLedgerMapInternal(prefs, map)
-                        EffectDeliveryState.INDETERMINATE
+                        EffectDeliveryState.INDETERMINATE to false
                     }
                     EffectDeliveryState.PENDING, EffectDeliveryState.NOT_APPLICABLE -> {
                         val base = existing ?: LedgerEventRecord(eventId = eventId, matchId = matchId, operationType = operationType)
@@ -1923,10 +2184,11 @@ object SessionPersistence {
                             updatedAtMillis = System.currentTimeMillis()
                         )
                         if (writeLedgerMapInternal(prefs, map)) {
-                            EffectDeliveryState.DISPATCHED_UNCONFIRMED
+                            inFlightGameProgressEvents.add(eventId)
+                            EffectDeliveryState.DISPATCHED_UNCONFIRMED to true
                         } else {
                             recordFailure("executeIdempotentGameProgressEffectAsync", 0L, "Falha ao gravar DISPATCHED_UNCONFIRMED no ledger")
-                            EffectDeliveryState.PENDING
+                            EffectDeliveryState.PENDING to false
                         }
                     }
                 }
@@ -1936,7 +2198,7 @@ object SessionPersistence {
             return EffectDeliveryState.INDETERMINATE
         }
 
-        if (preDispatchState != EffectDeliveryState.DISPATCHED_UNCONFIRMED) {
+        if (!shouldDispatch) {
             onStateUpdated?.invoke(preDispatchState)
             return preDispatchState
         }
@@ -1946,6 +2208,7 @@ object SessionPersistence {
             dispatchProgress(gameTitle, xpEarned) { succeeded ->
                 if (!settled.compareAndSet(false, true)) return@dispatchProgress
                 persistenceExecutor.execute {
+                    inFlightGameProgressEvents.remove(eventId)
                     val finalState = if (succeeded) {
                         EffectDeliveryState.CONFIRMED
                     } else {
@@ -1972,6 +2235,7 @@ object SessionPersistence {
             return EffectDeliveryState.DISPATCHED_UNCONFIRMED
         } catch (e: Exception) {
             settled.set(true)
+            inFlightGameProgressEvents.remove(eventId)
             recordFailure("executeIdempotentGameProgressEffectAsync", 0L, e.message ?: "Exceção ao disparar progresso Room", e)
             updateEventEffectState(
                 context = appContext,
@@ -1988,21 +2252,44 @@ object SessionPersistence {
     }
 
     /**
-     * Na reabertura/recarga, classifica explicitamente eventos confirmados, pendentes e indeterminados.
-     * Qualquer efeito em DISPATCHED_UNCONFIRMED de um processo interrompido passa a INDETERMINATE.
+     * Reconcilia eventos interrompidos/indeterminados de uma partida consultando a prova persistente no destino de XP.
+     * - Se `xpState` estiver em DISPATCHED_UNCONFIRMED ou INDETERMINATE e [checkXpEventApplied] retornar `true`,
+     *   promove o evento no Ledger para CONFIRMED (somente se o commit do Ledger também confirmar).
+     * - Se o destino NÃO comprovar persistência, nunca faz replay cego e classifica como INDETERMINATE.
+     * - Efeitos Room (cujo schema congelado não possui coluna eventId) em DISPATCHED_UNCONFIRMED passam para INDETERMINATE.
      */
-    fun reconcileInterruptedEventsOnLoad(context: Context, session: GameSession): RecoveryAuditReport {
+    fun reconcileInterruptedEventsWithDestination(
+        context: Context,
+        matchId: String,
+        checkXpEventApplied: (String) -> Boolean = { eventId ->
+            com.example.domain.profile.PlayerProfileManager.isXpEventApplied(eventId, context)
+        }
+    ): RecoveryAuditReport {
         val appContext = context.applicationContext
         return persistenceExecutor.submit<RecoveryAuditReport> {
             val prefs = activePrefs(appContext)
-            val map = readLedgerMapInternal(prefs)
+            val originalMap = readLedgerMapInternal(prefs)
+            val workingMap = LinkedHashMap(originalMap)
             var mutated = false
-            val confirmed = mutableListOf<String>()
-            val pending = mutableListOf<String>()
-            val indeterminate = mutableListOf<String>()
 
-            map.values.filter { it.matchId == session.matchId }.forEach { rec ->
-                fun promoteUnconfirmed(state: EffectDeliveryState): EffectDeliveryState {
+            originalMap.values.filter { it.matchId == matchId }.forEach { rec ->
+                val resolvedXpState = when (rec.xpState) {
+                    EffectDeliveryState.DISPATCHED_UNCONFIRMED, EffectDeliveryState.INDETERMINATE -> {
+                        val appliedAtDestination = runCatching { checkXpEventApplied(rec.eventId) }.getOrDefault(false)
+                        if (appliedAtDestination) {
+                            mutated = true
+                            EffectDeliveryState.CONFIRMED
+                        } else if (rec.xpState == EffectDeliveryState.DISPATCHED_UNCONFIRMED) {
+                            mutated = true
+                            EffectDeliveryState.INDETERMINATE
+                        } else {
+                            rec.xpState
+                        }
+                    }
+                    else -> rec.xpState
+                }
+
+                fun promoteUnconfirmedRoom(state: EffectDeliveryState): EffectDeliveryState {
                     return if (state == EffectDeliveryState.DISPATCHED_UNCONFIRMED) {
                         mutated = true
                         EffectDeliveryState.INDETERMINATE
@@ -2010,33 +2297,66 @@ object SessionPersistence {
                 }
 
                 val updated = rec.copy(
-                    xpState = promoteUnconfirmed(rec.xpState),
-                    roomHistoryState = promoteUnconfirmed(rec.roomHistoryState),
-                    gameProgressState = promoteUnconfirmed(rec.gameProgressState)
+                    xpState = resolvedXpState,
+                    roomHistoryState = promoteUnconfirmedRoom(rec.roomHistoryState),
+                    gameProgressState = promoteUnconfirmedRoom(rec.gameProgressState),
+                    updatedAtMillis = System.currentTimeMillis()
                 )
-                if (updated != rec) {
-                    map[updated.eventId] = updated
-                }
-
-                val states = listOf(updated.snapshotState, updated.xpState, updated.roomHistoryState, updated.gameProgressState)
-                when {
-                    EffectDeliveryState.INDETERMINATE in states -> indeterminate.add(updated.eventId)
-                    EffectDeliveryState.PENDING in states -> pending.add(updated.eventId)
-                    else -> confirmed.add(updated.eventId)
+                if (updated.xpState != rec.xpState ||
+                    updated.roomHistoryState != rec.roomHistoryState ||
+                    updated.gameProgressState != rec.gameProgressState
+                ) {
+                    workingMap[updated.eventId] = updated
                 }
             }
 
-            if (mutated) {
-                writeLedgerMapInternal(prefs, map)
+            val ledgerCommitted = if (mutated) {
+                val ok = writeLedgerMapInternal(prefs, workingMap)
+                if (!ok) {
+                    recordFailure(
+                        "reconcileInterruptedEventsWithDestination",
+                        0L,
+                        "Falha ao persistir reconciliação no ledger; mantendo classificação conservadora"
+                    )
+                }
+                ok
+            } else {
+                true
+            }
+
+            // Só reporta como CONFIRMED o que efetivamente foi persistido no Ledger
+            val effectiveMap = if (ledgerCommitted) workingMap else originalMap
+            val confirmed = mutableListOf<String>()
+            val pending = mutableListOf<String>()
+            val indeterminate = mutableListOf<String>()
+
+            effectiveMap.values.filter { it.matchId == matchId }.forEach { rec ->
+                val states = listOf(rec.snapshotState, rec.xpState, rec.roomHistoryState, rec.gameProgressState)
+                when {
+                    EffectDeliveryState.INDETERMINATE in states || EffectDeliveryState.DISPATCHED_UNCONFIRMED in states ->
+                        indeterminate.add(rec.eventId)
+                    EffectDeliveryState.PENDING in states ->
+                        pending.add(rec.eventId)
+                    else ->
+                        confirmed.add(rec.eventId)
+                }
             }
 
             RecoveryAuditReport(
-                matchId = session.matchId,
+                matchId = matchId,
                 confirmedEvents = confirmed,
                 pendingEvents = pending,
                 indeterminateEvents = indeterminate
             )
         }.get(3000L, TimeUnit.MILLISECONDS)
+    }
+
+    /**
+     * Na reabertura/recarga, reconcilia eventos interrompidos com prova persistente do destino
+     * e classifica explicitamente eventos confirmados, pendentes e indeterminados.
+     */
+    fun reconcileInterruptedEventsOnLoad(context: Context, session: GameSession): RecoveryAuditReport {
+        return reconcileInterruptedEventsWithDestination(context = context, matchId = session.matchId)
     }
 
     fun clearLedgerAndClosureForTesting(context: Context) {

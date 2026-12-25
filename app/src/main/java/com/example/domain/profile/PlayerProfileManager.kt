@@ -138,6 +138,56 @@ object PlayerProfileManager {
         }
     }
 
+    /**
+     * Consulta diretamente no armazenamento persistente se o [eventId] de XP já foi aplicado.
+     */
+    fun isXpEventApplied(eventId: String, context: Context? = null): Boolean {
+        if (eventId.isBlank()) return false
+        if (context != null && storage == null) {
+            init(context)
+        } else if (context != null && boundContext !== context.applicationContext && storage is PlayerProfileStorage) {
+            init(context)
+        }
+        val activeStorage = storage ?: return false
+        return synchronized(statsLock) {
+            activeStorage.isXpEventApplied(eventId)
+        }
+    }
+
+    /**
+     * Aplica XP global com chave de idempotência persistente por [eventId] no destino.
+     * - Applied: commit atômico concluído (XP + eventId); atualiza StateFlow.
+     * - AlreadyApplied: eventId já persistido no destino; sincroniza StateFlow sem duplicar XP.
+     * - Failed: commit falhou ou storage não durável; StateFlow permanece inalterado.
+     */
+    fun addXpForEventDurable(
+        eventId: String,
+        amount: Int,
+        context: Context? = null
+    ): XpEventApplyResult {
+        if (eventId.isBlank()) return XpEventApplyResult.Failed("eventId vazio")
+        if (amount <= 0) return XpEventApplyResult.Failed("amount inválido ($amount)")
+        if (context != null && storage == null) {
+            init(context)
+        } else if (context != null && boundContext !== context.applicationContext && storage is PlayerProfileStorage) {
+            init(context)
+        }
+        val activeStorage = storage ?: return XpEventApplyResult.Failed("Storage de perfil não inicializado")
+        return synchronized(statsLock) {
+            when (val result = activeStorage.applyXpForEventDurable(eventId, amount)) {
+                is XpEventApplyResult.Applied -> {
+                    _statistics.value = result.updatedStats
+                    result
+                }
+                is XpEventApplyResult.AlreadyApplied -> {
+                    _statistics.value = result.currentStats
+                    result
+                }
+                is XpEventApplyResult.Failed -> result
+            }
+        }
+    }
+
     fun recordMatchPlayed(mode: String = "Festa", pack: String = "🎲 Clássico") {
         val currentStats = _statistics.value
         val updated = currentStats.copy(
