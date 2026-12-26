@@ -133,6 +133,8 @@ class RelationshipRepository(
      *   em `applied_room_events` nem qualquer alteração parcial de [effectBlock] permanecem no banco.
      * - Fail-safe: se [database] não foi injetado, falha explicitamente sem simular sucesso.
      */
+    internal var onBeforeCommitInTransactionForTesting: (suspend (eventId: String, effectType: String) -> Unit)? = null
+
     suspend fun executeIdempotentRoomEvent(
         eventId: String,
         effectType: String,
@@ -164,6 +166,7 @@ class RelationshipRepository(
                     RoomEventApplyResult.AlreadyApplied(normalizedEventId, normalizedEffectType)
                 } else {
                     effectBlock()
+                    onBeforeCommitInTransactionForTesting?.invoke(normalizedEventId, normalizedEffectType)
                     RoomEventApplyResult.Applied(normalizedEventId, normalizedEffectType)
                 }
             }

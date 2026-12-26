@@ -1,16 +1,16 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<testsuite name="com.example.MatchConfigContractSprint223Test" tests="11" skipped="0" failures="0" errors="0" timestamp="2026-12-26T14:22:21.989Z" hostname="localhost" time="0.526">
+<testsuite name="com.example.MatchConfigContractSprint223Test" tests="11" skipped="0" failures="0" errors="0" timestamp="2026-12-26T14:41:25.572Z" hostname="localhost" time="0.523">
   <properties/>
-  <testcase name="gameConfigAdapterBothOverloadsEnforceContinuousMatchRoundsZero" classname="com.example.MatchConfigContractSprint223Test" time="0.054"/>
-  <testcase name="duplicateParticipantNamesReceiveUniqueIdsAndCoherentOrder" classname="com.example.MatchConfigContractSprint223Test" time="0.05"/>
-  <testcase name="playAgainDrawsFreshOrderWhenRandomOrderEnabledAndPreservesRegistrationOrderWhenDisabled" classname="com.example.MatchConfigContractSprint223Test" time="0.037"/>
+  <testcase name="gameConfigAdapterBothOverloadsEnforceContinuousMatchRoundsZero" classname="com.example.MatchConfigContractSprint223Test" time="0.055"/>
+  <testcase name="duplicateParticipantNamesReceiveUniqueIdsAndCoherentOrder" classname="com.example.MatchConfigContractSprint223Test" time="0.047"/>
+  <testcase name="playAgainDrawsFreshOrderWhenRandomOrderEnabledAndPreservesRegistrationOrderWhenDisabled" classname="com.example.MatchConfigContractSprint223Test" time="0.033"/>
   <testcase name="neverHaveIEverVibeResolverMapsLobbyAtmospheresAccurately" classname="com.example.MatchConfigContractSprint223Test" time="0.045"/>
-  <testcase name="randomOrderSessionPreservesExactOrderAcrossContractReconstructionAndResumeWithoutReshuffling" classname="com.example.MatchConfigContractSprint223Test" time="0.034"/>
-  <testcase name="sessionPersistenceLoadsLegacyJsonWithoutNewConfigFieldsUsingSafeDefaults" classname="com.example.MatchConfigContractSprint223Test" time="0.031"/>
-  <testcase name="contractTransfersAllFieldsIncludingFalseValuesToGameSessionConfig" classname="com.example.MatchConfigContractSprint223Test" time="0.064"/>
-  <testcase name="sessionPersistenceRoundTripPreservesNewConfigFlagsAndPlayerOrder" classname="com.example.MatchConfigContractSprint223Test" time="0.057"/>
-  <testcase name="randomOrderFalsePreservesOrderAndTrueShufflesDeterministicallyWithoutReshufflingOnReconstruct" classname="com.example.MatchConfigContractSprint223Test" time="0.051"/>
-  <testcase name="parseChallengeDurationSecondsReturnsZeroWhenTimerDisabledAndParsesWhenEnabled" classname="com.example.MatchConfigContractSprint223Test" time="0.052"/>
+  <testcase name="randomOrderSessionPreservesExactOrderAcrossContractReconstructionAndResumeWithoutReshuffling" classname="com.example.MatchConfigContractSprint223Test" time="0.038"/>
+  <testcase name="sessionPersistenceLoadsLegacyJsonWithoutNewConfigFieldsUsingSafeDefaults" classname="com.example.MatchConfigContractSprint223Test" time="0.056"/>
+  <testcase name="contractTransfersAllFieldsIncludingFalseValuesToGameSessionConfig" classname="com.example.MatchConfigContractSprint223Test" time="0.05"/>
+  <testcase name="sessionPersistenceRoundTripPreservesNewConfigFlagsAndPlayerOrder" classname="com.example.MatchConfigContractSprint223Test" time="0.054"/>
+  <testcase name="randomOrderFalsePreservesOrderAndTrueShufflesDeterministicallyWithoutReshufflingOnReconstruct" classname="com.example.MatchConfigContractSprint223Test" time="0.045"/>
+  <testcase name="parseChallengeDurationSecondsReturnsZeroWhenTimerDisabledAndParsesWhenEnabled" classname="com.example.MatchConfigContractSprint223Test" time="0.051"/>
   <testcase name="capabilityMatrixMatchesEachCanonicalGameAndSanitizesUnsupportedRules" classname="com.example.MatchConfigContractSprint223Test" time="0.042"/>
   <system-out><![CDATA[]]></system-out>
   <system-err><![CDATA[]]></system-err>

@@ -23,6 +23,8 @@ class RelationshipViewModel(application: Application) : AndroidViewModel(applica
     private val dbCloseLock = Any()
     private val dbCloseCompletedLatch = java.util.concurrent.CountDownLatch(1)
 
+    internal var onWrapperCancellationObservedForTesting: ((eventId: String, effectType: String, cause: CancellationException) -> Unit)? = null
+
     private val db by lazy {
         isDbInitialized = true
         AppDatabase.buildDatabase(application)
@@ -171,6 +173,7 @@ class RelationshipViewModel(application: Application) : AndroidViewModel(applica
                     )
                 }
             } catch (e: CancellationException) {
+                onWrapperCancellationObservedForTesting?.invoke(eventId, RoomEventEffectType.ROOM_HISTORY, e)
                 throw e
             } catch (e: Exception) {
                 Log.e("RelationshipViewModel", "Falha no registro idempotente de histórico no Room v6", e)
@@ -338,6 +341,7 @@ class RelationshipViewModel(application: Application) : AndroidViewModel(applica
                     )
                 }
             } catch (e: CancellationException) {
+                onWrapperCancellationObservedForTesting?.invoke(eventId, RoomEventEffectType.GAME_PROGRESS, e)
                 throw e
             } catch (e: Exception) {
                 Log.e("RelationshipViewModel", "Falha no avanço idempotente de progresso no Room v6", e)

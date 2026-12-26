@@ -891,86 +891,211 @@ class RoomV6MigrationAndIdempotencySprint227ATest {
     }
 
     // -------------------------------------------------------------------------
-    // TESTE 10 (2.2.7-A-R1) — Wrappers idempotentes do ViewModel preservam cancelamento e encerram recursos
+    // TESTE 10 (2.2.7-A-R2) — Cancelamento determinístico dos dois wrappers do ViewModel, rollback SQLite e encerramento de recursos
     // -------------------------------------------------------------------------
     @Test
     fun test10_viewModelIdempotentWrappers_propagateCancellationAndCloseResourcesOnStoreClear() {
-        val store = ViewModelStore()
-        val vm = ViewModelProvider(
-            store,
+        // 10a. Wrapper 1: recordCardPlayedIdempotentConfirmed inicia transação real no SQLite antes de store.clear()
+        val historyStore = ViewModelStore()
+        val historyVm = ViewModelProvider(
+            historyStore,
             ViewModelProvider.AndroidViewModelFactory.getInstance(app)
         )[RelationshipViewModel::class.java]
 
         val historyResults = java.util.Collections.synchronizedList(mutableListOf<RoomEventApplyResult>())
-        val progressResults = java.util.Collections.synchronizedList(mutableListOf<RoomEventApplyResult>())
+        val histTransactionStartedLatch = CountDownLatch(1)
+        val histCancellationObservedLatch = CountDownLatch(1)
+        val histCancellationCause = AtomicReference<CancellationException?>(null)
 
         try {
-            // Garante inicialização efetiva do banco SQLite antes do cancelamento
             runBlocking {
-                assertFalse(vm.isRoomEventApplied("vm_cancel_probe", RoomEventEffectType.ROOM_HISTORY))
+                assertFalse(historyVm.isRoomEventApplied("vm_cancel_hist_probe", RoomEventEffectType.ROOM_HISTORY))
             }
-            assertTrue("Banco deve estar aberto após inicialização do ViewModel", vm.isDbOpenForTesting())
+            assertTrue("Banco do ViewModel (histórico) deve estar aberto antes do cancelamento", historyVm.isDbOpenForTesting())
 
-            // Dispara os dois wrappers e cancela o escopo do ViewModel imediatamente via store.clear()
-            vm.recordCardPlayedIdempotentConfirmed(
+            historyVm.repository.onBeforeCommitInTransactionForTesting = { evtId, effType ->
+                if (evtId == "vm_cancel_hist_evt" && effType == RoomEventEffectType.ROOM_HISTORY) {
+                    histTransactionStartedLatch.countDown()
+                    awaitCancellation()
+                }
+            }
+            historyVm.onWrapperCancellationObservedForTesting = { evtId, effType, cause ->
+                if (evtId == "vm_cancel_hist_evt" && effType == RoomEventEffectType.ROOM_HISTORY) {
+                    histCancellationCause.set(cause)
+                    histCancellationObservedLatch.countDown()
+                }
+            }
+
+            historyVm.recordCardPlayedIdempotentConfirmed(
                 eventId = "vm_cancel_hist_evt",
                 matchId = "match_vm_cancel",
                 gameTitle = "Verdade ou Desafio",
                 category = "Verdade",
                 cardId = "card_vm_cancel",
-                cardText = "Cancelamento via ViewModelStore.clear()"
+                cardText = "Cancelamento determinístico via ViewModelStore.clear()"
             ) { res ->
                 historyResults.add(res)
             }
-            vm.advanceGameProgressIdempotentConfirmed(
-                eventId = "vm_cancel_prog_evt",
-                matchId = "match_vm_cancel",
-                gameTitle = "Verdade ou Desafio",
-                xpEarned = 20
-            ) { res ->
-                progressResults.add(res)
-            }
+
+            // Garante deterministicamente que o wrapper entrou na transação Room ANTES de cancelar o escopo
+            assertTrue(
+                "recordCardPlayedIdempotentConfirmed deve ter iniciado sua transação SQLite antes de store.clear()",
+                histTransactionStartedLatch.await(5, TimeUnit.SECONDS)
+            )
+            assertFalse(
+                "viewModelScope ainda deve estar ativo no momento em que a transação de histórico inicia",
+                historyVm.viewModelScope.coroutineContext[Job]?.isCancelled == true
+            )
         } finally {
-            store.clear()
+            historyStore.clear()
             val closeDeadline = System.currentTimeMillis() + 5_000L
-            while (!vm.awaitDbClosedForTesting(15L) && System.currentTimeMillis() < closeDeadline) {
+            while (!historyVm.awaitDbClosedForTesting(15L) && System.currentTimeMillis() < closeDeadline) {
                 Shadows.shadowOf(Looper.getMainLooper()).idle()
             }
             Shadows.shadowOf(Looper.getMainLooper()).idle()
+            historyVm.repository.onBeforeCommitInTransactionForTesting = null
+            historyVm.onWrapperCancellationObservedForTesting = null
         }
 
-        Shadows.shadowOf(Looper.getMainLooper()).idle()
-
-        // 1. store.clear() cancelou viewModelScope e fechou o banco em onCleared() após encerrar transações em cancelamento
         assertTrue(
-            "viewModelScope deve estar cancelado após store.clear()",
-            vm.viewModelScope.coroutineContext[Job]?.isCancelled == true
+            "recordCardPlayedIdempotentConfirmed deve observar e relançar CancellationException (não apenas pular execução)",
+            histCancellationObservedLatch.await(5, TimeUnit.SECONDS)
+        )
+        assertNotNull("Causa de cancelamento do wrapper de histórico deve ser registrada", histCancellationCause.get())
+        assertTrue(
+            "recordCardPlayedIdempotentConfirmed não pode emitir Failed nem confirmar callback após cancelamento",
+            historyResults.isEmpty()
+        )
+        assertTrue(
+            "viewModelScope do ViewModel de histórico deve estar cancelado após store.clear()",
+            historyVm.viewModelScope.coroutineContext[Job]?.isCancelled == true
         )
         assertFalse(
-            "Banco SQLite do ViewModel deve estar fechado após store.clear()",
-            vm.isDbOpenForTesting()
+            "Banco SQLite do ViewModel de histórico deve estar fechado após conclusão do rollback e onCleared()",
+            historyVm.isDbOpenForTesting()
         )
 
-        // 2. Nenhum dos dois wrappers converteu CancellationException (ou fechamento) em RoomEventApplyResult.Failed
+        // Comprova rollback integral no SQLite real após o cancelamento de recordCardPlayedIdempotentConfirmed
+        val verifyHistDb = AppDatabase.buildDatabase(context)
+        try {
+            runBlocking {
+                assertFalse(
+                    "AppliedRoomEvent do histórico cancelado não pode permanecer gravado no SQLite",
+                    verifyHistDb.dao().isRoomEventApplied("vm_cancel_hist_evt", RoomEventEffectType.ROOM_HISTORY)
+                )
+                assertTrue(
+                    "GameHistory inserido na transação cancelada deve sofrer ROLLBACK integral",
+                    verifyHistDb.dao().getAllGameHistoryDirect().none { it.cardId == "card_vm_cancel" }
+                )
+            }
+        } finally {
+            verifyHistDb.close()
+        }
+
+        // 10b. Wrapper 2: advanceGameProgressIdempotentConfirmed inicia transação real no SQLite antes de store.clear()
+        val progressStore = ViewModelStore()
+        val progressVm = ViewModelProvider(
+            progressStore,
+            ViewModelProvider.AndroidViewModelFactory.getInstance(app)
+        )[RelationshipViewModel::class.java]
+
+        val progressResults = java.util.Collections.synchronizedList(mutableListOf<RoomEventApplyResult>())
+        val progTransactionStartedLatch = CountDownLatch(1)
+        val progCancellationObservedLatch = CountDownLatch(1)
+        val progCancellationCause = AtomicReference<CancellationException?>(null)
+
+        try {
+            runBlocking {
+                assertFalse(progressVm.isRoomEventApplied("vm_cancel_prog_probe", RoomEventEffectType.GAME_PROGRESS))
+            }
+            assertTrue("Banco do ViewModel (progresso) deve estar aberto antes do cancelamento", progressVm.isDbOpenForTesting())
+
+            progressVm.repository.onBeforeCommitInTransactionForTesting = { evtId, effType ->
+                if (evtId == "vm_cancel_prog_evt" && effType == RoomEventEffectType.GAME_PROGRESS) {
+                    progTransactionStartedLatch.countDown()
+                    awaitCancellation()
+                }
+            }
+            progressVm.onWrapperCancellationObservedForTesting = { evtId, effType, cause ->
+                if (evtId == "vm_cancel_prog_evt" && effType == RoomEventEffectType.GAME_PROGRESS) {
+                    progCancellationCause.set(cause)
+                    progCancellationObservedLatch.countDown()
+                }
+            }
+
+            progressVm.advanceGameProgressIdempotentConfirmed(
+                eventId = "vm_cancel_prog_evt",
+                matchId = "match_vm_cancel",
+                gameTitle = "JogoCanceladoProgresso",
+                xpEarned = 35
+            ) { res ->
+                progressResults.add(res)
+            }
+
+            // Garante deterministicamente que o wrapper entrou na transação Room ANTES de cancelar o escopo
+            assertTrue(
+                "advanceGameProgressIdempotentConfirmed deve ter iniciado sua transação SQLite antes de store.clear()",
+                progTransactionStartedLatch.await(5, TimeUnit.SECONDS)
+            )
+            assertFalse(
+                "viewModelScope ainda deve estar ativo no momento em que a transação de progresso inicia",
+                progressVm.viewModelScope.coroutineContext[Job]?.isCancelled == true
+            )
+        } finally {
+            progressStore.clear()
+            val closeDeadline = System.currentTimeMillis() + 5_000L
+            while (!progressVm.awaitDbClosedForTesting(15L) && System.currentTimeMillis() < closeDeadline) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+            }
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            progressVm.repository.onBeforeCommitInTransactionForTesting = null
+            progressVm.onWrapperCancellationObservedForTesting = null
+        }
+
         assertTrue(
-            "recordCardPlayedIdempotentConfirmed não pode converter cancelamento em Failed",
-            historyResults.none { it is RoomEventApplyResult.Failed }
+            "advanceGameProgressIdempotentConfirmed deve observar e relançar CancellationException (não apenas pular execução)",
+            progCancellationObservedLatch.await(5, TimeUnit.SECONDS)
+        )
+        assertNotNull("Causa de cancelamento do wrapper de progresso deve ser registrada", progCancellationCause.get())
+        assertTrue(
+            "advanceGameProgressIdempotentConfirmed não pode emitir Failed nem confirmar callback após cancelamento",
+            progressResults.isEmpty()
         )
         assertTrue(
-            "advanceGameProgressIdempotentConfirmed não pode converter cancelamento em Failed",
-            progressResults.none { it is RoomEventApplyResult.Failed }
+            "viewModelScope do ViewModel de progresso deve estar cancelado após store.clear()",
+            progressVm.viewModelScope.coroutineContext[Job]?.isCancelled == true
+        )
+        assertFalse(
+            "Banco SQLite do ViewModel de progresso deve estar fechado após conclusão do rollback e onCleared()",
+            progressVm.isDbOpenForTesting()
         )
 
-        // 3. Invocar novamente com viewModelScope já cancelado não dispara Failed nem reabre o banco
-        val postClearCountBefore = historyResults.size + progressResults.size
-        vm.recordCardPlayedIdempotentConfirmed(
+        // Comprova rollback integral no SQLite real após o cancelamento de advanceGameProgressIdempotentConfirmed
+        val verifyProgDb = AppDatabase.buildDatabase(context)
+        try {
+            runBlocking {
+                assertFalse(
+                    "AppliedRoomEvent do progresso cancelado não pode permanecer gravado no SQLite",
+                    verifyProgDb.dao().isRoomEventApplied("vm_cancel_prog_evt", RoomEventEffectType.GAME_PROGRESS)
+                )
+                assertNull(
+                    "GameLevelProgress inserido na transação cancelada deve sofrer ROLLBACK integral",
+                    verifyProgDb.dao().getGameProgressDirect("JogoCanceladoProgresso")
+                )
+            }
+        } finally {
+            verifyProgDb.close()
+        }
+
+        // 10c. Invocar ambos os wrappers com viewModelScope já cancelado não emite Failed nem reabre o banco
+        progressVm.recordCardPlayedIdempotentConfirmed(
             eventId = "vm_post_clear_hist",
             matchId = "match_vm_cancel",
             gameTitle = "Eu Nunca",
             category = "Confissão",
             cardText = "Após clear"
         ) { res -> historyResults.add(res) }
-        vm.advanceGameProgressIdempotentConfirmed(
+        progressVm.advanceGameProgressIdempotentConfirmed(
             eventId = "vm_post_clear_prog",
             matchId = "match_vm_cancel",
             gameTitle = "Eu Nunca",
@@ -978,7 +1103,7 @@ class RoomV6MigrationAndIdempotencySprint227ATest {
         ) { res -> progressResults.add(res) }
 
         Shadows.shadowOf(Looper.getMainLooper()).idle()
-        assertEquals(postClearCountBefore, historyResults.size + progressResults.size)
-        assertFalse("Banco não pode ser reaberto após onCleared()", vm.isDbOpenForTesting())
+        assertTrue("Nenhum wrapper pode emitir callback após onCleared()", historyResults.isEmpty() && progressResults.isEmpty())
+        assertFalse("Banco não pode ser reaberto após onCleared()", progressVm.isDbOpenForTesting())
     }
 }

@@ -1,14 +1,14 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<testsuite name="com.example.ContentDistributionSprint2Test" tests="8" skipped="0" failures="0" errors="0" timestamp="2026-12-26T14:21:49.898Z" hostname="localhost" time="15.922">
+<testsuite name="com.example.ContentDistributionSprint2Test" tests="8" skipped="0" failures="0" errors="0" timestamp="2026-12-26T14:40:52.575Z" hostname="localhost" time="16.654">
   <properties/>
-  <testcase name="testUniversalContentLibraryQueryStrictCycleAndReshuffle" classname="com.example.ContentDistributionSprint2Test" time="7.361"/>
-  <testcase name="testPlayerTargetingAndMetadataSeparationInDynamicPromptEngine" classname="com.example.ContentDistributionSprint2Test" time="0.121"/>
-  <testcase name="testExactCardPresentationWithoutUnwantedAutoPrefix" classname="com.example.ContentDistributionSprint2Test" time="2.563"/>
-  <testcase name="testStrictFilteringByGameModeFamilyPackAndIntensity" classname="com.example.ContentDistributionSprint2Test" time="1.365"/>
-  <testcase name="testNoRepetitionAcrossEntireCompatiblePoolInSingleMatch" classname="com.example.ContentDistributionSprint2Test" time="2.555"/>
-  <testcase name="testExhaustionReshufflesCleanlyWithoutImmediateBackToBackRepeat" classname="com.example.ContentDistributionSprint2Test" time="0.149"/>
-  <testcase name="testMatchRestartPreservesCrossMatchHistory" classname="com.example.ContentDistributionSprint2Test" time="0.863"/>
-  <testcase name="testZeroIdCollisionsAndExactInventoryAudit" classname="com.example.ContentDistributionSprint2Test" time="0.503"/>
+  <testcase name="testUniversalContentLibraryQueryStrictCycleAndReshuffle" classname="com.example.ContentDistributionSprint2Test" time="7.634"/>
+  <testcase name="testPlayerTargetingAndMetadataSeparationInDynamicPromptEngine" classname="com.example.ContentDistributionSprint2Test" time="0.129"/>
+  <testcase name="testExactCardPresentationWithoutUnwantedAutoPrefix" classname="com.example.ContentDistributionSprint2Test" time="2.726"/>
+  <testcase name="testStrictFilteringByGameModeFamilyPackAndIntensity" classname="com.example.ContentDistributionSprint2Test" time="1.411"/>
+  <testcase name="testNoRepetitionAcrossEntireCompatiblePoolInSingleMatch" classname="com.example.ContentDistributionSprint2Test" time="2.717"/>
+  <testcase name="testExhaustionReshufflesCleanlyWithoutImmediateBackToBackRepeat" classname="com.example.ContentDistributionSprint2Test" time="0.17"/>
+  <testcase name="testMatchRestartPreservesCrossMatchHistory" classname="com.example.ContentDistributionSprint2Test" time="0.906"/>
+  <testcase name="testZeroIdCollisionsAndExactInventoryAudit" classname="com.example.ContentDistributionSprint2Test" time="0.509"/>
   <system-out><![CDATA[=== SPRINT 2.0 INVENTORY AUDIT ===
 TOTAL_DECLARED=501
 TOTAL_REGISTERED_UNIQUE_IDS=501

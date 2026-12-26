@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<testsuite name="com.example.MatchResumeEnginesUiSprint225Test" tests="6" skipped="0" failures="0" errors="0" timestamp="2026-12-26T14:22:27.268Z" hostname="localhost" time="1.186">
+<testsuite name="com.example.MatchResumeEnginesUiSprint225Test" tests="6" skipped="0" failures="0" errors="0" timestamp="2026-12-26T14:41:30.803Z" hostname="localhost" time="1.256">
   <properties/>
-  <testcase name="mechanicsEngine_coldStartResumeInRoundSummary_doesNotDuplicateTurnOrXp" classname="com.example.MatchResumeEnginesUiSprint225Test" time="0.354"/>
-  <testcase name="inProcessPauseAndResume_neverHaveIEver_preservesExactStateViaDisposableCheckpoint" classname="com.example.MatchResumeEnginesUiSprint225Test" time="0.148"/>
-  <testcase name="mechanicsEngine_coldStartResumeInPlayerAction_preservesPausedTimerAndCompletesWithoutNpe" classname="com.example.MatchResumeEnginesUiSprint225Test" time="0.298"/>
-  <testcase name="neverHaveIEver_coldStartResume_preservesQuestionWithoutRedrawAndCompletesPendingConsequenceOnce" classname="com.example.MatchResumeEnginesUiSprint225Test" time="0.166"/>
-  <testcase name="desireAuction_coldStartResumeInBluffResolve_preservesCoinsSpentPowersAndSettlesIdempotently" classname="com.example.MatchResumeEnginesUiSprint225Test" time="0.15"/>
-  <testcase name="memoryBonusEvent_andUnstartedSessionPolicy_enforceIdempotencyAndZeroOrphans" classname="com.example.MatchResumeEnginesUiSprint225Test" time="0.064"/>
+  <testcase name="mechanicsEngine_coldStartResumeInRoundSummary_doesNotDuplicateTurnOrXp" classname="com.example.MatchResumeEnginesUiSprint225Test" time="0.39"/>
+  <testcase name="inProcessPauseAndResume_neverHaveIEver_preservesExactStateViaDisposableCheckpoint" classname="com.example.MatchResumeEnginesUiSprint225Test" time="0.146"/>
+  <testcase name="mechanicsEngine_coldStartResumeInPlayerAction_preservesPausedTimerAndCompletesWithoutNpe" classname="com.example.MatchResumeEnginesUiSprint225Test" time="0.301"/>
+  <testcase name="neverHaveIEver_coldStartResume_preservesQuestionWithoutRedrawAndCompletesPendingConsequenceOnce" classname="com.example.MatchResumeEnginesUiSprint225Test" time="0.185"/>
+  <testcase name="desireAuction_coldStartResumeInBluffResolve_preservesCoinsSpentPowersAndSettlesIdempotently" classname="com.example.MatchResumeEnginesUiSprint225Test" time="0.155"/>
+  <testcase name="memoryBonusEvent_andUnstartedSessionPolicy_enforceIdempotencyAndZeroOrphans" classname="com.example.MatchResumeEnginesUiSprint225Test" time="0.074"/>
   <system-out><![CDATA[[LGD SOUND HOOK] Trigggering audio cue: lgd_reward_claimed (Triggered upon earning XP/achievement rewards)
 ]]></system-out>
   <system-err><![CDATA[System.logW: A resource was acquired at attached stack trace but never released. See java.io.Closeable for information on avoiding resource leaks.
