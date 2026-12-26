@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.MatchPersistenceIdempotencySprint226Test" tests="10" skipped="0" failures="0" errors="0" timestamp="2026-12-26T13:26:50.520Z" hostname="localhost" time="0.456">
+  <properties/>
+  <testcase name="scenario08_unconfirmedEventsAreNeverPresentedAsConfirmed" classname="com.example.MatchPersistenceIdempotencySprint226Test" time="0.041"/>
+  <testcase name="scenario06_xpPersistenceFailure_doesNotMutateMemoryDiskOrConfirmLedger" classname="com.example.MatchPersistenceIdempotencySprint226Test" time="0.035"/>
+  <testcase name="scenario02_interruptionAfterEffectPersistenceBeforeLedgerConfirmation_preservesDestinationProofWithoutPrematureConfirmation" classname="com.example.MatchPersistenceIdempotencySprint226Test" time="0.032"/>
+  <testcase name="scenario09_alreadyConfirmedEffectsArePreservedAcrossFailuresAndReconciliation" classname="com.example.MatchPersistenceIdempotencySprint226Test" time="0.058"/>
+  <testcase name="scenario07_ledgerConfirmationFailure_neverReportsConfirmedAndReconcilesCleanlyLater" classname="com.example.MatchPersistenceIdempotencySprint226Test" time="0.039"/>
+  <testcase name="scenario04_repeatedInvocationAfterRecovery_neverDuplicatesOrReplaysBlindly" classname="com.example.MatchPersistenceIdempotencySprint226Test" time="0.037"/>
+  <testcase name="scenario05_concurrentAttemptsSameEvent_xpAndAsyncRoomExecuteOnceWithoutStateCorruption" classname="com.example.MatchPersistenceIdempotencySprint226Test" time="0.048"/>
+  <testcase name="scenario03_recoveryOfIndeterminateEvent_reconcilesWithDestinationProofAndNeverReplaysBlindly" classname="com.example.MatchPersistenceIdempotencySprint226Test" time="0.072"/>
+  <testcase name="scenario10_legacyFlowsRemainFullyCompatibleWithDestinationIdempotentContract" classname="com.example.MatchPersistenceIdempotencySprint226Test" time="0.048"/>
+  <testcase name="scenario01_sameEventIdExecutedTwice_appliesXpOnceAtDestinationAndLedger" classname="com.example.MatchPersistenceIdempotencySprint226Test" time="0.036"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

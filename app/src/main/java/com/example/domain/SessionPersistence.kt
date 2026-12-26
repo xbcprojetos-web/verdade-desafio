@@ -2252,18 +2252,21 @@ object SessionPersistence {
     }
 
     /**
-     * Reconcilia eventos interrompidos/indeterminados de uma partida consultando a prova persistente no destino de XP.
+     * Reconcilia eventos interrompidos/indeterminados de uma partida consultando a prova persistente nos destinos.
      * - Se `xpState` estiver em DISPATCHED_UNCONFIRMED ou INDETERMINATE e [checkXpEventApplied] retornar `true`,
      *   promove o evento no Ledger para CONFIRMED (somente se o commit do Ledger também confirmar).
-     * - Se o destino NÃO comprovar persistência, nunca faz replay cego e classifica como INDETERMINATE.
-     * - Efeitos Room (cujo schema congelado não possui coluna eventId) em DISPATCHED_UNCONFIRMED passam para INDETERMINATE.
+     * - Se [checkRoomHistoryEventApplied] ou [checkGameProgressEventApplied] forem fornecidos (Room v6 `applied_room_events`),
+     *   promove `roomHistoryState`/`gameProgressState` para CONFIRMED somente quando o SQLite comprovar persistência;
+     *   caso contrário, mantém classificação conservadora em INDETERMINATE sem replay cego.
      */
     fun reconcileInterruptedEventsWithDestination(
         context: Context,
         matchId: String,
         checkXpEventApplied: (String) -> Boolean = { eventId ->
             com.example.domain.profile.PlayerProfileManager.isXpEventApplied(eventId, context)
-        }
+        },
+        checkRoomHistoryEventApplied: ((String) -> Boolean)? = null,
+        checkGameProgressEventApplied: ((String) -> Boolean)? = null
     ): RecoveryAuditReport {
         val appContext = context.applicationContext
         return persistenceExecutor.submit<RecoveryAuditReport> {
@@ -2289,17 +2292,35 @@ object SessionPersistence {
                     else -> rec.xpState
                 }
 
-                fun promoteUnconfirmedRoom(state: EffectDeliveryState): EffectDeliveryState {
-                    return if (state == EffectDeliveryState.DISPATCHED_UNCONFIRMED) {
-                        mutated = true
-                        EffectDeliveryState.INDETERMINATE
-                    } else state
+                fun resolveRoomEffectState(
+                    state: EffectDeliveryState,
+                    destinationCheck: ((String) -> Boolean)?
+                ): EffectDeliveryState {
+                    return when (state) {
+                        EffectDeliveryState.DISPATCHED_UNCONFIRMED, EffectDeliveryState.INDETERMINATE -> {
+                            val appliedAtDestination = if (destinationCheck != null) {
+                                runCatching { destinationCheck(rec.eventId) }.getOrDefault(false)
+                            } else {
+                                false
+                            }
+                            if (appliedAtDestination) {
+                                mutated = true
+                                EffectDeliveryState.CONFIRMED
+                            } else if (state == EffectDeliveryState.DISPATCHED_UNCONFIRMED) {
+                                mutated = true
+                                EffectDeliveryState.INDETERMINATE
+                            } else {
+                                state
+                            }
+                        }
+                        else -> state
+                    }
                 }
 
                 val updated = rec.copy(
                     xpState = resolvedXpState,
-                    roomHistoryState = promoteUnconfirmedRoom(rec.roomHistoryState),
-                    gameProgressState = promoteUnconfirmedRoom(rec.gameProgressState),
+                    roomHistoryState = resolveRoomEffectState(rec.roomHistoryState, checkRoomHistoryEventApplied),
+                    gameProgressState = resolveRoomEffectState(rec.gameProgressState, checkGameProgressEventApplied),
                     updatedAtMillis = System.currentTimeMillis()
                 )
                 if (updated.xpState != rec.xpState ||

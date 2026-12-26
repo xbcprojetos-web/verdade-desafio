@@ -3,10 +3,10 @@ package com.example.ui.viewmodel
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import androidx.room.Room
 import com.example.data.db.AppDatabase
 import com.example.data.model.*
 import com.example.data.repository.RelationshipRepository
+import com.example.data.repository.RoomEventApplyResult
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import android.util.Log
@@ -17,15 +17,11 @@ class RelationshipViewModel(application: Application) : AndroidViewModel(applica
 
     private val db by lazy {
         isDbInitialized = true
-        Room.databaseBuilder(
-            application,
-            AppDatabase::class.java,
-            "verdade_desafio_db"
-        ).fallbackToDestructiveMigration().build()
+        AppDatabase.buildDatabase(application)
     }
 
     val repository by lazy {
-        RelationshipRepository(db.dao())
+        RelationshipRepository(db.dao(), db)
     }
 
     // Navigation State
@@ -117,6 +113,57 @@ class RelationshipViewModel(application: Application) : AndroidViewModel(applica
                 false
             }
             onResult(succeeded)
+        }
+    }
+
+    /**
+     * Consulta persistente no Room v6 se um evento `(eventId, effectType)` já foi aplicado.
+     */
+    suspend fun isRoomEventApplied(eventId: String, effectType: String): Boolean {
+        return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            repository.isRoomEventApplied(eventId, effectType)
+        }
+    }
+
+    /**
+     * Registra histórico no Room v6 de forma idempotente e transacional (atomicidade SQLite com AppliedRoomEvent).
+     */
+    fun recordCardPlayedIdempotentConfirmed(
+        eventId: String,
+        matchId: String,
+        gameTitle: String,
+        category: String,
+        cardId: String = "",
+        cardText: String,
+        intensityLevel: Int = 1,
+        participantNames: String = "",
+        playerWhoAnswered: String = "",
+        targetPlayer: String = "",
+        completed: Boolean = true,
+        onResult: (RoomEventApplyResult) -> Unit
+    ) {
+        viewModelScope.launch {
+            val result = try {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    repository.recordGameHistoryIdempotent(
+                        eventId = eventId,
+                        matchId = matchId,
+                        gameTitle = gameTitle,
+                        category = category,
+                        cardId = cardId,
+                        cardText = cardText,
+                        intensityLevel = intensityLevel,
+                        participantNames = participantNames,
+                        playerWhoAnswered = playerWhoAnswered,
+                        targetPlayer = targetPlayer,
+                        completed = completed
+                    )
+                }
+            } catch (e: Exception) {
+                Log.e("RelationshipViewModel", "Falha no registro idempotente de histórico no Room v6", e)
+                RoomEventApplyResult.Failed(e.message ?: "Exceção ao gravar histórico idempotente", e)
+            }
+            onResult(result)
         }
     }
 
@@ -251,6 +298,34 @@ class RelationshipViewModel(application: Application) : AndroidViewModel(applica
                 false
             }
             onResult(succeeded)
+        }
+    }
+
+    /**
+     * Avança progresso no Room v6 de forma idempotente e transacional (atomicidade SQLite com AppliedRoomEvent).
+     */
+    fun advanceGameProgressIdempotentConfirmed(
+        eventId: String,
+        matchId: String,
+        gameTitle: String,
+        xpEarned: Int,
+        onResult: (RoomEventApplyResult) -> Unit
+    ) {
+        viewModelScope.launch {
+            val result = try {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    repository.advanceGameLevelProgressIdempotent(
+                        eventId = eventId,
+                        matchId = matchId,
+                        gameTitle = gameTitle,
+                        xpEarned = xpEarned
+                    )
+                }
+            } catch (e: Exception) {
+                Log.e("RelationshipViewModel", "Falha no avanço idempotente de progresso no Room v6", e)
+                RoomEventApplyResult.Failed(e.message ?: "Exceção ao avançar progresso idempotente", e)
+            }
+            onResult(result)
         }
     }
 

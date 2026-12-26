@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.GameIdentityNavigationUiSprint22Test" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-12-26T13:26:33.802Z" hostname="localhost" time="3.502">
+  <properties/>
+  <testcase name="lobbyScreen_forTruthOrDare_allowsSwitchingBetweenFourOfficialModes" classname="com.example.GameIdentityNavigationUiSprint22Test" time="2.927"/>
+  <testcase name="sessionSummaryScreen_composeRendersTrueGameAndMode_neverHardcodedRomance" classname="com.example.GameIdentityNavigationUiSprint22Test" time="0.29"/>
+  <testcase name="lobbyScreen_forIndependentGame_hidesModeChipsAndDisplaysDedicatedGameBadge" classname="com.example.GameIdentityNavigationUiSprint22Test" time="0.279"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

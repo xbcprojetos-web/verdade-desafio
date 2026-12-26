@@ -1,6 +1,7 @@
 package com.example.data.model
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
 @Entity(tableName = "profiles")
@@ -51,4 +52,27 @@ data class SafetyFilters(
     val pinProtected: Boolean = false,
     val pinHash: String = "",
     val updatedAt: Long = System.currentTimeMillis()
+)
+
+object RoomEventEffectType {
+    const val ROOM_HISTORY = "ROOM_HISTORY"
+    const val GAME_PROGRESS = "GAME_PROGRESS"
+}
+
+/**
+ * Registro persistente de idempotência no SQLite (Room v6).
+ * A chave primária composta (eventId, effectType) permite que o mesmo eventId lógico
+ * controle efeitos distintos de forma independente, garantindo aplicação única por efeito
+ * dentro da mesma transação SQLite.
+ */
+@Entity(
+    tableName = "applied_room_events",
+    primaryKeys = ["eventId", "effectType"],
+    indices = [Index(value = ["matchId"])]
+)
+data class AppliedRoomEvent(
+    val eventId: String,
+    val effectType: String,
+    val matchId: String = "",
+    val appliedAtMillis: Long = System.currentTimeMillis()
 )
