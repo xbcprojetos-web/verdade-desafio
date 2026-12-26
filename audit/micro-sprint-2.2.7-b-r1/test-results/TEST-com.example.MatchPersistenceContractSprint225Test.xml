@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.MatchPersistenceContractSprint225Test" tests="11" skipped="0" failures="0" errors="0" timestamp="2026-12-26T22:47:01.376Z" hostname="localhost" time="0.456">
+  <properties/>
+  <testcase name="outOfOrderWritesAndCommitFailure_staleSequenceNeverOverwritesAndFailurePreservesPreviousSnapshot" classname="com.example.MatchPersistenceContractSprint225Test" time="0.037"/>
+  <testcase name="desireAuction_v2RoundTrip_preservesCoinsSpentPowersConqueredItemsBluffPhaseAndDeckHistory" classname="com.example.MatchPersistenceContractSprint225Test" time="0.037"/>
+  <testcase name="neverHaveIEver_v2RoundTrip_preservesActiveQuestionVotingConsequenceAndMetrics" classname="com.example.MatchPersistenceContractSprint225Test" time="0.037"/>
+  <testcase name="ledger_auctionPaymentPartialFailure_executesOnlyPendingEffectsOnce" classname="com.example.MatchPersistenceContractSprint225Test" time="0.037"/>
+  <testcase name="recoverableTerminalClosure_closingCrash_blocksActiveResumeAndRecoversExactSummary" classname="com.example.MatchPersistenceContractSprint225Test" time="0.042"/>
+  <testcase name="truthOrDare_v2RoundTrip_preservesAllMetricsParticipantsConfigAndAll11RoundStates" classname="com.example.MatchPersistenceContractSprint225Test" time="0.055"/>
+  <testcase name="validator_rejectsCorruptedJsonUnknownPhasesMissingParticipantsAndNormalizesNegativeCoins" classname="com.example.MatchPersistenceContractSprint225Test" time="0.041"/>
+  <testcase name="ledger_interruptionDuringDispatchedUnconfirmed_classifiesAsIndeterminateAndRefusesBlindReplay" classname="com.example.MatchPersistenceContractSprint225Test" time="0.043"/>
+  <testcase name="ledger_interruptionBetweenXpAndSnapshot_preventsDuplicateXpAndAllowsSnapshotCompletion" classname="com.example.MatchPersistenceContractSprint225Test" time="0.035"/>
+  <testcase name="legacyV1Snapshot_migratesBackwardCompatiblyWithoutCrash" classname="com.example.MatchPersistenceContractSprint225Test" time="0.032"/>
+  <testcase name="antiRepetitionHistory_preservesFilledAndEmptySnapshotsAndResetsOnNewMatch" classname="com.example.MatchPersistenceContractSprint225Test" time="0.054"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

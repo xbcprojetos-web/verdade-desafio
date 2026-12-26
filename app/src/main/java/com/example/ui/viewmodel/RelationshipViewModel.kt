@@ -5,6 +5,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.db.AppDatabase
 import com.example.data.model.*
+import com.example.data.repository.DesireAuctionSettlementRoomResult
 import com.example.data.repository.RelationshipRepository
 import com.example.data.repository.RoomEventApplyResult
 import kotlinx.coroutines.CancellationException
@@ -346,6 +347,59 @@ class RelationshipViewModel(application: Application) : AndroidViewModel(applica
             } catch (e: Exception) {
                 Log.e("RelationshipViewModel", "Falha no avanço idempotente de progresso no Room v6", e)
                 RoomEventApplyResult.Failed(e.message ?: "Exceção ao avançar progresso idempotente", e)
+            }
+            onResult(result)
+        }
+    }
+
+    /**
+     * MICRO-SPRINT 2.2.7-B-R1 — Executa a liquidação conjunta do Leilão de Desejos no Room v6
+     * (histórico + progresso + marcadores `ROOM_HISTORY` e `GAME_PROGRESS`) dentro de uma única
+     * transação SQLite. Propaga `CancellationException` sem convertê-la em sucesso ou falha comum.
+     */
+    fun recordDesireAuctionSettlementAtomicConfirmed(
+        eventId: String,
+        matchId: String,
+        category: String,
+        cardId: String = "",
+        cardText: String,
+        intensityLevel: Int = 1,
+        participantNames: String = "",
+        playerWhoAnswered: String = "",
+        targetPlayer: String = "",
+        completed: Boolean = true,
+        xpEarned: Int,
+        onResult: (DesireAuctionSettlementRoomResult) -> Unit
+    ) {
+        viewModelScope.launch {
+            val result = try {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    if (isCleared) {
+                        throw CancellationException("RelationshipViewModel já encerrado")
+                    }
+                    repository.recordDesireAuctionSettlementAtomic(
+                        eventId = eventId,
+                        matchId = matchId,
+                        category = category,
+                        cardId = cardId,
+                        cardText = cardText,
+                        intensityLevel = intensityLevel,
+                        participantNames = participantNames,
+                        playerWhoAnswered = playerWhoAnswered,
+                        targetPlayer = targetPlayer,
+                        completed = completed,
+                        xpEarned = xpEarned
+                    )
+                }
+            } catch (e: CancellationException) {
+                onWrapperCancellationObservedForTesting?.invoke(eventId, "DESIRE_AUCTION_SETTLEMENT_ATOMIC", e)
+                throw e
+            } catch (e: Exception) {
+                Log.e("RelationshipViewModel", "Falha na liquidação conjunta do Leilão no Room v6", e)
+                DesireAuctionSettlementRoomResult.Failed(
+                    reason = e.message ?: "Exceção na liquidação conjunta do Leilão",
+                    throwable = e
+                )
             }
             onResult(result)
         }

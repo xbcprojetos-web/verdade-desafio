@@ -461,24 +461,15 @@ class MainActivity : ComponentActivity() {
                                             onAddXpDurable = { amount -> vm.addXpDurable(amount) },
                                             onAddXpForEventDurable = { eventId, amount -> vm.addXpForEventDurable(eventId, amount) },
                                             onCheckXpEventApplied = { eventId -> vm.isXpEventApplied(eventId) },
-                                            onRecordHistoryIdempotentConfirmed = { eventId, matchId, gameTitle, category, cardId, cardText, intensityLevel, playerWhoAnswered, onResult ->
-                                                vm.recordCardPlayedIdempotentConfirmed(
+                                            onSettleAuctionRoomAtomicConfirmed = { eventId, matchId, category, cardId, cardText, intensityLevel, playerWhoAnswered, xpEarned, onResult ->
+                                                vm.recordDesireAuctionSettlementAtomicConfirmed(
                                                     eventId = eventId,
                                                     matchId = matchId,
-                                                    gameTitle = gameTitle,
                                                     category = category,
                                                     cardId = cardId,
                                                     cardText = cardText,
                                                     intensityLevel = intensityLevel,
                                                     playerWhoAnswered = playerWhoAnswered,
-                                                    onResult = onResult
-                                                )
-                                            },
-                                            onAdvanceGameProgressIdempotentConfirmed = { eventId, matchId, gameTitle, xpEarned, onResult ->
-                                                vm.advanceGameProgressIdempotentConfirmed(
-                                                    eventId = eventId,
-                                                    matchId = matchId,
-                                                    gameTitle = gameTitle,
                                                     xpEarned = xpEarned,
                                                     onResult = onResult
                                                 )

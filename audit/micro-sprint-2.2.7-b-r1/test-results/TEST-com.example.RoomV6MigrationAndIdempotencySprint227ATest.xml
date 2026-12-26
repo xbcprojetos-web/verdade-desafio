@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.RoomV6MigrationAndIdempotencySprint227ATest" tests="10" skipped="0" failures="0" errors="0" timestamp="2026-12-26T22:47:20.380Z" hostname="localhost" time="1.258">
+  <properties/>
+  <testcase name="test08_reconciliationWithRoomV6Proof_andCompatibilityWith226AndViewModel" classname="com.example.RoomV6MigrationAndIdempotencySprint227ATest" time="0.162"/>
+  <testcase name="test01_realSqliteV5ToV6Migration_preservesAllExistingTablesAndRows" classname="com.example.RoomV6MigrationAndIdempotencySprint227ATest" time="0.083"/>
+  <testcase name="test10_viewModelIdempotentWrappers_propagateCancellationAndCloseResourcesOnStoreClear" classname="com.example.RoomV6MigrationAndIdempotencySprint227ATest" time="0.106"/>
+  <testcase name="test04_atomicity_failureInsideTransactionRollsBackBothEventAndEffect" classname="com.example.RoomV6MigrationAndIdempotencySprint227ATest" time="0.064"/>
+  <testcase name="test06_noDestructiveFallback_unmigratedVersionFailsExplicitlyWithoutDeletingData" classname="com.example.RoomV6MigrationAndIdempotencySprint227ATest" time="0.546"/>
+  <testcase name="test09_cancellationExceptionInExecuteIdempotentRoomEvent_propagatesAndRollsBackSqliteAtomically" classname="com.example.RoomV6MigrationAndIdempotencySprint227ATest" time="0.051"/>
+  <testcase name="test07_failSafeRepositoryWithoutDatabase_neverConfirmsIdempotentEvent" classname="com.example.RoomV6MigrationAndIdempotencySprint227ATest" time="0.042"/>
+  <testcase name="test02_appliedRoomEventEntity_compositeKeyAndPersistenceAcrossReopen" classname="com.example.RoomV6MigrationAndIdempotencySprint227ATest" time="0.082"/>
+  <testcase name="test05_recoveryAfterTransactionFailure_succeedsCleanlyOnRetryWithoutDuplication" classname="com.example.RoomV6MigrationAndIdempotencySprint227ATest" time="0.054"/>
+  <testcase name="test03_repeatedRoomEvents_applyEffectsExactlyOnceAcrossHistoryAndProgress" classname="com.example.RoomV6MigrationAndIdempotencySprint227ATest" time="0.061"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

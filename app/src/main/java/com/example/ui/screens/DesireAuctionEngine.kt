@@ -216,13 +216,15 @@ object DesireAuctionDeck {
 // ============================================================================
 
 /**
- * MICRO-SPRINT 2.2.7-B — Despacho idempotente dos efeitos Room v6 (histórico e progresso)
+ * MICRO-SPRINT 2.2.7-B-R1 — Despacho conjunto atômico dos efeitos Room v6 (histórico + progresso)
  * na liquidação de um lote do Leilão de Desejos, consolidado sob [com.example.domain.CanonicalGameId.DESIRE_AUCTION].
  *
  * Regras:
- * - Histórico usa exclusivamente [RelationshipViewModel.recordCardPlayedIdempotentConfirmed] (sem crédito implícito de 20 XP).
- * - Progresso usa exclusivamente [RelationshipViewModel.advanceGameProgressIdempotentConfirmed] com o XP previsto pela regra.
- * - Falha em Room (`RoomEventApplyResult.Failed`) nunca confirma o efeito no Ledger.
+ * - Caminho normal executa uma única transação Room v6 conjunta (`recordDesireAuctionSettlementAtomicConfirmed`)
+ *   gravando `applied_room_events` (`ROOM_HISTORY` + `GAME_PROGRESS`), `game_history` e `game_level_progress`.
+ * - Não dispara dois efeitos Room independentes no fluxo normal da liquidação.
+ * - O Ledger só confirma `roomHistoryState` e `gameProgressState` após o commit efetivo da transação conjunta.
+ * - Em falha (`Failed`) ou resultado indeterminado, nenhum efeito novo é confirmado antecipadamente.
  */
 internal fun dispatchDesireAuctionSettlementRoomEffects(
     context: android.content.Context,
@@ -235,35 +237,34 @@ internal fun dispatchDesireAuctionSettlementRoomEffects(
     winnerNickname: String,
     xpEarned: Int,
     vm: RelationshipViewModel?,
-    onRecordHistoryIdempotentConfirmed: ((String, String, String, String, String, String, Int, String, (com.example.data.repository.RoomEventApplyResult) -> Unit) -> Unit)? = null,
-    onAdvanceGameProgressIdempotentConfirmed: ((String, String, String, Int, (com.example.data.repository.RoomEventApplyResult) -> Unit) -> Unit)? = null,
+    onSettleAuctionRoomAtomicConfirmed: ((
+        eventId: String,
+        matchId: String,
+        category: String,
+        cardId: String,
+        cardText: String,
+        intensityLevel: Int,
+        playerWhoAnswered: String,
+        xpEarned: Int,
+        onResult: (com.example.data.repository.DesireAuctionSettlementRoomResult) -> Unit
+    ) -> Unit)? = null,
     onAdvanceGameProgressConfirmed: ((String, Int, (Boolean) -> Unit) -> Unit)? = null,
     onAdvanceGameProgress: (String, Int) -> Unit = { _, _ -> },
     onHistoryLedgerUpdated: ((com.example.ui.gameengine.EffectDeliveryState) -> Unit)? = null,
-    onProgressLedgerUpdated: ((com.example.ui.gameengine.EffectDeliveryState) -> Unit)? = null
+    onProgressLedgerUpdated: ((com.example.ui.gameengine.EffectDeliveryState) -> Unit)? = null,
+    onJointLedgerUpdated: ((com.example.ui.gameengine.EffectDeliveryState, com.example.ui.gameengine.EffectDeliveryState) -> Unit)? = null
 ) {
     val canonicalAuctionKey = com.example.domain.CanonicalGameId.DESIRE_AUCTION
-    val historyIdempotentDispatch = onRecordHistoryIdempotentConfirmed ?: vm?.let { activeVm ->
-        { evId: String, mId: String, title: String, category: String, cardId: String, cardText: String, intensity: Int, player: String, cb: (com.example.data.repository.RoomEventApplyResult) -> Unit ->
-            activeVm.recordCardPlayedIdempotentConfirmed(
+    val atomicSettlementDispatch = onSettleAuctionRoomAtomicConfirmed ?: vm?.let { activeVm ->
+        { evId: String, mId: String, category: String, cardId: String, cardText: String, intensity: Int, player: String, xp: Int, cb: (com.example.data.repository.DesireAuctionSettlementRoomResult) -> Unit ->
+            activeVm.recordDesireAuctionSettlementAtomicConfirmed(
                 eventId = evId,
                 matchId = mId,
-                gameTitle = title,
                 category = category,
                 cardId = cardId,
                 cardText = cardText,
                 intensityLevel = intensity,
                 playerWhoAnswered = player,
-                onResult = cb
-            )
-        }
-    }
-    val progressIdempotentDispatch = onAdvanceGameProgressIdempotentConfirmed ?: vm?.let { activeVm ->
-        { evId: String, mId: String, title: String, xp: Int, cb: (com.example.data.repository.RoomEventApplyResult) -> Unit ->
-            activeVm.advanceGameProgressIdempotentConfirmed(
-                eventId = evId,
-                matchId = mId,
-                gameTitle = title,
                 xpEarned = xp,
                 onResult = cb
             )
@@ -273,51 +274,35 @@ internal fun dispatchDesireAuctionSettlementRoomEffects(
     val cardSummaryText = settledCard.title + ": " + settledCard.description
 
     if (matchId != null && eventId != null) {
-        if (historyIdempotentDispatch != null) {
-            com.example.domain.SessionPersistence.executeIdempotentRoomHistoryEffectAsync(
+        if (atomicSettlementDispatch != null && xpEarned > 0) {
+            com.example.domain.SessionPersistence.executeIdempotentDesireAuctionRoomSettlementAsync(
                 context = context,
                 matchId = matchId,
                 eventId = eventId,
+                gameTitle = canonicalAuctionKey,
+                xpEarned = xpEarned,
                 operationType = "auction_settle",
-                onStateUpdated = onHistoryLedgerUpdated
+                onStateUpdated = { histState, progState ->
+                    onHistoryLedgerUpdated?.invoke(histState)
+                    onProgressLedgerUpdated?.invoke(progState)
+                    onJointLedgerUpdated?.invoke(histState, progState)
+                }
             ) { onResult ->
-                historyIdempotentDispatch(
+                atomicSettlementDispatch(
                     eventId,
                     matchId,
-                    canonicalAuctionKey,
                     settledCard.rarity.label,
                     settledCard.id,
                     cardSummaryText,
                     settledCard.level,
-                    winnerNickname
-                ) { applyResult ->
-                    onResult(
-                        applyResult is com.example.data.repository.RoomEventApplyResult.Applied ||
-                            applyResult is com.example.data.repository.RoomEventApplyResult.AlreadyApplied
-                    )
-                }
+                    winnerNickname,
+                    xpEarned,
+                    onResult
+                )
             }
-        }
-
-        if (xpEarned > 0) {
-            if (progressIdempotentDispatch != null) {
-                com.example.domain.SessionPersistence.executeIdempotentGameProgressEffectAsync(
-                    context = context,
-                    matchId = matchId,
-                    eventId = eventId,
-                    gameTitle = canonicalAuctionKey,
-                    xpEarned = xpEarned,
-                    operationType = "auction_settle",
-                    onStateUpdated = onProgressLedgerUpdated
-                ) { title, xp, onResult ->
-                    progressIdempotentDispatch(eventId, matchId, title, xp) { applyResult ->
-                        onResult(
-                            applyResult is com.example.data.repository.RoomEventApplyResult.Applied ||
-                                applyResult is com.example.data.repository.RoomEventApplyResult.AlreadyApplied
-                        )
-                    }
-                }
-            } else if (onAdvanceGameProgressConfirmed != null) {
+        } else if (xpEarned > 0) {
+            // Fallback estrito para testes/composables legados sem RelationshipViewModel nem callback Room v6
+            if (onAdvanceGameProgressConfirmed != null) {
                 com.example.domain.SessionPersistence.executeIdempotentGameProgressEffectAsync(
                     context = context,
                     matchId = matchId,
@@ -346,28 +331,19 @@ internal fun dispatchDesireAuctionSettlementRoomEffects(
             roundNumber,
             lotSequenceNumber
         )
-        historyIdempotentDispatch?.invoke(
-            standaloneEventId,
-            standaloneSessionKey,
-            canonicalAuctionKey,
-            settledCard.rarity.label,
-            settledCard.id,
-            cardSummaryText,
-            settledCard.level,
-            winnerNickname
-        ) { _ -> }
-
-        if (xpEarned > 0) {
-            if (progressIdempotentDispatch != null) {
-                progressIdempotentDispatch(
-                    standaloneEventId,
-                    standaloneSessionKey,
-                    canonicalAuctionKey,
-                    xpEarned
-                ) { _ -> }
-            } else {
-                onAdvanceGameProgress(canonicalAuctionKey, xpEarned)
-            }
+        if (atomicSettlementDispatch != null && xpEarned > 0) {
+            atomicSettlementDispatch(
+                standaloneEventId,
+                standaloneSessionKey,
+                settledCard.rarity.label,
+                settledCard.id,
+                cardSummaryText,
+                settledCard.level,
+                winnerNickname,
+                xpEarned
+            ) { _ -> }
+        } else if (xpEarned > 0) {
+            onAdvanceGameProgress(canonicalAuctionKey, xpEarned)
         }
     }
 }
@@ -390,8 +366,17 @@ fun DesireAuctionGameScreen(
     onAddXpDurable: ((Int) -> Boolean)? = null,
     onAddXpForEventDurable: ((String, Int) -> com.example.domain.profile.XpEventApplyResult)? = null,
     onCheckXpEventApplied: ((String) -> Boolean)? = null,
-    onRecordHistoryIdempotentConfirmed: ((String, String, String, String, String, String, Int, String, (com.example.data.repository.RoomEventApplyResult) -> Unit) -> Unit)? = null,
-    onAdvanceGameProgressIdempotentConfirmed: ((String, String, String, Int, (com.example.data.repository.RoomEventApplyResult) -> Unit) -> Unit)? = null
+    onSettleAuctionRoomAtomicConfirmed: ((
+        eventId: String,
+        matchId: String,
+        category: String,
+        cardId: String,
+        cardText: String,
+        intensityLevel: Int,
+        playerWhoAnswered: String,
+        xpEarned: Int,
+        onResult: (com.example.data.repository.DesireAuctionSettlementRoomResult) -> Unit
+    ) -> Unit)? = null
 ) {
     val coroutineScope = rememberCoroutineScope()
     val auctionContext = LocalContext.current
@@ -1132,7 +1117,7 @@ fun DesireAuctionGameScreen(
                                                 snapshotState = com.example.ui.gameengine.EffectDeliveryState.PENDING,
                                                 xpState = if (xpEarned > 0) com.example.ui.gameengine.EffectDeliveryState.PENDING else com.example.ui.gameengine.EffectDeliveryState.NOT_APPLICABLE,
                                                 xpAmount = xpEarned,
-                                                roomHistoryState = if (vm != null || onRecordHistoryIdempotentConfirmed != null) com.example.ui.gameengine.EffectDeliveryState.PENDING else com.example.ui.gameengine.EffectDeliveryState.NOT_APPLICABLE,
+                                                roomHistoryState = if (vm != null || onSettleAuctionRoomAtomicConfirmed != null) com.example.ui.gameengine.EffectDeliveryState.PENDING else com.example.ui.gameengine.EffectDeliveryState.NOT_APPLICABLE,
                                                 gameProgressState = if (xpEarned > 0) com.example.ui.gameengine.EffectDeliveryState.PENDING else com.example.ui.gameengine.EffectDeliveryState.NOT_APPLICABLE,
                                                 gameProgressTitle = canonicalAuctionKey,
                                                 gameProgressXp = xpEarned
@@ -1167,7 +1152,7 @@ fun DesireAuctionGameScreen(
                                     syncAndCheckpointAuction(durable = true)
                                 }
 
-                                // Efeitos Room v6 idempotentes (histórico separado de progresso, identidade canônica desire_auction)
+                                // Efeitos Room v6 em transação SQLite conjunta (histórico + progresso + marcadores sob desire_auction)
                                 dispatchDesireAuctionSettlementRoomEffects(
                                     context = auctionContext,
                                     matchId = gs?.matchId,
@@ -1179,8 +1164,7 @@ fun DesireAuctionGameScreen(
                                     winnerNickname = w.nickname,
                                     xpEarned = xpEarned,
                                     vm = vm,
-                                    onRecordHistoryIdempotentConfirmed = onRecordHistoryIdempotentConfirmed,
-                                    onAdvanceGameProgressIdempotentConfirmed = onAdvanceGameProgressIdempotentConfirmed,
+                                    onSettleAuctionRoomAtomicConfirmed = onSettleAuctionRoomAtomicConfirmed,
                                     onAdvanceGameProgressConfirmed = onAdvanceGameProgressConfirmed,
                                     onAdvanceGameProgress = onAdvanceGameProgress
                                 )

@@ -13,10 +13,12 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.db.AppDatabase
+import com.example.data.model.AppliedRoomEvent
 import com.example.data.model.CoupleGame
 import com.example.data.model.GameHistory
 import com.example.data.model.GameLevelProgress
 import com.example.data.model.RoomEventEffectType
+import com.example.data.repository.DesireAuctionSettlementRoomResult
 import com.example.data.repository.RelationshipRepository
 import com.example.data.repository.RoomEventApplyResult
 import com.example.domain.CanonicalGameId
@@ -38,6 +40,10 @@ import com.example.ui.screens.DesireAuctionDeck
 import com.example.ui.screens.DesireAuctionGameScreen
 import com.example.ui.screens.dispatchDesireAuctionSettlementRoomEffects
 import com.example.ui.viewmodel.RelationshipViewModel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -55,19 +61,27 @@ import org.robolectric.annotation.Config
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * MICRO-SPRINT 2.2.7-B — INTEGRIDADE DOS MOTORES E LEILÃO DE DESEJOS
+ * MICRO-SPRINT 2.2.7-B / 2.2.7-B-R1 — INTEGRIDADE E CONSISTÊNCIA TRANSACIONAL DO LEILÃO DE DESEJOS
  *
  * Valida em SQLite real (Room v6) e integração com RelationshipViewModel / DesireAuctionEngine:
  * 1. Separação entre registro de histórico e crédito de progresso (zero +20 XP implícito).
- * 2. Liquidação do Leilão concedendo exclusivamente o XP previsto pela regra sob `desire_auction`.
- * 3. Replay e duplicidade com Ledger intacto e após perda/reset do Ledger (idempotência no destino Room v6).
- * 4. Falhas intermediárias reais via SQLite TRIGGER em histórico e em progresso com rollback atômico e retry limpo.
- * 5. Consolidação da identidade canônica `desire_auction` com preservação e compatibilidade de registros legados.
- * 6. Regressão dos demais motores (`Verdade ou Desafio`, `Eu Nunca`) preservando chaves e regras originais.
+ * 2. Liquidação nova do Leilão (UI + ViewModel + Room v6 em transação única) sob `desire_auction`.
+ * 3. Replay com Ledger intacto e após perda total do Ledger (Room confirma sem duplicar).
+ * 4. Falhas provocadas por SQLite TRIGGER em `game_history` e em `game_level_progress` com rollback CONJUNTO total e retry.
+ * 5. Consolidação sob `desire_auction` com preservação e compatibilidade de registros legados.
+ * 6. `test06` verifica a preservação das identidades canônicas e o comportamento de persistência do
+ *    `RelationshipRepository` para os títulos "Verdade ou Desafio" e "Eu Nunca" (NÃO executa motores/telas).
  * 7. Reconciliação determinística Room v6 após interrupção entre commit SQLite e confirmação no Ledger.
+ * 8. Falha após criação dos marcadores dentro da transação conjunta: nenhum marcador/efeito novo permanece.
+ * 9. Recuperação de estado parcial preexistente do 2.2.7-B: somente o efeito ausente é aplicado, preservando o existente.
+ * 10. Cancelamento durante a transação conjunta (Repository e ViewModel): rollback SQLite e propagação de `CancellationException`.
+ * 11. XP global idempotente (independente da transação Room): exatamente uma aplicação inclusive após replay/perda do Ledger.
+ * 12. Falha no checkpoint durável durante a liquidação: `snapshotState` nunca é confirmado no Ledger.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
@@ -502,19 +516,20 @@ class DesireAuctionIntegritySprint227BTest {
     }
 
     // -------------------------------------------------------------------------
-    // TESTE 4 — Falhas intermediárias reais via SQLite TRIGGER em histórico e em progresso:
-    //           rollback atômico, nunca confirma efeito falho, e retry recupera sem duplicar
+    // TESTE 4 — Falhas provocadas por SQLite TRIGGER em `game_history` e em `game_level_progress`:
+    //           rollback CONJUNTO total (histórico + progresso + ambos marcadores),
+    //           ZERO confirmação parcial no Ledger, e retry recupera ambos atomicamente
     // -------------------------------------------------------------------------
     @Test
     fun test04_intermediateFailureInHistoryOrProgress_rollsBackAtomicallyAndNeverConfirmsFailedEffect() {
-        val dbName = uniqueDbName("s227b_intermediate_failures")
+        val dbName = uniqueDbName("s227br1_joint_trigger_failures")
         val db = AppDatabase.buildDatabase(context, dbName)
         try {
             val dao = db.dao()
             val repo = RelationshipRepository(dao, db)
-            val matchId = "match_interm_fail_227b"
+            val matchId = "match_joint_trigger_227br1"
 
-            // --- 4a. Falha intermediária na gravação de game_history ---
+            // --- 4a. Falha via SQLite TRIGGER em `game_history` -> rollback CONJUNTO ---
             val eventId1 = SessionPersistence.auctionSettleEventId(matchId, round = 1, lotSeq = 1)
             db.openHelper.writableDatabase.execSQL(
                 """
@@ -529,15 +544,13 @@ class DesireAuctionIntegritySprint227BTest {
             val uncommonCard = AuctionItemCard(
                 id = "card_fail_hist_1",
                 title = "Desejo Interrompido 1",
-                description = "Teste de falha em histórico",
+                description = "Teste de rollback conjunto em game_history",
                 rarity = AuctionRarity.INCOMUM, // 50 XP
                 level = 3
             )
 
-            val histState1 = AtomicReference<EffectDeliveryState?>(null)
-            val progState1 = AtomicReference<EffectDeliveryState?>(null)
-            val lHist1 = CountDownLatch(1)
-            val lProg1 = CountDownLatch(1)
+            val jointState1 = AtomicReference<Pair<EffectDeliveryState, EffectDeliveryState>?>(null)
+            val latch1 = CountDownLatch(1)
 
             dispatchDesireAuctionSettlementRoomEffects(
                 context = context,
@@ -550,67 +563,86 @@ class DesireAuctionIntegritySprint227BTest {
                 winnerNickname = "Sofia",
                 xpEarned = 50,
                 vm = null,
-                onRecordHistoryIdempotentConfirmed = { evId, mId, title, cat, cId, cText, lvl, player, cb ->
+                onSettleAuctionRoomAtomicConfirmed = { evId, mId, cat, cId, cText, lvl, player, xp, cb ->
                     val res = runBlocking {
-                        repo.recordGameHistoryIdempotent(evId, mId, title, cat, cId, cText, lvl, playerWhoAnswered = player)
+                        repo.recordDesireAuctionSettlementAtomic(
+                            eventId = evId,
+                            matchId = mId,
+                            category = cat,
+                            cardId = cId,
+                            cardText = cText,
+                            intensityLevel = lvl,
+                            playerWhoAnswered = player,
+                            xpEarned = xp
+                        )
                     }
                     cb(res)
                 },
-                onAdvanceGameProgressIdempotentConfirmed = { evId, mId, title, xp, cb ->
-                    val res = runBlocking { repo.advanceGameLevelProgressIdempotent(evId, mId, title, xp) }
-                    cb(res)
-                },
-                onHistoryLedgerUpdated = { s -> histState1.set(s); lHist1.countDown() },
-                onProgressLedgerUpdated = { s -> progState1.set(s); lProg1.countDown() }
+                onJointLedgerUpdated = { h, p -> jointState1.set(h to p); latch1.countDown() }
             )
 
-            assertTrue(lHist1.await(5, TimeUnit.SECONDS))
-            assertTrue(lProg1.await(5, TimeUnit.SECONDS))
+            assertTrue(latch1.await(5, TimeUnit.SECONDS))
             SessionPersistence.flushPendingWrites()
 
-            // Efeito falho (histórico) NÃO pode ser confirmado e sofre rollback atômico no SQLite
-            assertEquals(EffectDeliveryState.INDETERMINATE, histState1.get())
-            assertEquals(EffectDeliveryState.CONFIRMED, progState1.get())
-
+            // Rollback CONJUNTO: nenhum dos dois efeitos é confirmado no Ledger nem gravado no SQLite
+            assertEquals(EffectDeliveryState.INDETERMINATE to EffectDeliveryState.INDETERMINATE, jointState1.get())
             val rec1 = SessionPersistence.getEventRecord(context, eventId1)!!
             assertEquals(EffectDeliveryState.INDETERMINATE, rec1.roomHistoryState)
-            assertEquals(EffectDeliveryState.CONFIRMED, rec1.gameProgressState)
+            assertEquals(EffectDeliveryState.INDETERMINATE, rec1.gameProgressState)
 
             runBlocking {
-                assertFalse("AppliedRoomEvent(ROOM_HISTORY) deve sofrer rollback", dao.isRoomEventApplied(eventId1, RoomEventEffectType.ROOM_HISTORY))
-                assertTrue("AppliedRoomEvent(GAME_PROGRESS) deve permanecer gravado", dao.isRoomEventApplied(eventId1, RoomEventEffectType.GAME_PROGRESS))
+                assertFalse("ROOM_HISTORY não pode permanecer após rollback conjunto", dao.isRoomEventApplied(eventId1, RoomEventEffectType.ROOM_HISTORY))
+                assertFalse("GAME_PROGRESS não pode permanecer após rollback conjunto", dao.isRoomEventApplied(eventId1, RoomEventEffectType.GAME_PROGRESS))
                 assertEquals(0, dao.getAllGameHistoryDirect().size)
-                assertEquals(50, dao.getGameProgressDirect(CanonicalGameId.DESIRE_AUCTION)?.xpProgress)
+                assertNull("Progresso não pode ser gravado quando game_history falha", dao.getGameProgressDirect(CanonicalGameId.DESIRE_AUCTION))
             }
 
-            // Remove a falha e executa retry de ambos com o mesmo eventId1:
-            // histórico grava agora (Applied); progresso retorna AlreadyApplied sem duplicar os 50 XP!
+            // Remove trigger e executa retry com o mesmo eventId1 via despacho conjunto -> ambos confirmados atomicamente!
             db.openHelper.writableDatabase.execSQL("DROP TRIGGER fail_auction_history_insert")
+            val retryState1 = AtomicReference<Pair<EffectDeliveryState, EffectDeliveryState>?>(null)
+            val retryLatch1 = CountDownLatch(1)
+            dispatchDesireAuctionSettlementRoomEffects(
+                context = context,
+                matchId = matchId,
+                eventId = eventId1,
+                standaloneSessionKey = matchId,
+                roundNumber = 1,
+                lotSequenceNumber = 1,
+                settledCard = uncommonCard,
+                winnerNickname = "Sofia",
+                xpEarned = 50,
+                vm = null,
+                onSettleAuctionRoomAtomicConfirmed = { evId, mId, cat, cId, cText, lvl, player, xp, cb ->
+                    val res = runBlocking {
+                        repo.recordDesireAuctionSettlementAtomic(
+                            eventId = evId,
+                            matchId = mId,
+                            category = cat,
+                            cardId = cId,
+                            cardText = cText,
+                            intensityLevel = lvl,
+                            playerWhoAnswered = player,
+                            xpEarned = xp
+                        )
+                    }
+                    assertTrue("Retry após rollback conjunto deve aplicar ambos", res is DesireAuctionSettlementRoomResult.AppliedBoth)
+                    cb(res)
+                },
+                onJointLedgerUpdated = { h, p -> retryState1.set(h to p); retryLatch1.countDown() }
+            )
+            assertTrue(retryLatch1.await(5, TimeUnit.SECONDS))
+            SessionPersistence.flushPendingWrites()
+            assertEquals(EffectDeliveryState.CONFIRMED to EffectDeliveryState.CONFIRMED, retryState1.get())
+
             runBlocking {
-                val retryHist = repo.recordGameHistoryIdempotent(
-                    eventId = eventId1,
-                    matchId = matchId,
-                    gameTitle = CanonicalGameId.DESIRE_AUCTION,
-                    category = uncommonCard.rarity.label,
-                    cardId = uncommonCard.id,
-                    cardText = uncommonCard.title,
-                    intensityLevel = uncommonCard.level,
-                    playerWhoAnswered = "Sofia"
-                )
-                val retryProg = repo.advanceGameLevelProgressIdempotent(
-                    eventId = eventId1,
-                    matchId = matchId,
-                    gameTitle = CanonicalGameId.DESIRE_AUCTION,
-                    xpEarned = 50
-                )
-                assertTrue(retryHist is RoomEventApplyResult.Applied)
-                assertTrue(retryProg is RoomEventApplyResult.AlreadyApplied)
+                assertTrue(dao.isRoomEventApplied(eventId1, RoomEventEffectType.ROOM_HISTORY))
+                assertTrue(dao.isRoomEventApplied(eventId1, RoomEventEffectType.GAME_PROGRESS))
                 assertEquals(1, dao.getAllGameHistoryDirect().size)
                 assertEquals(50, dao.getGameProgressDirect(CanonicalGameId.DESIRE_AUCTION)?.xpProgress)
                 assertEquals(1, dao.getGameProgressDirect(CanonicalGameId.DESIRE_AUCTION)?.totalTimesPlayed)
             }
 
-            // --- 4b. Falha intermediária na gravação de game_level_progress ---
+            // --- 4b. Falha via SQLite TRIGGER em `game_level_progress` (APÓS inserção de marcadores e game_history) -> rollback CONJUNTO ---
             val eventId2 = SessionPersistence.auctionSettleEventId(matchId, round = 1, lotSeq = 2)
             db.openHelper.writableDatabase.execSQL(
                 """
@@ -624,15 +656,13 @@ class DesireAuctionIntegritySprint227BTest {
             val commonCard = AuctionItemCard(
                 id = "card_fail_prog_2",
                 title = "Desejo Interrompido 2",
-                description = "Teste de falha em progresso",
+                description = "Teste de rollback conjunto em game_level_progress",
                 rarity = AuctionRarity.COMUM, // 20 XP
                 level = 1
             )
 
-            val histState2 = AtomicReference<EffectDeliveryState?>(null)
-            val progState2 = AtomicReference<EffectDeliveryState?>(null)
-            val lHist2 = CountDownLatch(1)
-            val lProg2 = CountDownLatch(1)
+            val jointState2 = AtomicReference<Pair<EffectDeliveryState, EffectDeliveryState>?>(null)
+            val latch2 = CountDownLatch(1)
 
             dispatchDesireAuctionSettlementRoomEffects(
                 context = context,
@@ -645,56 +675,81 @@ class DesireAuctionIntegritySprint227BTest {
                 winnerNickname = "Mateus",
                 xpEarned = 20,
                 vm = null,
-                onRecordHistoryIdempotentConfirmed = { evId, mId, title, cat, cId, cText, lvl, player, cb ->
+                onSettleAuctionRoomAtomicConfirmed = { evId, mId, cat, cId, cText, lvl, player, xp, cb ->
                     val res = runBlocking {
-                        repo.recordGameHistoryIdempotent(evId, mId, title, cat, cId, cText, lvl, playerWhoAnswered = player)
+                        repo.recordDesireAuctionSettlementAtomic(
+                            eventId = evId,
+                            matchId = mId,
+                            category = cat,
+                            cardId = cId,
+                            cardText = cText,
+                            intensityLevel = lvl,
+                            playerWhoAnswered = player,
+                            xpEarned = xp
+                        )
                     }
+                    assertTrue("Falha por trigger em game_level_progress deve retornar Failed", res is DesireAuctionSettlementRoomResult.Failed)
                     cb(res)
                 },
-                onAdvanceGameProgressIdempotentConfirmed = { evId, mId, title, xp, cb ->
-                    val res = runBlocking { repo.advanceGameLevelProgressIdempotent(evId, mId, title, xp) }
-                    cb(res)
-                },
-                onHistoryLedgerUpdated = { s -> histState2.set(s); lHist2.countDown() },
-                onProgressLedgerUpdated = { s -> progState2.set(s); lProg2.countDown() }
+                onJointLedgerUpdated = { h, p -> jointState2.set(h to p); latch2.countDown() }
             )
 
-            assertTrue(lHist2.await(5, TimeUnit.SECONDS))
-            assertTrue(lProg2.await(5, TimeUnit.SECONDS))
+            assertTrue(latch2.await(5, TimeUnit.SECONDS))
             SessionPersistence.flushPendingWrites()
 
-            assertEquals(EffectDeliveryState.CONFIRMED, histState2.get())
-            assertEquals(EffectDeliveryState.INDETERMINATE, progState2.get())
+            // Rollback CONJUNTO total: nem o histórico nem os marcadores do eventId2 podem permanecer!
+            assertEquals(EffectDeliveryState.INDETERMINATE to EffectDeliveryState.INDETERMINATE, jointState2.get())
+            val rec2 = SessionPersistence.getEventRecord(context, eventId2)!!
+            assertEquals(EffectDeliveryState.INDETERMINATE, rec2.roomHistoryState)
+            assertEquals(EffectDeliveryState.INDETERMINATE, rec2.gameProgressState)
+
+            runBlocking {
+                assertFalse("ROOM_HISTORY do eventId2 deve sofrer rollback junto com game_level_progress", dao.isRoomEventApplied(eventId2, RoomEventEffectType.ROOM_HISTORY))
+                assertFalse("GAME_PROGRESS do eventId2 deve sofrer rollback", dao.isRoomEventApplied(eventId2, RoomEventEffectType.GAME_PROGRESS))
+                assertEquals("Histórico deve permanecer com apenas 1 linha (da liquidação 1), sem linha parcial do eventId2", 1, dao.getAllGameHistoryDirect().size)
+                assertEquals("Progresso deve permanecer em 50 XP (da liquidação 1)", 50, dao.getGameProgressDirect(CanonicalGameId.DESIRE_AUCTION)?.xpProgress)
+            }
+
+            // Remove trigger e reexecuta despacho conjunto -> ambos aplicados atomicamente (2 históricos, 70 XP, 2 jogadas)
+            db.openHelper.writableDatabase.execSQL("DROP TRIGGER fail_auction_progress_insert")
+            val retryState2 = AtomicReference<Pair<EffectDeliveryState, EffectDeliveryState>?>(null)
+            val retryLatch2 = CountDownLatch(1)
+            dispatchDesireAuctionSettlementRoomEffects(
+                context = context,
+                matchId = matchId,
+                eventId = eventId2,
+                standaloneSessionKey = matchId,
+                roundNumber = 1,
+                lotSequenceNumber = 2,
+                settledCard = commonCard,
+                winnerNickname = "Mateus",
+                xpEarned = 20,
+                vm = null,
+                onSettleAuctionRoomAtomicConfirmed = { evId, mId, cat, cId, cText, lvl, player, xp, cb ->
+                    val res = runBlocking {
+                        repo.recordDesireAuctionSettlementAtomic(
+                            eventId = evId,
+                            matchId = mId,
+                            category = cat,
+                            cardId = cId,
+                            cardText = cText,
+                            intensityLevel = lvl,
+                            playerWhoAnswered = player,
+                            xpEarned = xp
+                        )
+                    }
+                    assertTrue(res is DesireAuctionSettlementRoomResult.AppliedBoth)
+                    cb(res)
+                },
+                onJointLedgerUpdated = { h, p -> retryState2.set(h to p); retryLatch2.countDown() }
+            )
+            assertTrue(retryLatch2.await(5, TimeUnit.SECONDS))
+            SessionPersistence.flushPendingWrites()
+            assertEquals(EffectDeliveryState.CONFIRMED to EffectDeliveryState.CONFIRMED, retryState2.get())
 
             runBlocking {
                 assertTrue(dao.isRoomEventApplied(eventId2, RoomEventEffectType.ROOM_HISTORY))
-                assertFalse("AppliedRoomEvent(GAME_PROGRESS) deve sofrer rollback", dao.isRoomEventApplied(eventId2, RoomEventEffectType.GAME_PROGRESS))
-                assertEquals(2, dao.getAllGameHistoryDirect().size)
-                // Progresso permanece em 50 XP (da liquidação 1), sem aplicação parcial dos 20 XP
-                assertEquals(50, dao.getGameProgressDirect(CanonicalGameId.DESIRE_AUCTION)?.xpProgress)
-            }
-
-            // Remove falha e reexecuta: histórico retorna AlreadyApplied; progresso aplica +20 XP -> 70 XP totais
-            db.openHelper.writableDatabase.execSQL("DROP TRIGGER fail_auction_progress_insert")
-            runBlocking {
-                val retryHist2 = repo.recordGameHistoryIdempotent(
-                    eventId = eventId2,
-                    matchId = matchId,
-                    gameTitle = CanonicalGameId.DESIRE_AUCTION,
-                    category = commonCard.rarity.label,
-                    cardId = commonCard.id,
-                    cardText = commonCard.title,
-                    intensityLevel = commonCard.level,
-                    playerWhoAnswered = "Mateus"
-                )
-                val retryProg2 = repo.advanceGameLevelProgressIdempotent(
-                    eventId = eventId2,
-                    matchId = matchId,
-                    gameTitle = CanonicalGameId.DESIRE_AUCTION,
-                    xpEarned = 20
-                )
-                assertTrue(retryHist2 is RoomEventApplyResult.AlreadyApplied)
-                assertTrue(retryProg2 is RoomEventApplyResult.Applied)
+                assertTrue(dao.isRoomEventApplied(eventId2, RoomEventEffectType.GAME_PROGRESS))
                 assertEquals(2, dao.getAllGameHistoryDirect().size)
                 assertEquals(70, dao.getGameProgressDirect(CanonicalGameId.DESIRE_AUCTION)?.xpProgress)
                 assertEquals(2, dao.getGameProgressDirect(CanonicalGameId.DESIRE_AUCTION)?.totalTimesPlayed)
@@ -822,8 +877,9 @@ class DesireAuctionIntegritySprint227BTest {
     }
 
     // -------------------------------------------------------------------------
-    // TESTE 6 — Regressão dos demais jogos (`Verdade ou Desafio`, `Eu Nunca`):
-    //           preserva chaves originais e progressão sem alteração indiscriminada
+    // TESTE 6 — Preservação das identidades canônicas e persistência do RelationshipRepository
+    //           para "Verdade ou Desafio" e "Eu Nunca" (escopo de repositório/identidade;
+    //           NÃO executa os motores completos, telas ou fluxos reais de gameplay/callbacks)
     // -------------------------------------------------------------------------
     @Test
     fun test06_otherGamesRegression_truthOrDareAndNeverHaveIEverPreserveOriginalKeysAndBehavior() {
@@ -945,5 +1001,705 @@ class DesireAuctionIntegritySprint227BTest {
         } finally {
             db.close()
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // TESTE 8 (2.2.7-B-R1) — Falha após a criação dos dois marcadores e gravação
+    //                        dentro da transação conjunta: nenhum marcador novo permanece
+    // -------------------------------------------------------------------------
+    @Test
+    fun test08_failureAfterMarkersCreatedInsideJointTransaction_rollsBackMarkersHistoryAndProgress() {
+        val dbName = uniqueDbName("s227br1_fail_after_markers")
+        val db = AppDatabase.buildDatabase(context, dbName)
+        try {
+            val dao = db.dao()
+            val repo = RelationshipRepository(dao, db)
+            val matchId = "match_fail_after_markers"
+            val eventId = SessionPersistence.auctionSettleEventId(matchId, round = 2, lotSeq = 1)
+
+            val markersSeenInsideOpenTx = AtomicBoolean(false)
+            repo.onBeforeCommitJointSettlementForTesting = { ev ->
+                // Comprova que ambos marcadores e efeitos já existiam na transação aberta antes da falha
+                val hMarker = dao.isRoomEventApplied(ev, RoomEventEffectType.ROOM_HISTORY)
+                val pMarker = dao.isRoomEventApplied(ev, RoomEventEffectType.GAME_PROGRESS)
+                val hCount = dao.getAllGameHistoryDirect().size
+                val pXp = dao.getGameProgressDirect(CanonicalGameId.DESIRE_AUCTION)?.xpProgress
+                markersSeenInsideOpenTx.set(hMarker && pMarker && hCount == 1 && pXp == 50)
+                throw IllegalStateException("Falha forçada após criação dos marcadores antes do commit")
+            }
+
+            val card = AuctionItemCard(
+                id = "lot_fail_after_markers",
+                title = "Lote Abortado Pós-Marcadores",
+                description = "Verifica rollback integral",
+                rarity = AuctionRarity.INCOMUM, // 50 XP
+                level = 2
+            )
+
+            val ledgerResult = AtomicReference<Pair<EffectDeliveryState, EffectDeliveryState>?>(null)
+            val latch = CountDownLatch(1)
+            dispatchDesireAuctionSettlementRoomEffects(
+                context = context,
+                matchId = matchId,
+                eventId = eventId,
+                standaloneSessionKey = matchId,
+                roundNumber = 2,
+                lotSequenceNumber = 1,
+                settledCard = card,
+                winnerNickname = "Marina",
+                xpEarned = 50,
+                vm = null,
+                onSettleAuctionRoomAtomicConfirmed = { evId, mId, cat, cId, cText, lvl, player, xp, cb ->
+                    val res = runBlocking {
+                        repo.recordDesireAuctionSettlementAtomic(
+                            eventId = evId,
+                            matchId = mId,
+                            category = cat,
+                            cardId = cId,
+                            cardText = cText,
+                            intensityLevel = lvl,
+                            playerWhoAnswered = player,
+                            xpEarned = xp
+                        )
+                    }
+                    assertTrue(res is DesireAuctionSettlementRoomResult.Failed)
+                    cb(res)
+                },
+                onJointLedgerUpdated = { h, p -> ledgerResult.set(h to p); latch.countDown() }
+            )
+
+            assertTrue(latch.await(5, TimeUnit.SECONDS))
+            SessionPersistence.flushPendingWrites()
+            assertTrue("Marcadores e efeitos devem ter sido criados antes da falha", markersSeenInsideOpenTx.get())
+            assertEquals(EffectDeliveryState.INDETERMINATE to EffectDeliveryState.INDETERMINATE, ledgerResult.get())
+
+            runBlocking {
+                assertFalse(dao.isRoomEventApplied(eventId, RoomEventEffectType.ROOM_HISTORY))
+                assertFalse(dao.isRoomEventApplied(eventId, RoomEventEffectType.GAME_PROGRESS))
+                assertEquals(0, dao.countAppliedRoomEvents())
+                assertEquals(0, dao.getAllGameHistoryDirect().size)
+                assertNull(dao.getGameProgressDirect(CanonicalGameId.DESIRE_AUCTION))
+            }
+
+            // Limpa falha e confirma retry limpo
+            repo.onBeforeCommitJointSettlementForTesting = null
+            runBlocking {
+                val retry = repo.recordDesireAuctionSettlementAtomic(
+                    eventId = eventId,
+                    matchId = matchId,
+                    category = card.rarity.label,
+                    cardId = card.id,
+                    cardText = card.title,
+                    intensityLevel = card.level,
+                    playerWhoAnswered = "Marina",
+                    xpEarned = 50
+                )
+                assertTrue(retry is DesireAuctionSettlementRoomResult.AppliedBoth)
+                assertEquals(2, dao.countAppliedRoomEvents())
+                assertEquals(1, dao.getAllGameHistoryDirect().size)
+                assertEquals(50, dao.getGameProgressDirect(CanonicalGameId.DESIRE_AUCTION)?.xpProgress)
+            }
+        } finally {
+            db.close()
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // TESTE 9 (2.2.7-B-R1) — Recuperação de estado parcial preexistente do 2.2.7-B:
+    //                        preserva o efeito existente e aplica SOMENTE o ausente na transação
+    // -------------------------------------------------------------------------
+    @Test
+    fun test09_partialPreexistingStateFrom227B_recoversOnlyMissingEffectInSingleTransactionAndPreservesExisting() {
+        val dbName = uniqueDbName("s227br1_partial_recovery")
+        val db = AppDatabase.buildDatabase(context, dbName)
+        try {
+            val dao = db.dao()
+            val repo = RelationshipRepository(dao, db)
+            val matchId = "match_partial_227b"
+
+            // --- Caso A: ROOM_HISTORY já aplicado no 2.2.7-B; GAME_PROGRESS ausente ---
+            val eventHistOnly = SessionPersistence.auctionSettleEventId(matchId, round = 1, lotSeq = 1)
+            runBlocking {
+                dao.insertAppliedRoomEventIgnore(
+                    AppliedRoomEvent(
+                        eventId = eventHistOnly,
+                        effectType = RoomEventEffectType.ROOM_HISTORY,
+                        matchId = matchId,
+                        appliedAtMillis = 1_700_000_001_000L
+                    )
+                )
+                dao.insertGameHistory(
+                    GameHistory(
+                        gameTitle = CanonicalGameId.DESIRE_AUCTION,
+                        category = "Incomum",
+                        cardId = "partial_card_a",
+                        cardText = "Histórico preexistente do B",
+                        intensityLevel = 3,
+                        playerWhoAnswered = "Alice"
+                    )
+                )
+            }
+            SessionPersistence.beginOrResumeEvent(
+                context,
+                LedgerEventRecord(
+                    eventId = eventHistOnly,
+                    matchId = matchId,
+                    operationType = "auction_settle",
+                    snapshotState = EffectDeliveryState.CONFIRMED,
+                    roomHistoryState = EffectDeliveryState.CONFIRMED,
+                    gameProgressState = EffectDeliveryState.INDETERMINATE,
+                    gameProgressTitle = CanonicalGameId.DESIRE_AUCTION,
+                    gameProgressXp = 50
+                )
+            )
+
+            // Se a tentativa de recuperação de progresso falhar via TRIGGER, preserva o histórico preexistente
+            // e mantém roomHistoryState = CONFIRMED com gameProgressState = INDETERMINATE!
+            db.openHelper.writableDatabase.execSQL(
+                """
+                CREATE TRIGGER fail_partial_progress_recovery
+                BEFORE INSERT ON game_level_progress
+                BEGIN
+                    SELECT RAISE(ABORT, 'Falha na recuperação parcial de progresso');
+                END
+                """.trimIndent()
+            )
+            val cardA = AuctionItemCard("partial_card_a", "Histórico preexistente do B", "Desc A", AuctionRarity.INCOMUM, 3)
+            val failRecState = AtomicReference<Pair<EffectDeliveryState, EffectDeliveryState>?>(null)
+            val failRecLatch = CountDownLatch(1)
+            dispatchDesireAuctionSettlementRoomEffects(
+                context = context,
+                matchId = matchId,
+                eventId = eventHistOnly,
+                standaloneSessionKey = matchId,
+                roundNumber = 1,
+                lotSequenceNumber = 1,
+                settledCard = cardA,
+                winnerNickname = "Alice",
+                xpEarned = 50,
+                vm = null,
+                onSettleAuctionRoomAtomicConfirmed = { evId, mId, cat, cId, cText, lvl, player, xp, cb ->
+                    val res = runBlocking {
+                        repo.recordDesireAuctionSettlementAtomic(
+                            eventId = evId,
+                            matchId = mId,
+                            category = cat,
+                            cardId = cId,
+                            cardText = cText,
+                            intensityLevel = lvl,
+                            playerWhoAnswered = player,
+                            xpEarned = xp
+                        )
+                    }
+                    assertTrue(res is DesireAuctionSettlementRoomResult.Failed)
+                    cb(res)
+                },
+                onJointLedgerUpdated = { h, p -> failRecState.set(h to p); failRecLatch.countDown() }
+            )
+            assertTrue(failRecLatch.await(5, TimeUnit.SECONDS))
+            SessionPersistence.flushPendingWrites()
+            assertEquals(EffectDeliveryState.CONFIRMED to EffectDeliveryState.INDETERMINATE, failRecState.get())
+            runBlocking {
+                assertTrue(dao.isRoomEventApplied(eventHistOnly, RoomEventEffectType.ROOM_HISTORY))
+                assertFalse(dao.isRoomEventApplied(eventHistOnly, RoomEventEffectType.GAME_PROGRESS))
+                assertEquals(1, dao.getAllGameHistoryDirect().size)
+                assertNull(dao.getGameProgressDirect(CanonicalGameId.DESIRE_AUCTION))
+            }
+
+            // Remove trigger e recupera somente GAME_PROGRESS
+            db.openHelper.writableDatabase.execSQL("DROP TRIGGER fail_partial_progress_recovery")
+            val okRecStateA = AtomicReference<Pair<EffectDeliveryState, EffectDeliveryState>?>(null)
+            val okRecLatchA = CountDownLatch(1)
+            val recResultA = AtomicReference<DesireAuctionSettlementRoomResult?>(null)
+            dispatchDesireAuctionSettlementRoomEffects(
+                context = context,
+                matchId = matchId,
+                eventId = eventHistOnly,
+                standaloneSessionKey = matchId,
+                roundNumber = 1,
+                lotSequenceNumber = 1,
+                settledCard = cardA,
+                winnerNickname = "Alice",
+                xpEarned = 50,
+                vm = null,
+                onSettleAuctionRoomAtomicConfirmed = { evId, mId, cat, cId, cText, lvl, player, xp, cb ->
+                    val res = runBlocking {
+                        repo.recordDesireAuctionSettlementAtomic(
+                            eventId = evId,
+                            matchId = mId,
+                            category = cat,
+                            cardId = cId,
+                            cardText = cText,
+                            intensityLevel = lvl,
+                            playerWhoAnswered = player,
+                            xpEarned = xp
+                        )
+                    }
+                    recResultA.set(res)
+                    cb(res)
+                },
+                onJointLedgerUpdated = { h, p -> okRecStateA.set(h to p); okRecLatchA.countDown() }
+            )
+            assertTrue(okRecLatchA.await(5, TimeUnit.SECONDS))
+            SessionPersistence.flushPendingWrites()
+            assertEquals(
+                DesireAuctionSettlementRoomResult.RecoveredPartial(
+                    eventId = eventHistOnly,
+                    appliedHistoryNow = false,
+                    appliedProgressNow = true
+                ),
+                recResultA.get()
+            )
+            assertEquals(EffectDeliveryState.CONFIRMED to EffectDeliveryState.CONFIRMED, okRecStateA.get())
+            runBlocking {
+                assertTrue(dao.isRoomEventApplied(eventHistOnly, RoomEventEffectType.ROOM_HISTORY))
+                assertTrue(dao.isRoomEventApplied(eventHistOnly, RoomEventEffectType.GAME_PROGRESS))
+                assertEquals("Histórico preexistente não pode ser duplicado", 1, dao.getAllGameHistoryDirect().size)
+                assertEquals(50, dao.getGameProgressDirect(CanonicalGameId.DESIRE_AUCTION)?.xpProgress)
+                assertEquals(1, dao.getGameProgressDirect(CanonicalGameId.DESIRE_AUCTION)?.totalTimesPlayed)
+            }
+
+            // --- Caso B: GAME_PROGRESS já aplicado no 2.2.7-B; ROOM_HISTORY ausente ---
+            val eventProgOnly = SessionPersistence.auctionSettleEventId(matchId, round = 1, lotSeq = 2)
+            runBlocking {
+                dao.insertAppliedRoomEventIgnore(
+                    AppliedRoomEvent(
+                        eventId = eventProgOnly,
+                        effectType = RoomEventEffectType.GAME_PROGRESS,
+                        matchId = matchId,
+                        appliedAtMillis = 1_700_000_002_000L
+                    )
+                )
+                repo.advanceGameLevelProgress(CanonicalGameId.DESIRE_AUCTION, 20) // 50 + 20 = 70 XP, 2 jogadas
+            }
+            SessionPersistence.beginOrResumeEvent(
+                context,
+                LedgerEventRecord(
+                    eventId = eventProgOnly,
+                    matchId = matchId,
+                    operationType = "auction_settle",
+                    snapshotState = EffectDeliveryState.CONFIRMED,
+                    roomHistoryState = EffectDeliveryState.INDETERMINATE,
+                    gameProgressState = EffectDeliveryState.CONFIRMED,
+                    gameProgressTitle = CanonicalGameId.DESIRE_AUCTION,
+                    gameProgressXp = 20
+                )
+            )
+
+            val cardB = AuctionItemCard("partial_card_b", "Progresso preexistente do B", "Desc B", AuctionRarity.COMUM, 1)
+            val okRecStateB = AtomicReference<Pair<EffectDeliveryState, EffectDeliveryState>?>(null)
+            val okRecLatchB = CountDownLatch(1)
+            val recResultB = AtomicReference<DesireAuctionSettlementRoomResult?>(null)
+            dispatchDesireAuctionSettlementRoomEffects(
+                context = context,
+                matchId = matchId,
+                eventId = eventProgOnly,
+                standaloneSessionKey = matchId,
+                roundNumber = 1,
+                lotSequenceNumber = 2,
+                settledCard = cardB,
+                winnerNickname = "Bruno",
+                xpEarned = 20,
+                vm = null,
+                onSettleAuctionRoomAtomicConfirmed = { evId, mId, cat, cId, cText, lvl, player, xp, cb ->
+                    val res = runBlocking {
+                        repo.recordDesireAuctionSettlementAtomic(
+                            eventId = evId,
+                            matchId = mId,
+                            category = cat,
+                            cardId = cId,
+                            cardText = cText,
+                            intensityLevel = lvl,
+                            playerWhoAnswered = player,
+                            xpEarned = xp
+                        )
+                    }
+                    recResultB.set(res)
+                    cb(res)
+                },
+                onJointLedgerUpdated = { h, p -> okRecStateB.set(h to p); okRecLatchB.countDown() }
+            )
+            assertTrue(okRecLatchB.await(5, TimeUnit.SECONDS))
+            SessionPersistence.flushPendingWrites()
+            assertEquals(
+                DesireAuctionSettlementRoomResult.RecoveredPartial(
+                    eventId = eventProgOnly,
+                    appliedHistoryNow = true,
+                    appliedProgressNow = false
+                ),
+                recResultB.get()
+            )
+            assertEquals(EffectDeliveryState.CONFIRMED to EffectDeliveryState.CONFIRMED, okRecStateB.get())
+            runBlocking {
+                assertTrue(dao.isRoomEventApplied(eventProgOnly, RoomEventEffectType.ROOM_HISTORY))
+                assertTrue(dao.isRoomEventApplied(eventProgOnly, RoomEventEffectType.GAME_PROGRESS))
+                assertEquals(2, dao.getAllGameHistoryDirect().size)
+                assertEquals("Progresso preexistente (70 XP) não pode ser duplicado", 70, dao.getGameProgressDirect(CanonicalGameId.DESIRE_AUCTION)?.xpProgress)
+                assertEquals(2, dao.getGameProgressDirect(CanonicalGameId.DESIRE_AUCTION)?.totalTimesPlayed)
+            }
+        } finally {
+            db.close()
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // TESTE 10 (2.2.7-B-R1) — Cancelamento determinístico durante a transação conjunta
+    //                         no Repository e no ViewModel: rollback SQLite e propagação
+    //                         de CancellationException sem conversão em Failed
+    // -------------------------------------------------------------------------
+    @Test
+    fun test10_cancellationDuringJointSettlement_rollsBackSqliteAndPropagatesCancellationInRepoAndViewModel() {
+        // --- 10a. Cancelamento direto no RelationshipRepository.recordDesireAuctionSettlementAtomic ---
+        val dbName = uniqueDbName("s227br1_cancel_repo")
+        val db = AppDatabase.buildDatabase(context, dbName)
+        try {
+            val dao = db.dao()
+            val repo = RelationshipRepository(dao, db)
+            val eventId = SessionPersistence.auctionSettleEventId("match_cancel_repo", round = 1, lotSeq = 1)
+            val enteredTx = CountDownLatch(1)
+            val cancellationPropagated = AtomicBoolean(false)
+            val returnedResult = AtomicReference<DesireAuctionSettlementRoomResult?>(null)
+
+            repo.onBeforeCommitJointSettlementForTesting = {
+                enteredTx.countDown()
+                awaitCancellation()
+            }
+
+            runBlocking {
+                val job = launch(Dispatchers.IO) {
+                    try {
+                        val res = repo.recordDesireAuctionSettlementAtomic(
+                            eventId = eventId,
+                            matchId = "match_cancel_repo",
+                            category = "Rara",
+                            cardId = "cancel_card_repo",
+                            cardText = "Cancelada antes do commit",
+                            intensityLevel = 4,
+                            playerWhoAnswered = "Clara",
+                            xpEarned = 100
+                        )
+                        returnedResult.set(res)
+                    } catch (e: CancellationException) {
+                        cancellationPropagated.set(true)
+                        throw e
+                    }
+                }
+                assertTrue("Transação conjunta deve iniciar e sinalizar antes do cancelamento", enteredTx.await(5, TimeUnit.SECONDS))
+                job.cancel()
+                job.join()
+            }
+
+            assertTrue("CancellationException deve ser propagada (nunca engolida)", cancellationPropagated.get())
+            assertNull("Cancelamento não pode retornar Resultado comum/Failed", returnedResult.get())
+            runBlocking {
+                assertFalse(dao.isRoomEventApplied(eventId, RoomEventEffectType.ROOM_HISTORY))
+                assertFalse(dao.isRoomEventApplied(eventId, RoomEventEffectType.GAME_PROGRESS))
+                assertEquals(0, dao.getAllGameHistoryDirect().size)
+                assertNull(dao.getGameProgressDirect(CanonicalGameId.DESIRE_AUCTION))
+            }
+        } finally {
+            db.close()
+        }
+
+        // --- 10b. Cancelamento determinístico no wrapper RelationshipViewModel.recordDesireAuctionSettlementAtomicConfirmed ---
+        val store = ViewModelStore()
+        val vm = ViewModelProvider(
+            store,
+            ViewModelProvider.AndroidViewModelFactory(app)
+        )[RelationshipViewModel::class.java]
+
+        val vmEventId = SessionPersistence.auctionSettleEventId("match_cancel_vm", round = 1, lotSeq = 2)
+        val enteredVmTx = CountDownLatch(1)
+        val wrapperCancelledLatch = CountDownLatch(1)
+        val observedTag = AtomicReference<String?>(null)
+        val callbackInvoked = AtomicBoolean(false)
+
+        try {
+            vm.onWrapperCancellationObservedForTesting = { ev, tag, _ ->
+                if (ev == vmEventId) {
+                    observedTag.set(tag)
+                    wrapperCancelledLatch.countDown()
+                }
+            }
+            vm.repository.onBeforeCommitJointSettlementForTesting = { ev ->
+                if (ev == vmEventId) {
+                    enteredVmTx.countDown()
+                    awaitCancellation()
+                }
+            }
+
+            vm.recordDesireAuctionSettlementAtomicConfirmed(
+                eventId = vmEventId,
+                matchId = "match_cancel_vm",
+                category = "Épica",
+                cardId = "cancel_card_vm",
+                cardText = "Cancelada no ViewModel",
+                intensityLevel = 4,
+                playerWhoAnswered = "Diego",
+                xpEarned = 160
+            ) { _ ->
+                callbackInvoked.set(true)
+            }
+
+            assertTrue(
+                "Transação conjunta no ViewModel deve iniciar antes de store.clear()",
+                awaitConditionPumpingMainLooper { enteredVmTx.count == 0L }
+            )
+
+            closeViewModelStoreSafely(store, vm)
+
+            assertTrue(
+                "Wrapper do ViewModel deve observar e propagar CancellationException",
+                wrapperCancelledLatch.await(5, TimeUnit.SECONDS)
+            )
+            assertEquals("DESIRE_AUCTION_SETTLEMENT_ATOMIC", observedTag.get())
+            assertFalse("onResult não pode ser chamado com Failed ou sucesso após cancelamento", callbackInvoked.get())
+            assertFalse("Banco SQLite do ViewModel deve fechar após conclusão do rollback", vm.isDbOpenForTesting())
+        } finally {
+            if (vm.isDbOpenForTesting()) {
+                closeViewModelStoreSafely(store, vm)
+            }
+        }
+
+        // Reabre SQLite em conexão limpa e comprova rollback total no disco
+        val verifyDb = AppDatabase.buildDatabase(context)
+        try {
+            runBlocking {
+                val dao = verifyDb.dao()
+                assertFalse(dao.isRoomEventApplied(vmEventId, RoomEventEffectType.ROOM_HISTORY))
+                assertFalse(dao.isRoomEventApplied(vmEventId, RoomEventEffectType.GAME_PROGRESS))
+                assertEquals(0, dao.getAllGameHistoryDirect().size)
+                assertNull(dao.getGameProgressDirect(CanonicalGameId.DESIRE_AUCTION))
+            }
+        } finally {
+            verifyDb.close()
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // TESTE 11 (2.2.7-B-R1) — XP global idempotente (independente da transação Room):
+    //                         exatamente 1 aplicação para o evento, inclusive após replay
+    //                         e perda total do Ledger
+    // -------------------------------------------------------------------------
+    @Test
+    fun test11_globalXpIdempotencyAcrossSettlementAndReplay_appliesExactlyOnceAndStaysIndependentOfRoomFailure() {
+        val dbName = uniqueDbName("s227br1_global_xp_independent")
+        val db = AppDatabase.buildDatabase(context, dbName)
+        try {
+            val dao = db.dao()
+            val repo = RelationshipRepository(dao, db)
+            val matchId = "match_global_xp_227br1"
+            val eventId = SessionPersistence.auctionSettleEventId(matchId, round = 2, lotSeq = 3)
+            val xpAmount = 100 // Carta Rara (50 * 2)
+
+            // 11a. Mesmo que Room falhe via trigger, XP global permanece independente da transação SQLite
+            db.openHelper.writableDatabase.execSQL(
+                """
+                CREATE TRIGGER fail_room_independent_xp
+                BEFORE INSERT ON game_history
+                BEGIN
+                    SELECT RAISE(ABORT, 'Falha Room independente do XP global');
+                END
+                """.trimIndent()
+            )
+            runBlocking {
+                val roomRes = repo.recordDesireAuctionSettlementAtomic(
+                    eventId = eventId,
+                    matchId = matchId,
+                    category = "Rara",
+                    cardId = "xp_indep_card",
+                    cardText = "Teste independência XP global",
+                    xpEarned = xpAmount
+                )
+                assertTrue(roomRes is DesireAuctionSettlementRoomResult.Failed)
+                assertEquals(0, dao.countAppliedRoomEvents())
+            }
+
+            // Aplica XP global idempotente com prova no destino (PlayerProfileManager)
+            val xpState1 = AtomicReference<EffectDeliveryState?>(null)
+            val xpLatch1 = CountDownLatch(1)
+            SessionPersistence.executeIdempotentXpEffectForEventAsync(
+                context = context,
+                matchId = matchId,
+                eventId = eventId,
+                amount = xpAmount,
+                operationType = "auction_settle",
+                checkDestinationApplied = { id -> PlayerProfileManager.isXpEventApplied(id, context) },
+                applyXpForEvent = { id, amt -> PlayerProfileManager.addXpForEventDurable(id, amt, context) },
+                onCompleted = { s -> xpState1.set(s); xpLatch1.countDown() }
+            )
+            assertTrue(xpLatch1.await(5, TimeUnit.SECONDS))
+            SessionPersistence.flushPendingWrites()
+            assertEquals(EffectDeliveryState.CONFIRMED, xpState1.get())
+            assertEquals(EffectDeliveryState.CONFIRMED, SessionPersistence.getEventRecord(context, eventId)?.xpState)
+            assertEquals(100, PlayerProfileManager.statistics.value.xp)
+            assertTrue(PlayerProfileManager.isXpEventApplied(eventId, context))
+
+            // 11b. Replay com Ledger intacto -> mantém exatamente 100 XP
+            val xpState2 = AtomicReference<EffectDeliveryState?>(null)
+            val xpLatch2 = CountDownLatch(1)
+            SessionPersistence.executeIdempotentXpEffectForEventAsync(
+                context = context,
+                matchId = matchId,
+                eventId = eventId,
+                amount = xpAmount,
+                operationType = "auction_settle",
+                checkDestinationApplied = { id -> PlayerProfileManager.isXpEventApplied(id, context) },
+                applyXpForEvent = { id, amt -> PlayerProfileManager.addXpForEventDurable(id, amt, context) },
+                onCompleted = { s -> xpState2.set(s); xpLatch2.countDown() }
+            )
+            assertTrue(xpLatch2.await(5, TimeUnit.SECONDS))
+            SessionPersistence.flushPendingWrites()
+            assertEquals(EffectDeliveryState.CONFIRMED, xpState2.get())
+            assertEquals(100, PlayerProfileManager.statistics.value.xp)
+
+            // 11c. Replay após perda total do Ledger -> prova no destino impede duplicação
+            SessionPersistence.clearLedgerAndClosureForTesting(context)
+            val xpState3 = AtomicReference<EffectDeliveryState?>(null)
+            val xpLatch3 = CountDownLatch(1)
+            SessionPersistence.executeIdempotentXpEffectForEventAsync(
+                context = context,
+                matchId = matchId,
+                eventId = eventId,
+                amount = xpAmount,
+                operationType = "auction_settle",
+                checkDestinationApplied = { id -> PlayerProfileManager.isXpEventApplied(id, context) },
+                applyXpForEvent = { id, amt -> PlayerProfileManager.addXpForEventDurable(id, amt, context) },
+                onCompleted = { s -> xpState3.set(s); xpLatch3.countDown() }
+            )
+            assertTrue(xpLatch3.await(5, TimeUnit.SECONDS))
+            SessionPersistence.flushPendingWrites()
+            assertEquals(EffectDeliveryState.CONFIRMED, xpState3.get())
+            assertEquals(EffectDeliveryState.CONFIRMED, SessionPersistence.getEventRecord(context, eventId)?.xpState)
+            assertEquals("XP global deve ser aplicado exatamente uma vez mesmo após replay e perda do Ledger", 100, PlayerProfileManager.statistics.value.xp)
+        } finally {
+            db.close()
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // TESTE 12 (2.2.7-B-R1) — Falha no checkpoint durável da sessão durante a liquidação:
+    //                         `snapshotState` NÃO pode ser confirmado no Ledger
+    // -------------------------------------------------------------------------
+    @Test
+    fun test12_durableCheckpointFailureDuringSettlement_neverConfirmsSnapshotStateInLedger() {
+        val contract = MatchNavigationContract(
+            gameId = CanonicalGameId.DESIRE_AUCTION,
+            modeId = null,
+            packId = GameIdentityContract.defaultPackIdFor(CanonicalGameId.DESIRE_AUCTION, null),
+            authorizedIntensity = 3,
+            participants = listOf("Clara", "Diego")
+        )
+        val session = GameIdentityContract.createSessionFromContract(contract, isPremium = true)
+        session.markMatchStarted()
+        val pClara = session.orderedPlayers()[0]
+        val pDiego = session.orderedPlayers()[1]
+
+        val card = AuctionCardSnapshot(
+            id = "lot_ckpt_fail_227br1",
+            title = "Lote Sem Checkpoint",
+            description = "Teste de falha no checkpoint durável",
+            rarity = AuctionRarity.INCOMUM, // 50 XP
+            level = 3
+        )
+        val expectedEventId = SessionPersistence.auctionSettleEventId(session.matchId, round = 1, lotSeq = 1)
+        session.desireAuctionState = DesireAuctionOperationalState(
+            phase = DesireAuctionPhase.BLUFF_RESOLVE,
+            currentRoundNumber = 1,
+            lotSequenceNumber = 1,
+            selectedLevel = 3,
+            initialCoinsSetting = 200,
+            activeCard = card,
+            currentBidAmount = 30,
+            highestBidderId = pClara.id,
+            hammerCounter = 3,
+            players = listOf(
+                AuctionPlayerSnapshot(pClara.id, pClara.nickname, pClara.avatarColor, 200, false, emptyList(), emptyList()),
+                AuctionPlayerSnapshot(pDiego.id, pDiego.nickname, pDiego.avatarColor, 200, true, emptyList(), emptyList())
+            ),
+            pendingSettlementEventId = expectedEventId
+        )
+        SessionConstitution.activeSession = session
+        SessionPersistence.saveActiveGameSessionDurable(context, session)
+
+        val store = ViewModelStore()
+        val vm = ViewModelProvider(
+            store,
+            ViewModelProvider.AndroidViewModelFactory(app)
+        )[RelationshipViewModel::class.java]
+
+        try {
+            val game = CoupleGame(
+                id = CanonicalGameId.DESIRE_AUCTION,
+                title = "Leilão de Desejos",
+                description = "Leilão",
+                category = "Leilão",
+                intensityLevel = 3,
+                estimatedMinutes = 20,
+                isPremium = true
+            )
+
+            composeTestRule.setContent {
+                DesireAuctionGameScreen(
+                    game = game,
+                    themeColor = Color(0xFFFFD700),
+                    themeBrush = Brush.verticalGradient(listOf(Color.Black, Color.DarkGray)),
+                    onAdvanceGameProgress = { title, xp -> vm.advanceGameProgress(title, xp) },
+                    onAddXp = { vm.addXp(it) },
+                    onSetSuccessMessage = {},
+                    session = session,
+                    vm = vm,
+                    onAdvanceGameProgressConfirmed = { title, xp, cb -> vm.advanceGameProgressConfirmed(title, xp, cb) },
+                    onAddXpDurable = { amt -> vm.addXpDurable(amt) },
+                    onAddXpForEventDurable = { evId, amt -> vm.addXpForEventDurable(evId, amt) },
+                    onCheckXpEventApplied = { evId -> vm.isXpEventApplied(evId) }
+                )
+            }
+            composeTestRule.waitForIdle()
+
+            // Injeta falha determinística em AMBAS as tentativas do commit durável do checkpoint
+            // (`submitSerializedCheckpoint` tenta 2 vezes antes de retornar Failure):
+            // Commit 1 = beginOrResumeEvent (Ledger PENDING) -> permite
+            // Commits 2 e 3 = saveActiveGameSessionDurable (tentativas 1 e 2) -> FALHAM (false)
+            // Commits seguintes = Ledger Room conjunto e XP -> permite
+            val commitCounter = AtomicInteger(0)
+            SessionPersistence.commitExecutorHook = { editor ->
+                val n = commitCounter.incrementAndGet()
+                if (n == 2 || n == 3) {
+                    false
+                } else {
+                    editor.commit()
+                }
+            }
+
+            composeTestRule.onNodeWithTag("pay_and_execute_btn").performScrollTo().performClick()
+            composeTestRule.waitForIdle()
+
+            // Aguarda conclusão dos efeitos Room conjunto e XP global
+            val roomAndXpConfirmed = awaitConditionPumpingMainLooper(timeoutMs = 5_000L) {
+                SessionPersistence.flushPendingWrites()
+                val rec = SessionPersistence.getEventRecord(context, expectedEventId)
+                rec != null &&
+                    rec.roomHistoryState == EffectDeliveryState.CONFIRMED &&
+                    rec.gameProgressState == EffectDeliveryState.CONFIRMED &&
+                    rec.xpState == EffectDeliveryState.CONFIRMED
+            }
+            assertTrue("Efeitos Room conjunto e XP global devem concluir", roomAndXpConfirmed)
+
+            val rec = SessionPersistence.getEventRecord(context, expectedEventId)!!
+            assertEquals(
+                "snapshotState NÃO pode ser confirmado quando syncAndCheckpointAuction(durable = true) falha",
+                EffectDeliveryState.PENDING,
+                rec.snapshotState
+            )
+            assertTrue(
+                "Falha do checkpoint durável deve ser registrada nos logs de falha",
+                SessionPersistence.getFailureLogs().isNotEmpty()
+            )
+        } finally {
+            SessionPersistence.commitExecutorHook = null
+            closeViewModelStoreSafely(store, vm)
+        }
+        assertFalse(vm.isDbOpenForTesting())
     }
 }

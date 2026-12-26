@@ -754,6 +754,7 @@ object SessionPersistence {
     private val failureLogs = CopyOnWriteArrayList<PersistenceFailureLog>()
     private val inFlightRoomHistoryEvents = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val inFlightGameProgressEvents = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val inFlightDesireAuctionJointRoomEvents = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     @Volatile
     var lastValidationReport: SnapshotValidationReport? = null
@@ -831,6 +832,7 @@ object SessionPersistence {
         failureLogs.clear()
         inFlightRoomHistoryEvents.clear()
         inFlightGameProgressEvents.clear()
+        inFlightDesireAuctionJointRoomEvents.clear()
     }
 
     /**
@@ -841,6 +843,7 @@ object SessionPersistence {
         flushPendingWrites()
         inFlightRoomHistoryEvents.clear()
         inFlightGameProgressEvents.clear()
+        inFlightDesireAuctionJointRoomEvents.clear()
     }
 
     // -------------------------------------------------------------------------
@@ -2248,6 +2251,210 @@ object SessionPersistence {
             )
             onStateUpdated?.invoke(EffectDeliveryState.INDETERMINATE)
             return EffectDeliveryState.INDETERMINATE
+        }
+    }
+
+    /**
+     * MICRO-SPRINT 2.2.7-B-R1 — Coordena no Ledger a transação Room v6 conjunta da liquidação do Leilão
+     * (`game_history` + `game_level_progress` + marcadores `ROOM_HISTORY` e `GAME_PROGRESS` em uma única
+     * transação SQLite):
+     * - Se ambos já estiverem `CONFIRMED` no Ledger, não redispara a transação.
+     * - Antes do disparo, grava `DISPATCHED_UNCONFIRMED` apenas nos efeitos ainda não confirmados
+     *   (preservando eventual efeito já `CONFIRMED` em recuperação de estado parcial do 2.2.7-B).
+     * - Promove ambos para `CONFIRMED` em gravação única no Ledger somente após a transação Room
+     *   retornar `AppliedBoth`, `AlreadyAppliedBoth` ou `RecoveredPartial`.
+     * - Em `Failed` ou exceção, nunca confirma nenhum efeito novo (efeitos não confirmados previamente
+     *   passam a `INDETERMINATE`; efeito já comprovadamente confirmado antes permanece preservado).
+     * - Como o destino SQLite possui marcadores idempotentes `applied_room_events`, permite retry
+     *   seguro após `INDETERMINATE`, interrupção ou perda total do Ledger sem risco de duplicação.
+     */
+    fun executeIdempotentDesireAuctionRoomSettlementAsync(
+        context: Context,
+        matchId: String,
+        eventId: String,
+        gameTitle: String,
+        xpEarned: Int,
+        operationType: String = "auction_settle",
+        onStateUpdated: ((historyState: EffectDeliveryState, progressState: EffectDeliveryState) -> Unit)? = null,
+        dispatchAtomicSettlement: (onResult: (com.example.data.repository.DesireAuctionSettlementRoomResult) -> Unit) -> Unit
+    ): Pair<EffectDeliveryState, EffectDeliveryState> {
+        if (eventId.isBlank() || xpEarned <= 0 || gameTitle.isBlank()) {
+            val invalid = EffectDeliveryState.INDETERMINATE to EffectDeliveryState.INDETERMINATE
+            onStateUpdated?.invoke(invalid.first, invalid.second)
+            return invalid
+        }
+        val appContext = context.applicationContext
+
+        data class JointPreDispatch(
+            val historyState: EffectDeliveryState,
+            val progressState: EffectDeliveryState,
+            val shouldDispatch: Boolean,
+            val wasHistoryAlreadyConfirmed: Boolean,
+            val wasProgressAlreadyConfirmed: Boolean
+        )
+
+        val pre = try {
+            persistenceExecutor.submit<JointPreDispatch> {
+                val prefs = activePrefs(appContext)
+                val map = readLedgerMapInternal(prefs)
+                val existing = map[eventId]
+                val curHist = existing?.roomHistoryState ?: EffectDeliveryState.PENDING
+                val curProg = existing?.gameProgressState ?: EffectDeliveryState.PENDING
+
+                if (curHist == EffectDeliveryState.CONFIRMED && curProg == EffectDeliveryState.CONFIRMED) {
+                    JointPreDispatch(
+                        historyState = EffectDeliveryState.CONFIRMED,
+                        progressState = EffectDeliveryState.CONFIRMED,
+                        shouldDispatch = false,
+                        wasHistoryAlreadyConfirmed = true,
+                        wasProgressAlreadyConfirmed = true
+                    )
+                } else if (eventId in inFlightDesireAuctionJointRoomEvents) {
+                    JointPreDispatch(
+                        historyState = curHist,
+                        progressState = curProg,
+                        shouldDispatch = false,
+                        wasHistoryAlreadyConfirmed = curHist == EffectDeliveryState.CONFIRMED,
+                        wasProgressAlreadyConfirmed = curProg == EffectDeliveryState.CONFIRMED
+                    )
+                } else {
+                    val wasHistConfirmed = curHist == EffectDeliveryState.CONFIRMED
+                    val wasProgConfirmed = curProg == EffectDeliveryState.CONFIRMED
+                    val nextHist = if (wasHistConfirmed) EffectDeliveryState.CONFIRMED else EffectDeliveryState.DISPATCHED_UNCONFIRMED
+                    val nextProg = if (wasProgConfirmed) EffectDeliveryState.CONFIRMED else EffectDeliveryState.DISPATCHED_UNCONFIRMED
+                    val base = existing ?: LedgerEventRecord(
+                        eventId = eventId,
+                        matchId = matchId,
+                        operationType = operationType
+                    )
+                    map[eventId] = base.copy(
+                        roomHistoryState = nextHist,
+                        gameProgressState = nextProg,
+                        gameProgressTitle = gameTitle,
+                        gameProgressXp = xpEarned,
+                        updatedAtMillis = System.currentTimeMillis()
+                    )
+                    if (writeLedgerMapInternal(prefs, map)) {
+                        inFlightDesireAuctionJointRoomEvents.add(eventId)
+                        JointPreDispatch(
+                            historyState = nextHist,
+                            progressState = nextProg,
+                            shouldDispatch = true,
+                            wasHistoryAlreadyConfirmed = wasHistConfirmed,
+                            wasProgressAlreadyConfirmed = wasProgConfirmed
+                        )
+                    } else {
+                        recordFailure(
+                            "executeIdempotentDesireAuctionRoomSettlementAsync",
+                            0L,
+                            "Falha ao gravar DISPATCHED_UNCONFIRMED conjunto no ledger"
+                        )
+                        JointPreDispatch(
+                            historyState = curHist,
+                            progressState = curProg,
+                            shouldDispatch = false,
+                            wasHistoryAlreadyConfirmed = wasHistConfirmed,
+                            wasProgressAlreadyConfirmed = wasProgConfirmed
+                        )
+                    }
+                }
+            }.get(3000L, TimeUnit.MILLISECONDS)
+        } catch (e: Exception) {
+            recordFailure(
+                "executeIdempotentDesireAuctionRoomSettlementAsync",
+                0L,
+                e.message ?: "Erro preparando ledger conjunto do Leilão",
+                e
+            )
+            val err = EffectDeliveryState.INDETERMINATE to EffectDeliveryState.INDETERMINATE
+            onStateUpdated?.invoke(err.first, err.second)
+            return err
+        }
+
+        if (!pre.shouldDispatch) {
+            onStateUpdated?.invoke(pre.historyState, pre.progressState)
+            return pre.historyState to pre.progressState
+        }
+
+        val settled = java.util.concurrent.atomic.AtomicBoolean(false)
+        try {
+            dispatchAtomicSettlement { applyResult ->
+                if (!settled.compareAndSet(false, true)) return@dispatchAtomicSettlement
+                persistenceExecutor.execute {
+                    inFlightDesireAuctionJointRoomEvents.remove(eventId)
+                    val (finalHist, finalProg) = when (applyResult) {
+                        is com.example.data.repository.DesireAuctionSettlementRoomResult.AppliedBoth,
+                        is com.example.data.repository.DesireAuctionSettlementRoomResult.AlreadyAppliedBoth,
+                        is com.example.data.repository.DesireAuctionSettlementRoomResult.RecoveredPartial -> {
+                            EffectDeliveryState.CONFIRMED to EffectDeliveryState.CONFIRMED
+                        }
+                        is com.example.data.repository.DesireAuctionSettlementRoomResult.Failed -> {
+                            recordFailure(
+                                "executeIdempotentDesireAuctionRoomSettlementAsync",
+                                0L,
+                                applyResult.reason,
+                                applyResult.throwable
+                            )
+                            val h = if (pre.wasHistoryAlreadyConfirmed) EffectDeliveryState.CONFIRMED else EffectDeliveryState.INDETERMINATE
+                            val p = if (pre.wasProgressAlreadyConfirmed) EffectDeliveryState.CONFIRMED else EffectDeliveryState.INDETERMINATE
+                            h to p
+                        }
+                    }
+
+                    val prefs = activePrefs(appContext)
+                    val map = readLedgerMapInternal(prefs)
+                    val cur = map[eventId] ?: LedgerEventRecord(
+                        eventId = eventId,
+                        matchId = matchId,
+                        operationType = operationType
+                    )
+                    map[eventId] = cur.copy(
+                        roomHistoryState = finalHist,
+                        gameProgressState = finalProg,
+                        gameProgressTitle = gameTitle,
+                        gameProgressXp = xpEarned,
+                        updatedAtMillis = System.currentTimeMillis()
+                    )
+                    val committed = writeLedgerMapInternal(prefs, map)
+                    val (reportedHist, reportedProg) = if (committed) {
+                        finalHist to finalProg
+                    } else {
+                        recordFailure(
+                            "executeIdempotentDesireAuctionRoomSettlementAsync",
+                            0L,
+                            "Falha ao persistir estado final conjunto ($finalHist, $finalProg) no ledger"
+                        )
+                        val h = if (pre.wasHistoryAlreadyConfirmed) EffectDeliveryState.CONFIRMED else EffectDeliveryState.DISPATCHED_UNCONFIRMED
+                        val p = if (pre.wasProgressAlreadyConfirmed) EffectDeliveryState.CONFIRMED else EffectDeliveryState.DISPATCHED_UNCONFIRMED
+                        h to p
+                    }
+                    onStateUpdated?.invoke(reportedHist, reportedProg)
+                }
+            }
+            return pre.historyState to pre.progressState
+        } catch (e: Exception) {
+            settled.set(true)
+            inFlightDesireAuctionJointRoomEvents.remove(eventId)
+            recordFailure(
+                "executeIdempotentDesireAuctionRoomSettlementAsync",
+                0L,
+                e.message ?: "Exceção ao disparar liquidação conjunta do Leilão no Room",
+                e
+            )
+            val fallbackHist = if (pre.wasHistoryAlreadyConfirmed) EffectDeliveryState.CONFIRMED else EffectDeliveryState.INDETERMINATE
+            val fallbackProg = if (pre.wasProgressAlreadyConfirmed) EffectDeliveryState.CONFIRMED else EffectDeliveryState.INDETERMINATE
+            updateEventEffectState(
+                context = appContext,
+                eventId = eventId,
+                matchId = matchId,
+                operationType = operationType,
+                roomHistoryState = fallbackHist,
+                gameProgressState = fallbackProg,
+                gameProgressTitle = gameTitle,
+                gameProgressXp = xpEarned
+            )
+            onStateUpdated?.invoke(fallbackHist, fallbackProg)
+            return fallbackHist to fallbackProg
         }
     }
 

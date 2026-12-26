@@ -16,6 +16,22 @@ sealed class RoomEventApplyResult {
     data class Failed(val reason: String, val throwable: Throwable? = null) : RoomEventApplyResult()
 }
 
+/**
+ * Resultado explícito e fail-safe para a liquidação transacional conjunta (Room v6)
+ * do Leilão de Desejos, persistindo `game_history`, `game_level_progress` e os marcadores
+ * `applied_room_events` (`ROOM_HISTORY` e `GAME_PROGRESS`) dentro de uma única transação SQLite.
+ */
+sealed class DesireAuctionSettlementRoomResult {
+    data class AppliedBoth(val eventId: String) : DesireAuctionSettlementRoomResult()
+    data class AlreadyAppliedBoth(val eventId: String) : DesireAuctionSettlementRoomResult()
+    data class RecoveredPartial(
+        val eventId: String,
+        val appliedHistoryNow: Boolean,
+        val appliedProgressNow: Boolean
+    ) : DesireAuctionSettlementRoomResult()
+    data class Failed(val reason: String, val throwable: Throwable? = null) : DesireAuctionSettlementRoomResult()
+}
+
 class RelationshipRepository(
     private val dao: RelationshipDao,
     private val database: AppDatabase? = null
@@ -294,6 +310,128 @@ class RelationshipRepository(
             matchId = matchId
         ) {
             advanceGameLevelProgress(gameTitle = resolvedTitle, xpEarned = xpEarned)
+        }
+    }
+
+    // =========================================================================
+    // MICRO-SPRINT 2.2.7-B-R1 — LIQUIDAÇÃO CONJUNTA ATÔMICA DO LEILÃO (ROOM v6)
+    // =========================================================================
+
+    internal var onBeforeCommitJointSettlementForTesting: (suspend (eventId: String) -> Unit)? = null
+
+    /**
+     * Persiste atomicamente a liquidação de um lote do Leilão de Desejos em uma única
+     * transação SQLite (`database.withTransaction`):
+     * - Marcador idempotente `(eventId, ROOM_HISTORY)` em `applied_room_events`.
+     * - Marcador idempotente `(eventId, GAME_PROGRESS)` em `applied_room_events`.
+     * - Inserção do registro em `game_history` sob `desire_auction`.
+     * - Crédito do XP previsto pela regra em `game_level_progress` sob `desire_auction`.
+     *
+     * Regras:
+     * - Evento novo: aplica ambos os marcadores e ambos os efeitos na mesma transação (`AppliedBoth`).
+     * - Evento já concluído: ambos marcadores já existem -> não reaplica nenhum efeito (`AlreadyAppliedBoth`).
+     * - Estado parcial preexistente (ex.: execução anterior do 2.2.7-B): preserva o efeito já registrado
+     *   e aplica somente o efeito ausente + seu marcador na mesma transação (`RecoveredPartial`).
+     * - Qualquer falha SQLite/exceção durante a transação provoca ROLLBACK integral de todos os efeitos
+     *   e marcadores novos.
+     * - `CancellationException` é sempre relançada imediatamente (sem conversão em sucesso ou falha comum),
+     *   preservando o rollback SQLite.
+     */
+    suspend fun recordDesireAuctionSettlementAtomic(
+        eventId: String,
+        matchId: String,
+        category: String,
+        cardId: String = "",
+        cardText: String,
+        intensityLevel: Int = 1,
+        participantNames: String = "",
+        playerWhoAnswered: String = "",
+        targetPlayer: String = "",
+        completed: Boolean = true,
+        xpEarned: Int
+    ): DesireAuctionSettlementRoomResult {
+        val normalizedEventId = eventId.trim()
+        val normalizedMatchId = matchId.trim()
+        if (normalizedEventId.isBlank()) {
+            return DesireAuctionSettlementRoomResult.Failed("eventId vazio para liquidação conjunta do Leilão")
+        }
+        if (xpEarned <= 0) {
+            return DesireAuctionSettlementRoomResult.Failed("xpEarned inválido ($xpEarned) para liquidação conjunta do Leilão")
+        }
+        val db = database
+            ?: return DesireAuctionSettlementRoomResult.Failed("AppDatabase transacional ausente para liquidação conjunta do Leilão")
+
+        val canonicalTitle = com.example.domain.CanonicalGameId.DESIRE_AUCTION
+
+        return try {
+            db.withTransaction {
+                val now = System.currentTimeMillis()
+                val historyMarkerRowId = dao.insertAppliedRoomEventIgnore(
+                    AppliedRoomEvent(
+                        eventId = normalizedEventId,
+                        effectType = RoomEventEffectType.ROOM_HISTORY,
+                        matchId = normalizedMatchId,
+                        appliedAtMillis = now
+                    )
+                )
+                val progressMarkerRowId = dao.insertAppliedRoomEventIgnore(
+                    AppliedRoomEvent(
+                        eventId = normalizedEventId,
+                        effectType = RoomEventEffectType.GAME_PROGRESS,
+                        matchId = normalizedMatchId,
+                        appliedAtMillis = now
+                    )
+                )
+
+                val shouldApplyHistory = historyMarkerRowId != -1L
+                val shouldApplyProgress = progressMarkerRowId != -1L
+
+                if (!shouldApplyHistory && !shouldApplyProgress) {
+                    DesireAuctionSettlementRoomResult.AlreadyAppliedBoth(normalizedEventId)
+                } else {
+                    if (shouldApplyHistory) {
+                        val history = GameHistory(
+                            gameTitle = canonicalTitle,
+                            category = category,
+                            cardId = cardId,
+                            cardText = cardText,
+                            intensityLevel = intensityLevel,
+                            participantNames = participantNames,
+                            playerWhoAnswered = playerWhoAnswered,
+                            targetPlayer = targetPlayer,
+                            completed = completed,
+                            timestamp = now
+                        )
+                        dao.insertGameHistory(history)
+                    }
+
+                    if (shouldApplyProgress) {
+                        advanceGameLevelProgress(
+                            gameTitle = canonicalTitle,
+                            xpEarned = xpEarned
+                        )
+                    }
+
+                    onBeforeCommitJointSettlementForTesting?.invoke(normalizedEventId)
+
+                    if (shouldApplyHistory && shouldApplyProgress) {
+                        DesireAuctionSettlementRoomResult.AppliedBoth(normalizedEventId)
+                    } else {
+                        DesireAuctionSettlementRoomResult.RecoveredPartial(
+                            eventId = normalizedEventId,
+                            appliedHistoryNow = shouldApplyHistory,
+                            appliedProgressNow = shouldApplyProgress
+                        )
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            DesireAuctionSettlementRoomResult.Failed(
+                reason = e.message ?: "Falha transacional conjunta ao liquidar evento do Leilão ($normalizedEventId)",
+                throwable = e
+            )
         }
     }
 

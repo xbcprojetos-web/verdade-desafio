@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.GameIdentityNavigationSprint22Test" tests="8" skipped="0" failures="0" errors="0" timestamp="2026-12-26T22:46:46.422Z" hostname="localhost" time="0.511">
+  <properties/>
+  <testcase name="legacySprint21PersistedSessions_restoreCleanlyWithCanonicalIdentityAndNoCrash" classname="com.example.GameIdentityNavigationSprint22Test" time="0.205"/>
+  <testcase name="desireAuction_alwaysRoutesToOwnEngine_forbidsModeId_andSurvivesPackChangesAndReplay" classname="com.example.GameIdentityNavigationSprint22Test" time="0.068"/>
+  <testcase name="partyAndHotModes_neverCollideAcrossContractSessionExperienceOrSummary" classname="com.example.GameIdentityNavigationSprint22Test" time="0.036"/>
+  <testcase name="neverHaveIEver_alwaysRoutesToOwnEngine_forbidsModeId_andSurvivesPackChangesAndReplay" classname="com.example.GameIdentityNavigationSprint22Test" time="0.034"/>
+  <testcase name="backFromLobbyAndSwitchingGames_clearsStaleDraftAndPreventsStateLeak" classname="com.example.GameIdentityNavigationSprint22Test" time="0.032"/>
+  <testcase name="fullFlow_homeToLobbyToMatchToSummary_preservesIdentityForAllThreeGames" classname="com.example.GameIdentityNavigationSprint22Test" time="0.04"/>
+  <testcase name="persistenceAndResume_preservesExactGameModeAndContextForAllGamesAndModes" classname="com.example.GameIdentityNavigationSprint22Test" time="0.049"/>
+  <testcase name="truthOrDare_allFourOfficialModes_keepDistinctCanonicalIdentity" classname="com.example.GameIdentityNavigationSprint22Test" time="0.041"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

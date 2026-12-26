@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.MatchStatsSummarySprint224Test" tests="11" skipped="0" failures="0" errors="0" timestamp="2026-12-26T22:47:06.030Z" hostname="localhost" time="0.079">
+  <properties/>
+  <testcase name="mvpResolution_handlesClearWinnerTieAndNoWinnerExplicitly" classname="com.example.MatchStatsSummarySprint224Test" time="0.045"/>
+  <testcase name="legacyBuildCompletedSummaryCall_preservesRoundsPlayedAndDurationWithoutFakeXp" classname="com.example.MatchStatsSummarySprint224Test" time="0.001"/>
+  <testcase name="legacyDesireAuctionSession_withPositiveScoresAndZeroXp_neverInfersXpFromScoresInSummaryOrShare" classname="com.example.MatchStatsSummarySprint224Test" time="0.003"/>
+  <testcase name="truthOrDareSummary_preservesTruthsDaresChaosRefusalsRealXpAndDuration" classname="com.example.MatchStatsSummarySprint224Test" time="0.0"/>
+  <testcase name="durationFormatting_distinguishesZeroUnderOneMinuteOneMinuteAndPluralMinutes" classname="com.example.MatchStatsSummarySprint224Test" time="0.001"/>
+  <testcase name="desireAuctionSummary_ranksChampionByCalculateTotalValueAndTracksLotsAndBluffs" classname="com.example.MatchStatsSummarySprint224Test" time="0.022"/>
+  <testcase name="neverHaveIEverSummary_separatesConfessionsNeverDoneDrinksAndSkipsByPlayerId" classname="com.example.MatchStatsSummarySprint224Test" time="0.001"/>
+  <testcase name="legacyTruthOrDareSession_withPositiveScoresAndZeroXp_neverInfersXpFromScoresInSummaryOrShare" classname="com.example.MatchStatsSummarySprint224Test" time="0.001"/>
+  <testcase name="socialShareText_usesGameSpecificRealMetricsAcrossAllThreeGames" classname="com.example.MatchStatsSummarySprint224Test" time="0.002"/>
+  <testcase name="zeroActionsMatch_neverFabricatesCardsRoundsXpMvpDurationOrAchievements" classname="com.example.MatchStatsSummarySprint224Test" time="0.001"/>
+  <testcase name="legacyNeverHaveIEverSession_withPositiveScoresAndZeroXp_neverInfersXpFromScoresInSummaryOrShare" classname="com.example.MatchStatsSummarySprint224Test" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>
