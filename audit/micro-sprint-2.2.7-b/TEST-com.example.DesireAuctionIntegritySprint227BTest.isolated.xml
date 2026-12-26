@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.DesireAuctionIntegritySprint227BTest" tests="7" skipped="0" failures="0" errors="0" timestamp="2026-12-26T16:03:46.219Z" hostname="localhost" time="11.76">
+  <properties/>
+  <testcase name="test06_otherGamesRegression_truthOrDareAndNeverHaveIEverPreserveOriginalKeysAndBehavior" classname="com.example.DesireAuctionIntegritySprint227BTest" time="8.46"/>
+  <testcase name="test03_desireAuctionSettlementReplay_withLedgerAndAfterLedgerReset_neverDuplicatesHistoryOrProgress" classname="com.example.DesireAuctionIntegritySprint227BTest" time="0.295"/>
+  <testcase name="test05_legacyDesireAuctionRecords_preservedAndCompatibleWithCanonicalDesireAuctionConsolidation" classname="com.example.DesireAuctionIntegritySprint227BTest" time="0.141"/>
+  <testcase name="test01_recordGameHistory_isDecoupledFromProgress_noImplicit20XpSideEffect" classname="com.example.DesireAuctionIntegritySprint227BTest" time="0.167"/>
+  <testcase name="test02_desireAuctionSettlementUiAndViewModel_grantsExactRuleXpOnceUnderCanonicalDesireAuction" classname="com.example.DesireAuctionIntegritySprint227BTest" time="1.978"/>
+  <testcase name="test07_reconciliationWithRoomV6AfterInterruptedAuctionSettlement_provesDeterministicRecovery" classname="com.example.DesireAuctionIntegritySprint227BTest" time="0.141"/>
+  <testcase name="test04_intermediateFailureInHistoryOrProgress_rollsBackAtomicallyAndNeverConfirmsFailedEffect" classname="com.example.DesireAuctionIntegritySprint227BTest" time="0.153"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

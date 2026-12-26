@@ -147,6 +147,47 @@ object GameIdentityContract {
     }
 
     /**
+     * Títulos legados usados historicamente para persistência do Leilão antes da consolidação em `desire_auction`.
+     */
+    val LEGACY_DESIRE_AUCTION_STORAGE_TITLES: List<String> = listOf(
+        "Leilão de Desejos",
+        "Leilão do Amor",
+        "Leilão do Desejo",
+        "Leilão",
+        "leilao_desejo"
+    )
+
+    fun isDesireAuctionIdentity(rawTitleOrId: String?): Boolean {
+        val norm = rawTitleOrId?.trim()?.lowercase().orEmpty()
+        if (norm.isEmpty()) return false
+        return norm == CanonicalGameId.DESIRE_AUCTION ||
+            norm == "desire_auction_blueprint" ||
+            norm == "leilão" ||
+            norm == "leilao" ||
+            norm == "leilão de desejos" ||
+            norm == "leilao de desejos" ||
+            norm == "leilao_de_desejos" ||
+            norm == "leilão do amor" ||
+            norm == "leilao do amor" ||
+            norm == "leilao_do_amor" ||
+            norm == "leilão do desejo" ||
+            norm == "leilao do desejo" ||
+            norm == "leilao_desejo"
+    }
+
+    /**
+     * Normaliza a chave de persistência Room para o Leilão de Desejos (`desire_auction`),
+     * preservando integralmente os títulos/chaves dos demais jogos sem alterações indiscriminadas.
+     */
+    fun canonicalPersistenceGameTitle(rawTitleOrId: String): String {
+        return if (isDesireAuctionIdentity(rawTitleOrId)) {
+            CanonicalGameId.DESIRE_AUCTION
+        } else {
+            rawTitleOrId
+        }
+    }
+
+    /**
      * Converte qualquer identificador (canônico ou legado do Sprint 2.1 / rotas antigas)
      * para um dos três identificadores canônicos oficiais.
      */
@@ -162,12 +203,7 @@ object GameIdentityContract {
                 (raw.isEmpty() && (hint.contains("eu nunca") || hint.contains("never_have_i_ever"))) ->
                 CanonicalGameId.NEVER_HAVE_I_EVER
 
-            raw == CanonicalGameId.DESIRE_AUCTION ||
-                raw == "desire_auction_blueprint" ||
-                raw == "leilão" ||
-                raw == "leilao" ||
-                raw == "leilão de desejos" ||
-                raw == "leilao_de_desejos" ||
+            isDesireAuctionIdentity(raw) ||
                 (raw.isEmpty() && (hint.contains("leilão") || hint.contains("leilao") || hint.contains("desire_auction"))) ->
                 CanonicalGameId.DESIRE_AUCTION
 
