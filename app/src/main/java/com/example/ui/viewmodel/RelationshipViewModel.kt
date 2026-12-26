@@ -7,13 +7,21 @@ import com.example.data.db.AppDatabase
 import com.example.data.model.*
 import com.example.data.repository.RelationshipRepository
 import com.example.data.repository.RoomEventApplyResult
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import android.util.Log
 
 class RelationshipViewModel(application: Application) : AndroidViewModel(application) {
 
+    @Volatile
     private var isDbInitialized = false
+
+    @Volatile
+    private var isCleared = false
+
+    private val dbCloseLock = Any()
+    private val dbCloseCompletedLatch = java.util.concurrent.CountDownLatch(1)
 
     private val db by lazy {
         isDbInitialized = true
@@ -145,6 +153,9 @@ class RelationshipViewModel(application: Application) : AndroidViewModel(applica
         viewModelScope.launch {
             val result = try {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    if (isCleared) {
+                        throw CancellationException("RelationshipViewModel já encerrado")
+                    }
                     repository.recordGameHistoryIdempotent(
                         eventId = eventId,
                         matchId = matchId,
@@ -159,6 +170,8 @@ class RelationshipViewModel(application: Application) : AndroidViewModel(applica
                         completed = completed
                     )
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.e("RelationshipViewModel", "Falha no registro idempotente de histórico no Room v6", e)
                 RoomEventApplyResult.Failed(e.message ?: "Exceção ao gravar histórico idempotente", e)
@@ -314,6 +327,9 @@ class RelationshipViewModel(application: Application) : AndroidViewModel(applica
         viewModelScope.launch {
             val result = try {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    if (isCleared) {
+                        throw CancellationException("RelationshipViewModel já encerrado")
+                    }
                     repository.advanceGameLevelProgressIdempotent(
                         eventId = eventId,
                         matchId = matchId,
@@ -321,6 +337,8 @@ class RelationshipViewModel(application: Application) : AndroidViewModel(applica
                         xpEarned = xpEarned
                     )
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.e("RelationshipViewModel", "Falha no avanço idempotente de progresso no Room v6", e)
                 RoomEventApplyResult.Failed(e.message ?: "Exceção ao avançar progresso idempotente", e)
@@ -433,10 +451,32 @@ class RelationshipViewModel(application: Application) : AndroidViewModel(applica
         isPremiumUser.value = true
     }
 
+    internal fun isDbOpenForTesting(): Boolean = synchronized(dbCloseLock) {
+        isDbInitialized && db.isOpen
+    }
+
+    internal fun awaitDbClosedForTesting(timeoutMs: Long = 5_000L): Boolean =
+        dbCloseCompletedLatch.await(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+
     override fun onCleared() {
         super.onCleared()
-        if (isDbInitialized) {
-            runCatching { db.close() }
+        isCleared = true
+        val scopeJob = viewModelScope.coroutineContext[kotlinx.coroutines.Job]
+        val closeDb = {
+            try {
+                synchronized(dbCloseLock) {
+                    if (isDbInitialized && db.isOpen) {
+                        runCatching { db.close() }
+                    }
+                }
+            } finally {
+                dbCloseCompletedLatch.countDown()
+            }
+        }
+        if (scopeJob == null || scopeJob.isCompleted) {
+            closeDb()
+        } else {
+            scopeJob.invokeOnCompletion { closeDb() }
         }
     }
 }

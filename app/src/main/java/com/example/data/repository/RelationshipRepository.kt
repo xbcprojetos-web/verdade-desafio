@@ -4,6 +4,7 @@ import androidx.room.withTransaction
 import com.example.data.db.AppDatabase
 import com.example.data.db.RelationshipDao
 import com.example.data.model.*
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -166,6 +167,8 @@ class RelationshipRepository(
                     RoomEventApplyResult.Applied(normalizedEventId, normalizedEffectType)
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             RoomEventApplyResult.Failed(
                 reason = e.message ?: "Falha transacional ao aplicar evento Room ($normalizedEventId / $normalizedEffectType)",

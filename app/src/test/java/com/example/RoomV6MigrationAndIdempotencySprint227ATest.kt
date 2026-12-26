@@ -5,7 +5,9 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.os.Looper
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.db.AppDatabase
 import com.example.data.model.AppliedRoomEvent
@@ -18,6 +20,11 @@ import com.example.domain.profile.PlayerProfileManager
 import com.example.domain.profile.PlayerProfileStorage
 import com.example.ui.gameengine.EffectDeliveryState
 import com.example.ui.viewmodel.RelationshipViewModel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -75,6 +82,7 @@ class RoomV6MigrationAndIdempotencySprint227ATest {
             runCatching { context.deleteDatabase(dbName) }
         }
         createdDbNames.clear()
+        runCatching { context.deleteDatabase(AppDatabase.DATABASE_NAME) }
         SessionPersistence.commitExecutorHook = null
         PlayerProfileStorage.commitExecutorHook = null
         PlayerProfileManager.setStorageForTesting(null)
@@ -704,9 +712,12 @@ class RoomV6MigrationAndIdempotencySprint227ATest {
             db.close()
         }
 
-        // Valida integração real do RelationshipViewModel com Room v6 + preservação da idempotência de XP 2.2.6
+        // Valida integração real do RelationshipViewModel gerenciado por ViewModelProvider/ViewModelStore
         val store = ViewModelStore()
-        val vm = RelationshipViewModel(app)
+        val vm = ViewModelProvider(
+            store,
+            ViewModelProvider.AndroidViewModelFactory.getInstance(app)
+        )[RelationshipViewModel::class.java]
         try {
             val histLatch = CountDownLatch(1)
             val histResult = AtomicReference<RoomEventApplyResult?>(null)
@@ -744,6 +755,7 @@ class RoomV6MigrationAndIdempotencySprint227ATest {
             assertEquals(0L, progLatch.count)
             assertTrue(histResult.get() is RoomEventApplyResult.Applied)
             assertTrue(progResult.get() is RoomEventApplyResult.Applied)
+            assertTrue("Banco do ViewModel deve estar aberto enquanto ativo", vm.isDbOpenForTesting())
 
             runBlocking {
                 assertTrue(vm.isRoomEventApplied("vm_v6_evt_1", RoomEventEffectType.ROOM_HISTORY))
@@ -775,6 +787,198 @@ class RoomV6MigrationAndIdempotencySprint227ATest {
             assertTrue(vm.isXpEventApplied("vm_v6_xp_1"))
         } finally {
             store.clear()
+            val closeDeadline = System.currentTimeMillis() + 5_000L
+            while (!vm.awaitDbClosedForTesting(15L) && System.currentTimeMillis() < closeDeadline) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+            }
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
         }
+        assertFalse(
+            "ViewModelStore.clear() deve acionar onCleared() e fechar o banco SQLite do RelationshipViewModel",
+            vm.isDbOpenForTesting()
+        )
+    }
+
+    // -------------------------------------------------------------------------
+    // TESTE 9 (2.2.7-A-R1) — Propagação de CancellationException + rollback integral no SQLite
+    // -------------------------------------------------------------------------
+    @Test
+    fun test09_cancellationExceptionInExecuteIdempotentRoomEvent_propagatesAndRollsBackSqliteAtomically() = runBlocking {
+        val dbName = uniqueDbName("cancellation_rollback_r1")
+        val db = AppDatabase.buildDatabase(context, dbName)
+        try {
+            val dao = db.dao()
+            val repo = RelationshipRepository(dao, db)
+
+            // 9a. Cancelamento externo durante suspensão dentro da transação SQLite
+            val enteredBlockLatch = CountDownLatch(1)
+            val returnedResult = AtomicReference<RoomEventApplyResult?>(null)
+            val caughtCancellation = AtomicReference<CancellationException?>(null)
+
+            val job = launch(Dispatchers.IO) {
+                try {
+                    val res = repo.executeIdempotentRoomEvent(
+                        eventId = "evt_cancel_suspended",
+                        effectType = RoomEventEffectType.ROOM_HISTORY,
+                        matchId = "match_cancel"
+                    ) {
+                        dao.insertGameHistory(
+                            GameHistory(
+                                gameTitle = "Verdade ou Desafio",
+                                category = "Desafio",
+                                cardId = "card_cancel_1",
+                                cardText = "Não pode permanecer após cancelamento"
+                            )
+                        )
+                        repo.advanceGameLevelProgress("Verdade ou Desafio", 40)
+                        enteredBlockLatch.countDown()
+                        awaitCancellation()
+                    }
+                    returnedResult.set(res)
+                } catch (e: CancellationException) {
+                    caughtCancellation.set(e)
+                    throw e
+                }
+            }
+
+            assertTrue("Bloco transacional deve ter iniciado", enteredBlockLatch.await(3, TimeUnit.SECONDS))
+            job.cancel(CancellationException("Cancelamento explícito 2.2.7-A-R1"))
+            job.join()
+
+            assertTrue("Coroutine deve terminar cancelada", job.isCancelled)
+            assertNotNull("CancellationException deve ser propagada e não convertida em Failed", caughtCancellation.get())
+            assertNull("executeIdempotentRoomEvent não pode retornar RoomEventApplyResult.Failed em cancelamento", returnedResult.get())
+
+            // Comprova rollback integral no SQLite real
+            assertFalse(
+                "AppliedRoomEvent não pode ficar gravado após cancelamento",
+                dao.isRoomEventApplied("evt_cancel_suspended", RoomEventEffectType.ROOM_HISTORY)
+            )
+            assertEquals("applied_room_events deve permanecer vazio", 0, dao.countAppliedRoomEvents())
+            assertEquals("game_history deve permanecer vazio", 0, dao.getAllGameHistoryDirect().size)
+            assertNull("game_level_progress deve permanecer nulo", dao.getGameProgressDirect("Verdade ou Desafio"))
+
+            // 9b. CancellationException lançada diretamente dentro do effectBlock também é relançada com rollback
+            var propagatedDirectly = false
+            try {
+                repo.executeIdempotentRoomEvent(
+                    eventId = "evt_cancel_direct",
+                    effectType = RoomEventEffectType.GAME_PROGRESS,
+                    matchId = "match_cancel"
+                ) {
+                    dao.insertGameHistory(
+                        GameHistory(
+                            gameTitle = "Eu Nunca",
+                            category = "Confissão",
+                            cardId = "card_cancel_2",
+                            cardText = "Rollback direto em CancellationException"
+                        )
+                    )
+                    throw CancellationException("Cancelamento direto na transação")
+                }
+                fail("Esperava propagação de CancellationException")
+            } catch (expected: CancellationException) {
+                propagatedDirectly = true
+            }
+
+            assertTrue(propagatedDirectly)
+            assertFalse(dao.isRoomEventApplied("evt_cancel_direct", RoomEventEffectType.GAME_PROGRESS))
+            assertEquals(0, dao.countAppliedRoomEvents())
+            assertEquals(0, dao.getAllGameHistoryDirect().size)
+        } finally {
+            db.close()
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // TESTE 10 (2.2.7-A-R1) — Wrappers idempotentes do ViewModel preservam cancelamento e encerram recursos
+    // -------------------------------------------------------------------------
+    @Test
+    fun test10_viewModelIdempotentWrappers_propagateCancellationAndCloseResourcesOnStoreClear() {
+        val store = ViewModelStore()
+        val vm = ViewModelProvider(
+            store,
+            ViewModelProvider.AndroidViewModelFactory.getInstance(app)
+        )[RelationshipViewModel::class.java]
+
+        val historyResults = java.util.Collections.synchronizedList(mutableListOf<RoomEventApplyResult>())
+        val progressResults = java.util.Collections.synchronizedList(mutableListOf<RoomEventApplyResult>())
+
+        try {
+            // Garante inicialização efetiva do banco SQLite antes do cancelamento
+            runBlocking {
+                assertFalse(vm.isRoomEventApplied("vm_cancel_probe", RoomEventEffectType.ROOM_HISTORY))
+            }
+            assertTrue("Banco deve estar aberto após inicialização do ViewModel", vm.isDbOpenForTesting())
+
+            // Dispara os dois wrappers e cancela o escopo do ViewModel imediatamente via store.clear()
+            vm.recordCardPlayedIdempotentConfirmed(
+                eventId = "vm_cancel_hist_evt",
+                matchId = "match_vm_cancel",
+                gameTitle = "Verdade ou Desafio",
+                category = "Verdade",
+                cardId = "card_vm_cancel",
+                cardText = "Cancelamento via ViewModelStore.clear()"
+            ) { res ->
+                historyResults.add(res)
+            }
+            vm.advanceGameProgressIdempotentConfirmed(
+                eventId = "vm_cancel_prog_evt",
+                matchId = "match_vm_cancel",
+                gameTitle = "Verdade ou Desafio",
+                xpEarned = 20
+            ) { res ->
+                progressResults.add(res)
+            }
+        } finally {
+            store.clear()
+            val closeDeadline = System.currentTimeMillis() + 5_000L
+            while (!vm.awaitDbClosedForTesting(15L) && System.currentTimeMillis() < closeDeadline) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+            }
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+        }
+
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+        // 1. store.clear() cancelou viewModelScope e fechou o banco em onCleared() após encerrar transações em cancelamento
+        assertTrue(
+            "viewModelScope deve estar cancelado após store.clear()",
+            vm.viewModelScope.coroutineContext[Job]?.isCancelled == true
+        )
+        assertFalse(
+            "Banco SQLite do ViewModel deve estar fechado após store.clear()",
+            vm.isDbOpenForTesting()
+        )
+
+        // 2. Nenhum dos dois wrappers converteu CancellationException (ou fechamento) em RoomEventApplyResult.Failed
+        assertTrue(
+            "recordCardPlayedIdempotentConfirmed não pode converter cancelamento em Failed",
+            historyResults.none { it is RoomEventApplyResult.Failed }
+        )
+        assertTrue(
+            "advanceGameProgressIdempotentConfirmed não pode converter cancelamento em Failed",
+            progressResults.none { it is RoomEventApplyResult.Failed }
+        )
+
+        // 3. Invocar novamente com viewModelScope já cancelado não dispara Failed nem reabre o banco
+        val postClearCountBefore = historyResults.size + progressResults.size
+        vm.recordCardPlayedIdempotentConfirmed(
+            eventId = "vm_post_clear_hist",
+            matchId = "match_vm_cancel",
+            gameTitle = "Eu Nunca",
+            category = "Confissão",
+            cardText = "Após clear"
+        ) { res -> historyResults.add(res) }
+        vm.advanceGameProgressIdempotentConfirmed(
+            eventId = "vm_post_clear_prog",
+            matchId = "match_vm_cancel",
+            gameTitle = "Eu Nunca",
+            xpEarned = 15
+        ) { res -> progressResults.add(res) }
+
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(postClearCountBefore, historyResults.size + progressResults.size)
+        assertFalse("Banco não pode ser reaberto após onCleared()", vm.isDbOpenForTesting())
     }
 }
