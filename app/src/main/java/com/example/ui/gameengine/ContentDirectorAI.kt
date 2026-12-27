@@ -326,6 +326,210 @@ object ContentDirectorAI {
     }
 
     /**
+     * MICRO-SPRINT 2.3-B — Natureza da interação de uma carta.
+     * [PHYSICAL] e [AMBIGUOUS] exigem consentimento físico bilateral (fail-closed).
+     */
+    enum class ContentInteractionNature {
+        PHYSICAL,
+        VERBAL,
+        SOCIAL,
+        DIGITAL,
+        AMBIGUOUS
+    }
+
+    /**
+     * Avaliador bilateral de consentimento físico entre participantes (Micro-Sprint 2.3-B).
+     *
+     * Regras absolutas:
+     * 1. Ausência de preferência ("") ou jogador desconhecido NUNCA representa consentimento físico.
+     * 2. "⚪" (Sem contato físico) em qualquer um dos dois participantes bloqueia contato físico.
+     * 3. "🟦" exige gênero "Feminino" no outro participante; "🟥" exige "Masculino"; "🟪" aceita qualquer gênero.
+     * 4. Ambos (p1 aceita p2 E p2 aceita p1) precisam aprovar simultaneamente.
+     * 5. Se AdaptiveInteractionEngine marcar SEM_CONTATO para o par, bloqueia contato físico.
+     */
+    object InteractionConsentEvaluator {
+        private fun singleAcceptsTarget(actor: PlayerConfig, target: PlayerConfig): Boolean {
+            val pref = com.example.domain.InteractionPreferenceContract.normalize(actor.physicalPreference)
+            if (pref == com.example.domain.InteractionPreferenceContract.UNSPECIFIED ||
+                pref == com.example.domain.InteractionPreferenceContract.NO_PHYSICAL_CONTACT
+            ) {
+                return false
+            }
+            val targetGender = com.example.domain.InteractionPreferenceContract.normalizeGender(target.gender)
+            return when (pref) {
+                com.example.domain.InteractionPreferenceContract.ANY -> true
+                com.example.domain.InteractionPreferenceContract.WOMEN_ONLY -> targetGender.equals("Feminino", ignoreCase = true)
+                com.example.domain.InteractionPreferenceContract.MEN_ONLY -> targetGender.equals("Masculino", ignoreCase = true)
+                else -> false
+            }
+        }
+
+        fun evaluateBilateralPhysicalConsent(p1: PlayerConfig?, p2: PlayerConfig?): Boolean {
+            if (p1 == null || p2 == null) return false
+            if (p1.id == p2.id) {
+                val selfPref = com.example.domain.InteractionPreferenceContract.normalize(p1.physicalPreference)
+                return selfPref in setOf(
+                    com.example.domain.InteractionPreferenceContract.ANY,
+                    com.example.domain.InteractionPreferenceContract.WOMEN_ONLY,
+                    com.example.domain.InteractionPreferenceContract.MEN_ONLY
+                )
+            }
+            if (AdaptiveInteractionEngine.getEffectiveInteraction(p1.id, p2.id) == InteractionLevel.SEM_CONTATO) {
+                return false
+            }
+            return singleAcceptsTarget(p1, p2) && singleAcceptsTarget(p2, p1)
+        }
+    }
+
+    private val physicalTagMarkers = listOf(
+        "toque", "abraço", "abraco", "sensual", "físico", "fisico", "beijo",
+        "massagem", "carinho", "contato", "íntimo", "intimo", "corporal",
+        "erótico", "erotico", "oral", "sexo", "fricção", "friccao", "bdsm",
+        "strip", "lingerie", "pescoço", "pescoco", "lábios", "labios", "colo"
+    )
+
+    private val physicalTextMarkers = listOf(
+        "beije", "beijo", "beijar", "abrace", "abraço", "abraco", "abraçar",
+        "toque", "tocar", "massageie", "massagem", "carinho", "acaricie",
+        "lamber", "lamba", "morda", "mordida", "sente no colo", "no colo",
+        "encoste", "encostar", "esfregue", "segure a mão", "segure as mãos",
+        "mãos dadas", "passe a mão", "passar a mão", "cheire o pescoço",
+        "pescoço", "lábios", "labios", "na boca", "coxa", "cintura", "orelha",
+        "rosto com rosto", "encostar o nariz", "tire uma peça", "tirar uma peça",
+        "tira a camisa", "despir", "seios", "rebolado", "cafuné", "cafune",
+        "colado", "mão na", "mão no", "tapinha", "tapa ", "chupão", "chupao"
+    )
+
+    private val ambiguousTextMarkers = listOf(
+        "no ouvido", "bem perto", "seduza", "sedução", "seducao", "provoque",
+        "provocar", "sensualmente", "tesão", "tesao", "excita", "intimidade",
+        "íntimo", "intimo", "strip", "erótic", "erotic", "clímax", "climax",
+        "aproxime-se", "chegue bem perto", "respiração", "respiracao"
+    )
+
+    private val digitalTextMarkers = listOf(
+        "celular", "whatsapp", "mensagem", "instagram", "selfie", "story",
+        "stories", "ligação", "ligacao", "áudio", "audio", "galeria", "print",
+        "rede social", "foto no celular", "status"
+    )
+
+    private val verbalTextMarkers = listOf(
+        "diga", "fale", "conte", "confesse", "elogie", "declare", "cante",
+        "imite", "responda", "revele", "pergunte", "cite", "narre", "leia",
+        "explique", "descreva", "admita", "compartilhe", "invente", "crie uma frase"
+    )
+
+    private val socialTextMarkers = listOf(
+        "brinde", "beba", "dose", "aplauda", "sorria", "pose", "estátua",
+        "estatua", "mímica", "mimica", "dance sozinh", "troque de lugar",
+        "votação", "votacao", "desenhe", "faça careta", "careta", "aplausos",
+        "olhe nos olhos", "sem rir", "desafio do olhar", "piscar"
+    )
+
+    /**
+     * Classifica a natureza real da interação da carta.
+     * NÃO marca toda a categoria "Desafio" como física por atacado;
+     * porém aplica fail-closed ([AMBIGUOUS]) quando a natureza de uma ação não for claramente verbal/social/digital.
+     */
+    fun classifyInteractionNature(item: SmartContentItem): ContentInteractionNature {
+        val normCat = normalizeCategoryName(item.category)
+        val textLower = item.textTemplate.lowercase()
+        val tagsLower = item.tags.map { it.lowercase() }
+
+        if (normCat in setOf("ação física", "ação sensual", "ação adulta")) {
+            return ContentInteractionNature.PHYSICAL
+        }
+        if (tagsLower.any { tag ->
+                !tag.contains("semcontato") && !tag.contains("sem contato") && !tag.contains("sem_contato") &&
+                    physicalTagMarkers.any { marker -> tag.contains(marker) }
+            }
+        ) {
+            return ContentInteractionNature.PHYSICAL
+        }
+        if (physicalTextMarkers.any { marker -> textLower.contains(marker) }) {
+            return ContentInteractionNature.PHYSICAL
+        }
+        if (ambiguousTextMarkers.any { marker -> textLower.contains(marker) }) {
+            return ContentInteractionNature.AMBIGUOUS
+        }
+        if (digitalTextMarkers.any { marker -> textLower.contains(marker) } ||
+            tagsLower.any { it.contains("digital") || it.contains("celular") || it.contains("foto") }
+        ) {
+            return ContentInteractionNature.DIGITAL
+        }
+        if (normCat in setOf("pergunta", "você prefere", "eu nunca", "quebra-gelo", "narrativa")) {
+            return ContentInteractionNature.VERBAL
+        }
+        if (verbalTextMarkers.any { marker -> textLower.contains(marker) } ||
+            tagsLower.any { it.contains("verbal") || it.contains("conversa") || it.contains("pergunta") || it.contains("semcontato") }
+        ) {
+            return ContentInteractionNature.VERBAL
+        }
+        if (socialTextMarkers.any { marker -> textLower.contains(marker) } ||
+            tagsLower.any { it.contains("humor") || it.contains("social") || it.contains("engraçado") || it.contains("engracado") }
+        ) {
+            return ContentInteractionNature.SOCIAL
+        }
+        // Fail-closed: ações/desafios sem marcadores claros de natureza verbal/social/digital
+        return ContentInteractionNature.AMBIGUOUS
+    }
+
+    /**
+     * Fail-closed: exige consentimento físico bilateral tanto para itens [PHYSICAL] quanto [AMBIGUOUS].
+     */
+    fun isPhysicalContactItem(item: SmartContentItem): Boolean {
+        val nature = classifyInteractionNature(item)
+        return nature == ContentInteractionNature.PHYSICAL || nature == ContentInteractionNature.AMBIGUOUS
+    }
+
+    private fun resolveSessionPlayer(
+        session: GameSession?,
+        playerId: String?,
+        playerNameOrNick: String
+    ): PlayerConfig? {
+        val players = session?.config?.players ?: return null
+        if (!playerId.isNullOrBlank()) {
+            players.find { it.id == playerId }?.let { return it }
+        }
+        return players.find {
+            it.nickname.equals(playerNameOrNick, ignoreCase = true) ||
+                it.name.equals(playerNameOrNick, ignoreCase = true)
+        }
+    }
+
+    private fun buildSafeVerbalFallbackItem(family: String?, currentLevel: Int): SmartContentItem {
+        val safeCategory = if (family == "DESAFIO") "Desafio" else "Pergunta"
+        val safeTemplate = if (family == "DESAFIO") {
+            "[PLAYER], faça um elogio sincero e criativo para [TARGET] e conte uma qualidade que você admira nele(a)."
+        } else {
+            "[PLAYER], qual foi o momento mais marcante ou engraçado que você já viveu recentemente?"
+        }
+        return SmartContentItem(
+            id = "safe_verbal_fallback_${family ?: "ANY"}_${currentLevel.coerceIn(1, 5)}",
+            textTemplate = safeTemplate,
+            category = safeCategory,
+            subcategory = "Verbal Seguro",
+            type = if (family == "DESAFIO") "Desafio" else "Pergunta",
+            emotionalWeight = 0.6f,
+            competitiveWeight = 0.3f,
+            sensualWeight = 0.0f,
+            romanticWeight = 0.4f,
+            humorWeight = 0.6f,
+            psychologicalWeight = 0.5f,
+            averageDurationSeconds = 45,
+            idealPlayersCount = 2..12,
+            minIntensity = 0.5f,
+            maxIntensity = 1.5f,
+            recommendedProfile = "Equilibrado",
+            tags = listOf("Verbal", "Seguro"),
+            modoSuportado = listOf("Todos"),
+            isCasal = true,
+            isGrupo = true,
+            isFesta = true
+        )
+    }
+
+    /**
      * Resolves the ultimate challenge text based on player variables and tactical constraints.
      * Follows the strict 10-step chain of decision for Experience Director 2.0 (EDS-X).
      */
@@ -334,14 +538,18 @@ object ContentDirectorAI {
         activePlayer: String,
         targetPlayer: String,
         currentLevel: Int = 1,
-        style: String = "Festa 🥂" // Atmosphere/Vibe chosen in Session Setup
+        style: String = "Festa 🥂", // Atmosphere/Vibe chosen in Session Setup
+        activePlayerId: String? = null,
+        targetPlayerId: String? = null
     ): Pair<SmartContentItem, String> {
         val payload = selectCardPayload(
             requestedCategory = requestedCategory,
             activePlayer = activePlayer,
             targetPlayer = targetPlayer,
             currentLevel = currentLevel,
-            style = style
+            style = style,
+            activePlayerId = activePlayerId,
+            targetPlayerId = targetPlayerId
         )
         return payload.item to payload.cardText
     }
@@ -355,7 +563,9 @@ object ContentDirectorAI {
         activePlayer: String,
         targetPlayer: String,
         currentLevel: Int = 1,
-        style: String = "Festa 🥂"
+        style: String = "Festa 🥂",
+        activePlayerId: String? = null,
+        targetPlayerId: String? = null
     ): SelectedCardPayload {
         // --- STEP 1: Analisar a sessão atual (Analyze active session) ---
         val totalSessionTurns = turnStepIndex
@@ -382,19 +592,11 @@ object ContentDirectorAI {
         val packProfile = ExperiencePackManager.currentProfile.value
 
         val activeSession = com.example.ui.gameengine.SessionConstitution.activeSession
-        val p1 = activeSession?.config?.players?.find { it.nickname.equals(activePlayer, true) || it.name.equals(activePlayer, true) }
-        val p2 = activeSession?.config?.players?.find { it.nickname.equals(targetPlayer, true) || it.name.equals(targetPlayer, true) }
+        val p1 = resolveSessionPlayer(activeSession, activePlayerId, activePlayer)
+        val p2 = resolveSessionPlayer(activeSession, targetPlayerId, targetPlayer)
 
-        val hasNoContact = (p1?.physicalPreference == "⚪" || p2?.physicalPreference == "⚪")
-        val isPhysicallyIncompatible = if (p1 != null && p2 != null && p1.id != p2.id) {
-            val onlyWomen1 = p1.physicalPreference == "🟦" && p2.gender != "Feminino"
-            val onlyMen1 = p1.physicalPreference == "🟥" && p2.gender != "Masculino"
-            val onlyWomen2 = p2.physicalPreference == "🟦" && p1.gender != "Feminino"
-            val onlyMen2 = p2.physicalPreference == "🟥" && p1.gender != "Masculino"
-            hasNoContact || onlyWomen1 || onlyMen1 || onlyWomen2 || onlyMen2
-        } else {
-            hasNoContact
-        }
+        val hasBilateralPhysicalConsent = InteractionConsentEvaluator.evaluateBilateralPhysicalConsent(p1, p2)
+        val isPhysicallyIncompatible = !hasBilateralPhysicalConsent
 
         // Determine session mode (Party vs Group vs Couple)
         val activeBlueprint = com.example.domain.ExperienceJourneyEngine.activeBlueprint
@@ -487,11 +689,25 @@ object ContentDirectorAI {
             }
         }
 
-        fun isPhysicalContactItem(item: SmartContentItem): Boolean {
-            val normCat = normalizeCategoryName(item.category)
-            return normCat in setOf("ação física", "ação sensual", "ação adulta", "desafio") ||
-                item.tags.any { it.contains("toque", true) || it.contains("abraço", true) || it.contains("sensual", true) || it.contains("físico", true) || it.contains("beijo", true) } ||
-                item.textTemplate.contains("beije", true) || item.textTemplate.contains("beijo", true) || item.textTemplate.contains("abrace", true) || item.textTemplate.contains("abraço", true) || item.textTemplate.contains("toque", true) || item.textTemplate.contains("massageie", true) || item.textTemplate.contains("massagem", true) || item.textTemplate.contains("carinho", true)
+        fun respectsIntensityRule(item: SmartContentItem): Boolean {
+            val rawItemIntensity = (item.minIntensity + 0.5f).toInt().coerceAtLeast(1)
+            return rawItemIntensity <= currentLevel
+        }
+
+        fun respectsSafetyRule(item: SmartContentItem): Boolean {
+            return when {
+                item.category == "Ação Sensual" && currentLevel < 3 -> false
+                item.category == "Ação Adulta" && currentLevel < 4 -> false
+                else -> true
+            }
+        }
+
+        fun respectsPhysicalConsentRule(item: SmartContentItem): Boolean {
+            return !(isPhysicallyIncompatible && isPhysicalContactItem(item))
+        }
+
+        fun respectsHardSafetyAndConsent(item: SmartContentItem): Boolean {
+            return respectsIntensityRule(item) && respectsSafetyRule(item) && respectsPhysicalConsentRule(item)
         }
 
         val pool = globalLibrary.filter { item ->
@@ -501,15 +717,10 @@ object ContentDirectorAI {
             val isGroupActionProhibited = isGroupActionProhibitedForSession(item)
             if (!matchesFamily || isGroupActionProhibited) discardedByFamilyCount++
 
-            val rawItemIntensity = (item.minIntensity + 0.5f).toInt().coerceAtLeast(1)
-            val respectsIntensity = rawItemIntensity <= currentLevel
+            val respectsIntensity = respectsIntensityRule(item)
             if (matchesFamily && !respectsIntensity) discardedByIntensityCount++
 
-            val respectsSafety = when {
-                item.category == "Ação Sensual" && currentLevel < 3 -> false
-                item.category == "Ação Adulta" && currentLevel < 4 -> false
-                else -> true
-            }
+            val respectsSafety = respectsSafetyRule(item)
             if (matchesFamily && respectsIntensity && !respectsSafety) discardedBySafetyCount++
 
             var respectsPack = true
@@ -526,38 +737,38 @@ object ContentDirectorAI {
                 discardedByPackCount++
             }
 
-            val respectsPhysicalPref = !(isPhysicallyIncompatible && isPhysicalContactItem(item))
+            val respectsPhysicalPref = respectsPhysicalConsentRule(item)
 
             matchesFamily && !isGroupActionProhibited && respectsIntensity && respectsSafety && respectsPack && respectsPhysicalPref
         }
 
         val finalPool = if (pool.isNotEmpty()) pool else {
-            // Fallback 1: relax pack filter only, keeping mode, family, intensity, safety & physical limits STRICT
+            // Fallback 1: relax pack filter ONLY; intensity, safety, mode, family & bilateral consent stay STRICT
             globalLibrary.filter { item ->
-                if (!matchesSessionMode(item)) return@filter false
-                if (!matchesRequestedFamily(item.category)) return@filter false
-                if (isGroupActionProhibitedForSession(item)) return@filter false
-
-                val rawItemIntensity = (item.minIntensity + 0.5f).toInt().coerceAtLeast(1)
-                val respectsIntensity = rawItemIntensity <= currentLevel
-                val respectsSafety = when {
-                    item.category == "Ação Sensual" && currentLevel < 3 -> false
-                    item.category == "Ação Adulta" && currentLevel < 4 -> false
-                    else -> true
-                }
-                val respectsPhysicalPref = !(isPhysicallyIncompatible && isPhysicalContactItem(item))
-                respectsIntensity && respectsSafety && respectsPhysicalPref
+                matchesSessionMode(item) &&
+                    matchesRequestedFamily(item.category) &&
+                    !isGroupActionProhibitedForSession(item) &&
+                    respectsHardSafetyAndConsent(item)
             }.ifEmpty {
-                // Fallback 2: relax family only if empty, keeping mode & safety STRICT
+                // Fallback 2: relax family ONLY; mode, intensity, safety & bilateral consent stay STRICT
                 globalLibrary.filter { item ->
-                    if (!matchesSessionMode(item)) return@filter false
-                    if (isGroupActionProhibitedForSession(item)) return@filter false
-                    val rawItemIntensity = (item.minIntensity + 0.5f).toInt().coerceAtLeast(1)
-                    rawItemIntensity <= currentLevel
+                    matchesSessionMode(item) &&
+                        !isGroupActionProhibitedForSession(item) &&
+                        respectsHardSafetyAndConsent(item)
                 }.ifEmpty {
+                    // Fallback 3: relax mode ONLY; intensity, safety & bilateral consent stay STRICT
                     globalLibrary.filter { item ->
-                        matchesSessionMode(item) && !isGroupActionProhibitedForSession(item)
-                    }.ifEmpty { globalLibrary }
+                        !isGroupActionProhibitedForSession(item) &&
+                            respectsHardSafetyAndConsent(item)
+                    }.ifEmpty {
+                        // Fallback 4: relax group prohibition ONLY; intensity, safety & bilateral consent NEVER dropped
+                        globalLibrary.filter { item ->
+                            respectsHardSafetyAndConsent(item)
+                        }.ifEmpty {
+                            // Fallback 5: deterministic safe verbal/social card — match never stalls and consent is never violated
+                            listOf(buildSafeVerbalFallbackItem(family, currentLevel))
+                        }
+                    }
                 }
             }
         }
@@ -1014,7 +1225,14 @@ object ContentDirectorAI {
 
         // Format variables onto template ONLY where explicitly declared in the card structure.
         // Never prepend unwanted prefixes such as "É verdade que..." or unrequested player names.
-        val formattedText = formatTemplate(selectedItem.textTemplate, activePlayer, targetPlayer)
+        val formattedText = formatTemplate(
+            template = selectedItem.textTemplate,
+            active = activePlayer,
+            target = targetPlayer,
+            activePlayerId = p1?.id ?: activePlayerId,
+            targetPlayerId = p2?.id ?: targetPlayerId,
+            isPhysicallyIncompatible = isPhysicallyIncompatible
+        )
         val resolvedIntensity = (selectedItem.minIntensity + 0.5f).toInt().coerceIn(1, 5)
         return SelectedCardPayload(
             item = selectedItem,
@@ -1379,7 +1597,14 @@ object ContentDirectorAI {
         return hasTemplateTag || hasTextPhrase || hasGroupTagOnly || isEventOrSpecial
     }
 
-    private fun formatTemplate(template: String, active: String, target: String): String {
+    private fun formatTemplate(
+        template: String,
+        active: String,
+        target: String,
+        activePlayerId: String? = null,
+        targetPlayerId: String? = null,
+        isPhysicallyIncompatible: Boolean? = null
+    ): String {
         val activeSession = com.example.ui.gameengine.SessionConstitution.activeSession
         val activeBlueprint = com.example.domain.ExperienceJourneyEngine.activeBlueprint
         val playerCount = activeSession?.config?.players?.size ?: 0
@@ -1424,9 +1649,9 @@ object ContentDirectorAI {
                 .replace("todos os participantes", "vocês dois", ignoreCase = true)
         }
 
-        // Physical preference fallback translation
-        val p1 = activeSession?.config?.players?.find { it.nickname.equals(active, true) || it.name.equals(active, true) }
-        val p2 = activeSession?.config?.players?.find { it.nickname.equals(target, true) || it.name.equals(target, true) }
+        // Physical preference fallback translation (lookup by ID first)
+        val p1 = resolveSessionPlayer(activeSession, activePlayerId, active)
+        val p2 = resolveSessionPlayer(activeSession, targetPlayerId, target)
 
         // --- DYNAMIC GENDER & ANATOMY ADAPTATION ---
         val targetGender = when {
@@ -1434,7 +1659,7 @@ object ContentDirectorAI {
             p2?.gender?.equals("Masculino", true) == true -> "Masculino"
             target.equals("Larissa", true) || (target.length > 2 && target.endsWith("a", true)) -> "Feminino"
             target.equals("Thiago", true) || (target.length > 2 && target.endsWith("o", true)) -> "Masculino"
-            else -> p2?.gender ?: "Feminino"
+            else -> p2?.gender ?: "Não informado"
         }
 
         val baseIntensity = activeSession?.config?.baseIntensity ?: 3
@@ -1466,7 +1691,10 @@ object ContentDirectorAI {
             .replace("dele/dela", pronounDeleDela, ignoreCase = true)
             .replace("ele(a)", if (targetGender.equals("Feminino", true)) "ela" else "ele", ignoreCase = true)
 
-        if (p1?.physicalPreference == "⚪" || p2?.physicalPreference == "⚪") {
+        val effectiveIncompatible = isPhysicallyIncompatible
+            ?: !InteractionConsentEvaluator.evaluateBilateralPhysicalConsent(p1, p2)
+
+        if (effectiveIncompatible) {
             text = text
                 .replace("beije-a", "olhe nos olhos e fale algo especial para", ignoreCase = true)
                 .replace("beije-o", "olhe nos olhos e fale algo especial para", ignoreCase = true)
@@ -1497,6 +1725,15 @@ object ContentDirectorAI {
     // =========================================================================
     // 3. THE SMART CONTENT POOL (Procedural Library with Metadatas)
     // =========================================================================
+
+    internal fun setLibraryForTesting(items: List<SmartContentItem>) {
+        globalLibrary.clear()
+        registeredGlobalIds.clear()
+        items.forEach { item ->
+            globalLibrary.add(item)
+            registeredGlobalIds.add(item.id)
+        }
+    }
 
     fun populateDefaultLibrary() {
         globalLibrary.clear()

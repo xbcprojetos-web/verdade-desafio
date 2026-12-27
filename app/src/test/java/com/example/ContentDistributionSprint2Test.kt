@@ -361,7 +361,14 @@ class ContentDistributionSprint2Test {
     // =========================================================================
     @Test
     fun testPlayerTargetingAndMetadataSeparationInDynamicPromptEngine() {
-        setupSession(GameplayMode.CASAL, level = 3)
+        setupSession(
+            mode = GameplayMode.CASAL,
+            level = 3,
+            players = listOf(
+                PlayerConfig("1", "Ana", "Ana", "Feminino", "c1", "Jogador", "#FF4081", physicalPreference = "🟪"),
+                PlayerConfig("2", "Bruno", "Bruno", "Masculino", "c1", "Jogador", "#00E5FF", physicalPreference = "🟪")
+            )
+        )
 
         val truthPayload = DynamicPromptEngine.generateTruthPayload("Equilibrado", 3, "Ana", "Bruno")
         assertEquals("Ana", truthPayload.activePlayer)

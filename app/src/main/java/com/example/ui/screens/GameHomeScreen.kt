@@ -746,7 +746,7 @@ fun GameHomeScreen(
                         } else {
                             android.widget.Toast.makeText(
                                 context,
-                                "❌ Sala '$code' não encontrada! Peça ao Anfitrião o código PIN de 4 dígitos da sala ativa (ou use 1234 para testes).",
+                                "❌ Sala '$code' não encontrada! Peça ao Anfitrião o código PIN de 4 dígitos da sala ativa.",
                                 android.widget.Toast.LENGTH_LONG
                             ).show()
                         }

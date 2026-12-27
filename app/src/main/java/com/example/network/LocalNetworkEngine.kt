@@ -3,13 +3,15 @@ package com.example.network
 import android.util.Log
 import com.example.ui.gameengine.ConnectedDevice
 import com.example.ui.gameengine.LocalRoomSession
+import com.example.ui.gameengine.RoomAuthRegistry
 import java.net.Inet4Address
 import java.net.NetworkInterface
 
 /**
- * SPRINT 11.0 — Local Network Engine
- * Handles local IP address discovery, Host TCP Server lifecycle, Guest Client lifecycle,
- * and QR Code URI formatting for real Wi-Fi network multi-device communication.
+ * SPRINT 11.0 / MICRO-SPRINT 2.3-B — Local Network Engine
+ * Handles private Wi-Fi/LAN IPv4 discovery (rejecting link-local 169.254.x.x),
+ * authenticated Host TCP + Embedded HTTP Web Guest Server lifecycle, Guest Client lifecycle,
+ * and QR Code URI formatting.
  */
 object LocalNetworkEngine {
 
@@ -34,31 +36,65 @@ object LocalNetworkEngine {
         private set
 
     /**
-     * Retrieve local IPv4 address of the device on Wi-Fi or LAN network.
+     * Retrieve local IPv4 address prioritizing private Wi-Fi/LAN interfaces (wlan/eth)
+     * and rejecting loopback and link-local (169.254.x.x) addresses.
      */
     fun getLocalIpAddress(): String {
+        var bestIp: String? = null
+        var bestScore = Int.MIN_VALUE
         try {
             val interfaces = NetworkInterface.getNetworkInterfaces()
-            while (interfaces.hasMoreElements()) {
+            while (interfaces != null && interfaces.hasMoreElements()) {
                 val networkInterface = interfaces.nextElement()
-                if (networkInterface.isLoopback || !networkInterface.isUp) continue
+                if (networkInterface.isLoopback || !networkInterface.isUp || networkInterface.isVirtual) continue
+                val ifaceName = networkInterface.name.orEmpty().lowercase()
 
                 val addresses = networkInterface.inetAddresses
                 while (addresses.hasMoreElements()) {
                     val address = addresses.nextElement()
-                    if (!address.isLoopbackAddress && address is Inet4Address) {
-                        val ip = address.hostAddress ?: ""
-                        if (ip.isNotBlank() && ip != "127.0.0.1") {
-                            currentHostIp = ip
-                            return ip
-                        }
+                    if (address.isLoopbackAddress || address.isLinkLocalAddress || address !is Inet4Address) continue
+                    val ip = address.hostAddress.orEmpty()
+                    if (ip.isBlank() || ip == "127.0.0.1" || ip.startsWith("169.254.")) continue
+
+                    val score = scoreInterfaceAddress(ifaceName, ip)
+                    if (score > bestScore) {
+                        bestScore = score
+                        bestIp = ip
                     }
                 }
             }
         } catch (e: Exception) {
             Log.e(TAG, "Error getting local IP address: ${e.message}")
         }
-        return currentHostIp
+        val resolved = bestIp ?: "127.0.0.1"
+        currentHostIp = resolved
+        return resolved
+    }
+
+    internal fun scoreInterfaceAddress(ifaceName: String, ip: String): Int {
+        var score = 0
+        if (ifaceName.startsWith("wlan") || ifaceName.startsWith("ap") || ifaceName.startsWith("swlan")) {
+            score += 100
+        } else if (ifaceName.startsWith("eth") || ifaceName.startsWith("en")) {
+            score += 70
+        } else if (ifaceName.startsWith("tun") || ifaceName.startsWith("ppp") || ifaceName.startsWith("rmnet") || ifaceName.startsWith("ccmni")) {
+            score -= 50
+        }
+
+        if (ip.startsWith("192.168.")) {
+            score += 50
+        } else if (ip.startsWith("10.")) {
+            score += 40
+        } else if (isPrivate172(ip)) {
+            score += 35
+        }
+        return score
+    }
+
+    private fun isPrivate172(ip: String): Boolean {
+        if (!ip.startsWith("172.")) return false
+        val secondOctet = ip.split(".").getOrNull(1)?.toIntOrNull() ?: return false
+        return secondOctet in 16..31
     }
 
     /**
@@ -67,6 +103,7 @@ object LocalNetworkEngine {
     fun startHostServer(
         roomCode: String,
         initialSession: LocalRoomSession? = null,
+        authRegistry: RoomAuthRegistry = RoomAuthRegistry(),
         onClientMessage: (RoomSyncProtocol.NetMessage) -> Unit,
         onGuestConnected: (ConnectedDevice) -> Unit,
         onGuestDisconnected: (String) -> Unit
@@ -74,20 +111,24 @@ object LocalNetworkEngine {
         stopHostServer()
 
         val ip = getLocalIpAddress()
+        val roomInstanceId = initialSession?.roomInstanceId ?: "room_$roomCode"
         val server = HostServer(
             preferredPort = RoomSyncProtocol.DEFAULT_PORT,
+            authRegistry = authRegistry,
             onClientMessageReceived = onClientMessage,
             onGuestConnected = onGuestConnected,
             onGuestDisconnected = onGuestDisconnected
         )
 
-        val port = server.start(roomCode)
+        val port = server.start(roomCode, roomInstanceId)
         hostServer = server
-        currentPort = port
+        if (port > 0) {
+            currentPort = port
+        }
 
-        // Start Embedded HTTP Web Server for iPhone (Safari) & Web Browsers
         val httpServer = WebGuestHttpServer(
             preferredPort = RoomSyncProtocol.DEFAULT_WEB_PORT,
+            authRegistry = authRegistry,
             onClientMessageReceived = onClientMessage,
             onGuestConnected = onGuestConnected,
             onGuestDisconnected = onGuestDisconnected
@@ -98,16 +139,32 @@ object LocalNetworkEngine {
             currentWebPort = webPort
         }
 
-        Log.d(TAG, "Host Server active at $ip:$port (Web Guest Safari: http://$ip:$currentWebPort/?pin=$roomCode)")
-        return RoomSyncProtocol.buildQrPayload(ip, port, roomCode)
+        Log.d(TAG, "Host Server active at $ip:$currentPort (Web Guest: http://$ip:$currentWebPort/?pin=$roomCode)")
+        return RoomSyncProtocol.buildQrPayload(ip, currentPort, roomCode)
     }
 
     /**
-     * Broadcast room session state to all connected TCP and Web (iPhone Safari) guests.
+     * Broadcast room session state to all connected TCP and Web guests (viewer-scoped on servers).
      */
     fun broadcastSession(session: LocalRoomSession) {
         hostServer?.broadcastSession(session)
         webServer?.updateSession(session)
+    }
+
+    /**
+     * Notifica encerramento definitivo da sala aos clientes conectados antes de derrubar sockets.
+     */
+    fun broadcastRoomClosed(endedSession: LocalRoomSession, reason: String = "Sala encerrada pelo anfitrião.") {
+        hostServer?.broadcastRoomClosed(endedSession, reason)
+        webServer?.markRoomEnded(endedSession)
+    }
+
+    /**
+     * Expulsa um convidado específico (TCP ou Web) e revoga sua credencial imediatamente.
+     */
+    fun kickGuest(deviceId: String, reason: String = "Você foi removido da sala pelo anfitrião.") {
+        hostServer?.kickClient(deviceId, reason)
+        webServer?.revokeGuest(deviceId)
     }
 
     /**
@@ -121,7 +178,7 @@ object LocalNetworkEngine {
     }
 
     /**
-     * Connect as Guest device to Host server.
+     * Connect as Guest device to Host server (async).
      */
     fun connectAsGuest(
         hostIp: String,
@@ -130,51 +187,100 @@ object LocalNetworkEngine {
         guestDeviceId: String,
         guestName: String,
         avatar: String = "😃",
+        gender: String = "Não informado",
+        physicalPreference: String = "",
+        playerLevel: Int = 1,
         onSessionSynced: (LocalRoomSession) -> Unit,
-        onStatusChanged: (Boolean, String) -> Unit
+        onStatusChanged: (Boolean, String) -> Unit,
+        onHostUnstable: () -> Unit = {},
+        onRoomTerminated: (String) -> Unit = {}
     ) {
         disconnectGuest()
 
         val client = GuestClient(
             onSessionSynced = onSessionSynced,
-            onConnectionStatusChanged = onStatusChanged
+            onConnectionStatusChanged = onStatusChanged,
+            onHostUnstable = onHostUnstable,
+            onRoomTerminated = onRoomTerminated
         )
 
         guestClient = client
-        client.connect(hostIp, port, pin, guestDeviceId, guestName, avatar)
+        client.connect(
+            hostIp = hostIp,
+            port = port,
+            pin = pin,
+            guestDeviceId = guestDeviceId,
+            guestName = guestName,
+            avatar = avatar,
+            gender = gender,
+            physicalPreference = physicalPreference,
+            playerLevel = playerLevel
+        )
     }
 
     /**
-     * Send action from guest to host.
+     * Conecta como convidado TCP e aguarda validação real do Host (HOST_ACK ou JOIN_REJECTED).
      */
+    fun connectAsGuestBlocking(
+        hostIp: String,
+        port: Int = RoomSyncProtocol.DEFAULT_PORT,
+        pin: String,
+        guestDeviceId: String,
+        guestName: String,
+        avatar: String = "😃",
+        gender: String = "Não informado",
+        physicalPreference: String = "",
+        playerLevel: Int = 1,
+        onSessionSynced: (LocalRoomSession) -> Unit,
+        onStatusChanged: (Boolean, String) -> Unit,
+        onHostUnstable: () -> Unit = {},
+        onRoomTerminated: (String) -> Unit = {}
+    ): Pair<Boolean, String> {
+        disconnectGuest()
+
+        val client = GuestClient(
+            onSessionSynced = onSessionSynced,
+            onConnectionStatusChanged = onStatusChanged,
+            onHostUnstable = onHostUnstable,
+            onRoomTerminated = onRoomTerminated
+        )
+        guestClient = client
+        val result = client.connectAndAwaitHandshake(
+            hostIp = hostIp,
+            port = port,
+            pin = pin,
+            guestDeviceId = guestDeviceId,
+            guestName = guestName,
+            avatar = avatar,
+            gender = gender,
+            physicalPreference = physicalPreference,
+            playerLevel = playerLevel
+        )
+        if (!result.first) {
+            disconnectGuest()
+        }
+        return result
+    }
+
     fun sendGuestAction(msg: RoomSyncProtocol.NetMessage) {
         guestClient?.sendAction(msg)
     }
 
-    /**
-     * Disconnect guest client.
-     */
     fun disconnectGuest() {
         guestClient?.disconnect()
         guestClient = null
     }
 
-    /**
-     * Get Native Android QR Code Payload URI for active room: vd://<IP>:<PORT>/<PIN>
-     */
     fun getQrPayload(roomCode: String): String {
         val ip = getLocalIpAddress()
         val port = hostServer?.activePort ?: currentPort
         return RoomSyncProtocol.buildQrPayload(ip, port, roomCode)
     }
 
-    /**
-     * Get Universal Web Guest URL for iPhone (Safari), iPad, and any browser:
-     * http://<IP>:<WEB_PORT>/?pin=<PIN>
-     */
     fun getWebGuestUrl(roomCode: String): String {
         val ip = getLocalIpAddress()
         val webPort = webServer?.activePort ?: currentWebPort
-        return RoomSyncProtocol.buildWebGuestUrl(ip, webPort, roomCode)
+        val tcpPort = hostServer?.activePort ?: currentPort
+        return RoomSyncProtocol.buildWebGuestUrl(ip, webPort, roomCode, tcpPort)
     }
 }

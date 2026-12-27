@@ -5,6 +5,7 @@ import com.example.ui.gameengine.DeviceRole
 import com.example.ui.gameengine.LiveReaction
 import com.example.ui.gameengine.LiveVote
 import com.example.ui.gameengine.LocalRoomSession
+import com.example.ui.gameengine.ParticipantConnectionStatus
 import com.example.ui.gameengine.RoomSessionSnapshot
 import com.example.ui.gameengine.RoomState
 import com.example.ui.gameengine.SecretCardPayload
@@ -14,6 +15,8 @@ import org.json.JSONObject
 
 /**
  * Protocol messages and JSON serialization for real local network communication.
+ * Micro-Sprint 2.3-B: adds authenticated viewer-scoped state projection, public relay projection
+ * (zero secret leakage), participant profile updates, and explicit room closure/kick messages.
  */
 object RoomSyncProtocol {
 
@@ -30,6 +33,7 @@ object RoomSyncProtocol {
         START_COUNTDOWN,
         UPDATE_ROUND,
         TOGGLE_READY,
+        UPDATE_PROFILE,
         NUDGE,
         SEND_REACTION,
         SUBMIT_VOTE,
@@ -43,6 +47,8 @@ object RoomSyncProtocol {
         CLEAR_SECRET,
         START_GAME,
         LEAVE_ROOM,
+        ROOM_CLOSED,
+        KICKED,
         PING,
         PONG
     }
@@ -51,7 +57,8 @@ object RoomSyncProtocol {
         val type: MessageType,
         val senderId: String = "",
         val roomCode: String = "",
-        val payloadJson: String = ""
+        val payloadJson: String = "",
+        val authToken: String = ""
     ) {
         fun toJson(): String {
             val json = JSONObject()
@@ -59,6 +66,9 @@ object RoomSyncProtocol {
             json.put("senderId", senderId)
             json.put("roomCode", roomCode)
             json.put("payload", payloadJson)
+            if (authToken.isNotBlank()) {
+                json.put("authToken", authToken)
+            }
             return json.toString()
         }
 
@@ -66,12 +76,15 @@ object RoomSyncProtocol {
             fun parse(rawJson: String): NetMessage? {
                 return try {
                     val json = JSONObject(rawJson)
-                    val type = MessageType.valueOf(json.optString("type", MessageType.PING.name))
+                    val typeName = json.optString("type", "")
+                    if (typeName.isBlank()) return null
+                    val type = MessageType.valueOf(typeName)
                     val senderId = json.optString("senderId", "")
                     val roomCode = json.optString("roomCode", "")
                     val payload = json.optString("payload", "")
-                    NetMessage(type, senderId, roomCode, payload)
-                } catch (e: Exception) {
+                    val authToken = json.optString("authToken", "")
+                    NetMessage(type, senderId, roomCode, payload, authToken)
+                } catch (_: Exception) {
                     null
                 }
             }
@@ -95,8 +108,13 @@ object RoomSyncProtocol {
         return "$URI_SCHEME$hostIp:$port/$pin"
     }
 
-    fun buildWebGuestUrl(hostIp: String, webPort: Int, pin: String): String {
-        return "http://$hostIp:$webPort/?pin=$pin"
+    fun buildWebGuestUrl(hostIp: String, webPort: Int, pin: String, tcpPort: Int? = null): String {
+        val base = "http://$hostIp:$webPort/?pin=$pin"
+        return if (tcpPort != null && tcpPort > 0 && tcpPort != DEFAULT_PORT) {
+            "$base&tcpPort=$tcpPort"
+        } else {
+            base
+        }
     }
 
     fun parseRoomAddress(rawInput: String): ParsedRoomAddress {
@@ -106,29 +124,32 @@ object RoomSyncProtocol {
             val authority = withoutScheme.substringBefore("/")
             val query = withoutScheme.substringAfter("?", "")
             val ip = authority.substringBefore(":").ifBlank { "127.0.0.1" }
-            val pinFromQuery = query.split("&")
-                .firstOrNull { it.startsWith("pin=", ignoreCase = true) }
-                ?.substringAfter("=")
-                ?.trim()
-                ?.takeIf { it.isNotBlank() }
-            val pin = pinFromQuery ?: withoutScheme.substringAfterLast("/").substringBefore("?").ifBlank { "1234" }
-            return ParsedRoomAddress(hostIp = ip, port = DEFAULT_PORT, pin = pin)
+            val queryPairs = query.split("&").mapNotNull { pair ->
+                val idx = pair.indexOf('=')
+                if (idx <= 0) null else pair.substring(0, idx).lowercase() to pair.substring(idx + 1).trim()
+            }.toMap()
+            val pinFromQuery = queryPairs["pin"]?.takeIf { it.isNotBlank() }
+            val tcpPort = queryPairs["tcpport"]?.toIntOrNull()?.takeIf { it in 1..65535 } ?: DEFAULT_PORT
+            val pin = pinFromQuery
+                ?: withoutScheme.substringAfterLast("/").substringBefore("?").takeIf { it.all { ch -> ch.isDigit() } && it.length == 4 }
+                ?: ""
+            return ParsedRoomAddress(hostIp = ip, port = tcpPort, pin = pin)
         } else if (clean.startsWith(URI_SCHEME)) {
             val stripped = clean.removePrefix(URI_SCHEME)
             val parts = stripped.split("/")
             if (parts.isNotEmpty()) {
                 val ipPort = parts[0].split(":")
-                val pin = if (parts.size > 1) parts[1] else "1234"
-                val ip = ipPort.getOrNull(0) ?: "127.0.0.1"
-                val port = ipPort.getOrNull(1)?.toIntOrNull() ?: DEFAULT_PORT
+                val pin = if (parts.size > 1) parts[1].trim() else ""
+                val ip = ipPort.getOrNull(0).orEmpty().ifBlank { "127.0.0.1" }
+                val port = ipPort.getOrNull(1)?.toIntOrNull()?.takeIf { it in 1..65535 } ?: DEFAULT_PORT
                 return ParsedRoomAddress(ip, port, pin)
             }
         } else if (clean.contains(":")) {
             val parts = clean.split("/")
             val ipPort = parts[0].split(":")
-            val pin = if (parts.size > 1) parts[1] else "1234"
-            val ip = ipPort.getOrNull(0) ?: "127.0.0.1"
-            val port = ipPort.getOrNull(1)?.toIntOrNull() ?: DEFAULT_PORT
+            val pin = if (parts.size > 1) parts[1].trim() else ""
+            val ip = ipPort.getOrNull(0).orEmpty().ifBlank { "127.0.0.1" }
+            val port = ipPort.getOrNull(1)?.toIntOrNull()?.takeIf { it in 1..65535 } ?: DEFAULT_PORT
             return ParsedRoomAddress(ip, port, pin)
         }
 
@@ -138,36 +159,183 @@ object RoomSyncProtocol {
 
     // --- JSON Converters for LocalRoomSession ---
 
-    fun serializeSession(session: LocalRoomSession): String {
+    private fun buildSnapshotJson(snapshot: RoomSessionSnapshot): JSONObject {
+        val snapObj = JSONObject()
+        snapObj.put("roomName", snapshot.roomName)
+        snapObj.put("hostName", snapshot.hostName)
+        snapObj.put("selectedPack", snapshot.selectedPack)
+        snapObj.put("intensityLevel", snapshot.intensityLevel)
+        snapObj.put("atmosphereTheme", snapshot.atmosphereTheme)
+        snapObj.put("timeLimitSeconds", snapshot.timeLimitSeconds)
+        snapObj.put("totalRounds", snapshot.totalRounds)
+        snapObj.put("currentRoundNumber", snapshot.currentRoundNumber)
+        snapObj.put("countdownSeconds", snapshot.countdownSeconds)
+
+        val rulesObj = JSONObject()
+        snapshot.gameRules.forEach { (rule, enabled) -> rulesObj.put(rule, enabled) }
+        snapObj.put("gameRules", rulesObj)
+        return snapObj
+    }
+
+    private fun buildReactionsArray(reactions: List<LiveReaction>): JSONArray {
+        val reactArray = JSONArray()
+        reactions.forEach { r ->
+            val obj = JSONObject()
+            obj.put("id", r.id)
+            obj.put("senderName", r.senderName)
+            obj.put("emoji", r.emoji)
+            obj.put("timestamp", r.timestamp)
+            reactArray.put(obj)
+        }
+        return reactArray
+    }
+
+    private fun buildSecretPayloadJson(secret: SecretCardPayload): JSONObject {
+        val sObj = JSONObject()
+        sObj.put("cardId", secret.cardId)
+        sObj.put("senderName", secret.senderName)
+        sObj.put("targetPlayerId", secret.targetPlayerId)
+        sObj.put("targetPlayerName", secret.targetPlayerName)
+        sObj.put("title", secret.title)
+        sObj.put("challengeText", secret.challengeText)
+        sObj.put("secretType", secret.secretType)
+        sObj.put("isCompleted", secret.isCompleted)
+        sObj.put("isRevealed", secret.isRevealed)
+        return sObj
+    }
+
+    /**
+     * Projeção segura de estado para um participante autenticado específico (HTTP /api/state e TCP SYNC_SESSION).
+     * - Nunca inclui credenciais ou tokens.
+     * - Nunca expõe secretPayload para quem não é destinatário (exceto após isRevealed = true ou para HOST).
+     * - Nunca expõe votos individuais de terceiros antes do encerramento da votação.
+     * - Nunca expõe gênero/preferência física de outros participantes; retorna apenas `myProfile` do próprio requisitante.
+     */
+    fun serializeSessionForViewer(
+        session: LocalRoomSession,
+        viewerDeviceId: String,
+        viewerRole: DeviceRole
+    ): String {
         val json = JSONObject()
         json.put("roomCode", session.roomCode)
+        json.put("roomInstanceId", session.roomInstanceId)
         json.put("hostDeviceId", session.hostDeviceId)
         json.put("roomState", session.roomState.name)
         json.put("isTvModeEnabled", session.isTvModeEnabled)
         json.put("currentCardText", session.currentCardText)
         json.put("currentTurnPlayerName", session.currentTurnPlayerName)
-        json.put("latestNudgeDeviceId", session.latestNudgeDeviceId ?: "")
+        json.put(
+            "latestNudgeDeviceId",
+            if (session.latestNudgeDeviceId == viewerDeviceId || viewerRole == DeviceRole.HOST) {
+                session.latestNudgeDeviceId ?: ""
+            } else {
+                ""
+            }
+        )
         json.put("latestNudgeTimestamp", session.latestNudgeTimestamp)
+        json.put("snapshot", buildSnapshotJson(session.snapshot))
 
-        // Room Session Snapshot
-        val snapObj = JSONObject()
-        snapObj.put("roomName", session.snapshot.roomName)
-        snapObj.put("hostName", session.snapshot.hostName)
-        snapObj.put("selectedPack", session.snapshot.selectedPack)
-        snapObj.put("intensityLevel", session.snapshot.intensityLevel)
-        snapObj.put("atmosphereTheme", session.snapshot.atmosphereTheme)
-        snapObj.put("timeLimitSeconds", session.snapshot.timeLimitSeconds)
-        snapObj.put("totalRounds", session.snapshot.totalRounds)
-        snapObj.put("currentRoundNumber", session.snapshot.currentRoundNumber)
-        snapObj.put("countdownSeconds", session.snapshot.countdownSeconds)
+        // Public participant roster (NO gender / physicalPreference leakage of other participants)
+        val devArray = JSONArray()
+        var viewerDevice: ConnectedDevice? = null
+        session.devices.forEach { dev ->
+            if (dev.id == viewerDeviceId) viewerDevice = dev
+            val d = JSONObject()
+            d.put("id", dev.id)
+            d.put("name", dev.name)
+            d.put("role", dev.role.name)
+            d.put("avatarEmoji", dev.avatarEmoji)
+            d.put("isReady", dev.isReady)
+            d.put("playerLevel", dev.playerLevel)
+            d.put("connectionStatus", dev.connectionStatus.name)
+            // Only host or self receives private preference fields when deserialized in Android clients
+            if (viewerRole == DeviceRole.HOST || dev.id == viewerDeviceId) {
+                d.put("gender", dev.gender)
+                d.put("physicalPreference", dev.physicalPreference)
+            }
+            devArray.put(d)
+        }
+        json.put("devices", devArray)
 
-        val rulesObj = JSONObject()
-        session.snapshot.gameRules.forEach { (rule, enabled) -> rulesObj.put(rule, enabled) }
-        snapObj.put("gameRules", rulesObj)
+        // Private self-profile block for the authenticated caller
+        viewerDevice?.let { me ->
+            val myObj = JSONObject()
+            myObj.put("id", me.id)
+            myObj.put("name", me.name)
+            myObj.put("role", me.role.name)
+            myObj.put("avatarEmoji", me.avatarEmoji)
+            myObj.put("gender", me.gender)
+            myObj.put("physicalPreference", me.physicalPreference)
+            myObj.put("playerLevel", me.playerLevel)
+            myObj.put("isReady", me.isReady)
+            myObj.put("connectionStatus", me.connectionStatus.name)
+            json.put("myProfile", myObj)
+        }
 
-        json.put("snapshot", snapObj)
+        json.put("activeReactions", buildReactionsArray(session.activeReactions))
 
-        // Devices
+        // Secret card: strictly authorized on the server!
+        session.secretPayload?.let { secret ->
+            val isAuthorizedForSecret =
+                secret.isRevealed ||
+                    secret.targetPlayerId == viewerDeviceId ||
+                    viewerRole == DeviceRole.HOST
+            if (isAuthorizedForSecret) {
+                json.put("secretPayload", buildSecretPayloadJson(secret))
+            }
+        }
+
+        // Voting session: hide individual votes of other players until closed
+        session.activeVotingSession?.let { voteSession ->
+            val vObj = JSONObject()
+            vObj.put("sessionId", voteSession.sessionId)
+            vObj.put("question", voteSession.question)
+            vObj.put("isClosed", voteSession.isClosed)
+            vObj.put("winningOption", if (voteSession.isClosed) (voteSession.winningOption ?: "") else "")
+            vObj.put("totalVotes", voteSession.getTotalVotes())
+            vObj.put("myVote", voteSession.votes[viewerDeviceId] ?: "")
+
+            val opts = JSONArray()
+            voteSession.options.forEach { opts.put(it) }
+            vObj.put("options", opts)
+
+            // Expose only caller's own vote while open; expose aggregate tally when closed
+            val scopedVotesObj = JSONObject()
+            voteSession.votes[viewerDeviceId]?.let { ownChoice ->
+                scopedVotesObj.put(viewerDeviceId, ownChoice)
+            }
+            vObj.put("votes", scopedVotesObj)
+
+            if (voteSession.isClosed) {
+                val tallyObj = JSONObject()
+                voteSession.getOptionTally().forEach { (option, count) ->
+                    tallyObj.put(option, count)
+                }
+                vObj.put("optionTally", tallyObj)
+            }
+
+            json.put("activeVotingSession", vObj)
+        }
+
+        return json.toString()
+    }
+
+    /**
+     * Projeção estritamente pública para Cloud Relay.
+     * Nunca inclui secretPayload, activeSecretActions, votos individuais abertos, nem preferências privadas.
+     */
+    fun serializePublicRelaySession(session: LocalRoomSession): String {
+        val json = JSONObject()
+        json.put("roomCode", session.roomCode)
+        json.put("roomInstanceId", session.roomInstanceId)
+        json.put("hostDeviceId", session.hostDeviceId)
+        json.put("roomState", session.roomState.name)
+        json.put("isTvModeEnabled", session.isTvModeEnabled)
+        json.put("currentCardText", session.currentCardText)
+        json.put("currentTurnPlayerName", session.currentTurnPlayerName)
+        json.put("latestNudgeTimestamp", session.latestNudgeTimestamp)
+        json.put("snapshot", buildSnapshotJson(session.snapshot))
+
         val devArray = JSONArray()
         session.devices.forEach { dev ->
             val d = JSONObject()
@@ -176,38 +344,77 @@ object RoomSyncProtocol {
             d.put("role", dev.role.name)
             d.put("avatarEmoji", dev.avatarEmoji)
             d.put("isReady", dev.isReady)
+            d.put("playerLevel", dev.playerLevel)
+            d.put("connectionStatus", dev.connectionStatus.name)
             devArray.put(d)
         }
         json.put("devices", devArray)
+        json.put("activeReactions", buildReactionsArray(session.activeReactions))
 
-        // Active Reactions
-        val reactArray = JSONArray()
-        session.activeReactions.forEach { r ->
-            val obj = JSONObject()
-            obj.put("id", r.id)
-            obj.put("senderName", r.senderName)
-            obj.put("emoji", r.emoji)
-            obj.put("timestamp", r.timestamp)
-            reactArray.put(obj)
+        // Only public revealed secret card may ever appear in public relay state
+        session.secretPayload?.takeIf { it.isRevealed }?.let { revealedSecret ->
+            json.put("secretPayload", buildSecretPayloadJson(revealedSecret))
         }
-        json.put("activeReactions", reactArray)
 
-        // Active Secret Payload
+        // Only aggregate voting metadata (never individual open votes)
+        session.activeVotingSession?.let { voteSession ->
+            val vObj = JSONObject()
+            vObj.put("sessionId", voteSession.sessionId)
+            vObj.put("question", voteSession.question)
+            vObj.put("isClosed", voteSession.isClosed)
+            vObj.put("winningOption", if (voteSession.isClosed) (voteSession.winningOption ?: "") else "")
+            vObj.put("totalVotes", voteSession.getTotalVotes())
+            val opts = JSONArray()
+            voteSession.options.forEach { opts.put(it) }
+            vObj.put("options", opts)
+            if (voteSession.isClosed) {
+                val tallyObj = JSONObject()
+                voteSession.getOptionTally().forEach { (option, count) -> tallyObj.put(option, count) }
+                vObj.put("optionTally", tallyObj)
+            }
+            json.put("activeVotingSession", vObj)
+        }
+
+        return json.toString()
+    }
+
+    /**
+     * Serialização completa (uso exclusivo interno / Host). Não deve ser servida diretamente sem filtro por viewer.
+     */
+    fun serializeSession(session: LocalRoomSession): String {
+        val json = JSONObject()
+        json.put("roomCode", session.roomCode)
+        json.put("roomInstanceId", session.roomInstanceId)
+        json.put("hostDeviceId", session.hostDeviceId)
+        json.put("roomState", session.roomState.name)
+        json.put("isTvModeEnabled", session.isTvModeEnabled)
+        json.put("currentCardText", session.currentCardText)
+        json.put("currentTurnPlayerName", session.currentTurnPlayerName)
+        json.put("latestNudgeDeviceId", session.latestNudgeDeviceId ?: "")
+        json.put("latestNudgeTimestamp", session.latestNudgeTimestamp)
+        json.put("snapshot", buildSnapshotJson(session.snapshot))
+
+        val devArray = JSONArray()
+        session.devices.forEach { dev ->
+            val d = JSONObject()
+            d.put("id", dev.id)
+            d.put("name", dev.name)
+            d.put("role", dev.role.name)
+            d.put("avatarEmoji", dev.avatarEmoji)
+            d.put("isReady", dev.isReady)
+            d.put("gender", dev.gender)
+            d.put("physicalPreference", dev.physicalPreference)
+            d.put("playerLevel", dev.playerLevel)
+            d.put("connectionStatus", dev.connectionStatus.name)
+            devArray.put(d)
+        }
+        json.put("devices", devArray)
+        json.put("activeReactions", buildReactionsArray(session.activeReactions))
+
         session.secretPayload?.let { secret ->
-            val sObj = JSONObject()
-            sObj.put("cardId", secret.cardId)
-            sObj.put("senderName", secret.senderName)
-            sObj.put("targetPlayerId", secret.targetPlayerId)
-            sObj.put("targetPlayerName", secret.targetPlayerName)
-            sObj.put("title", secret.title)
-            sObj.put("challengeText", secret.challengeText)
-            sObj.put("secretType", secret.secretType)
-            sObj.put("isCompleted", secret.isCompleted)
-            sObj.put("isRevealed", secret.isRevealed)
-            json.put("secretPayload", sObj)
+            json.put("secretPayload", buildSecretPayloadJson(secret))
         }
 
-        // Active Voting Session
         session.activeVotingSession?.let { voteSession ->
             val vObj = JSONObject()
             vObj.put("sessionId", voteSession.sessionId)
@@ -229,46 +436,58 @@ object RoomSyncProtocol {
         return json.toString()
     }
 
+    private fun parseRoomState(raw: String): RoomState {
+        return when (raw.trim().uppercase()) {
+            "WAITING" -> RoomState.LOBBY_WAITING
+            "READY" -> RoomState.READY_TO_START
+            "IN_PROGRESS" -> RoomState.GAME_IN_PROGRESS
+            "CLOSED" -> RoomState.ENDED
+            else -> runCatching { RoomState.valueOf(raw.trim().uppercase()) }.getOrDefault(RoomState.LOBBY_WAITING)
+        }
+    }
+
     fun deserializeSession(jsonStr: String): LocalRoomSession? {
         return try {
             val json = JSONObject(jsonStr)
             val roomCode = json.optString("roomCode", "")
+            val roomInstanceId = json.optString("roomInstanceId", "").ifBlank { "room_$roomCode" }
             val hostDeviceId = json.optString("hostDeviceId", "")
-            val roomState = try {
-                RoomState.valueOf(json.optString("roomState", RoomState.LOBBY_WAITING.name))
-            } catch (e: Exception) {
-                RoomState.LOBBY_WAITING
-            }
+            val roomState = parseRoomState(json.optString("roomState", RoomState.LOBBY_WAITING.name))
             val isTvMode = json.optBoolean("isTvModeEnabled", false)
             val currentCardText = json.optString("currentCardText", "")
             val currentTurnPlayerName = json.optString("currentTurnPlayerName", "")
             val latestNudgeDeviceId = json.optString("latestNudgeDeviceId", "").takeIf { it.isNotBlank() }
             val latestNudgeTimestamp = json.optLong("latestNudgeTimestamp", 0L)
 
-            // Devices
             val devicesList = mutableListOf<ConnectedDevice>()
             val devArray = json.optJSONArray("devices")
             if (devArray != null) {
                 for (i in 0 until devArray.length()) {
                     val d = devArray.getJSONObject(i)
-                    val role = try {
+                    val role = runCatching {
                         DeviceRole.valueOf(d.optString("role", DeviceRole.GUEST.name))
-                    } catch (e: Exception) {
-                        DeviceRole.GUEST
-                    }
+                    }.getOrDefault(DeviceRole.GUEST)
+                    val connStatus = runCatching {
+                        ParticipantConnectionStatus.valueOf(
+                            d.optString("connectionStatus", ParticipantConnectionStatus.CONNECTED.name)
+                        )
+                    }.getOrDefault(ParticipantConnectionStatus.CONNECTED)
                     devicesList.add(
                         ConnectedDevice(
                             id = d.optString("id", ""),
                             name = d.optString("name", "Jogador"),
                             role = role,
                             avatarEmoji = d.optString("avatarEmoji", "😃"),
-                            isReady = d.optBoolean("isReady", false)
+                            isReady = d.optBoolean("isReady", false),
+                            gender = d.optString("gender", "Não informado").ifBlank { "Não informado" },
+                            physicalPreference = d.optString("physicalPreference", ""),
+                            playerLevel = d.optInt("playerLevel", 1).coerceAtLeast(1),
+                            connectionStatus = connStatus
                         )
                     )
                 }
             }
 
-            // Reactions
             val reactionsList = mutableListOf<LiveReaction>()
             val reactArray = json.optJSONArray("activeReactions")
             if (reactArray != null) {
@@ -285,7 +504,6 @@ object RoomSyncProtocol {
                 }
             }
 
-            // Secret payload
             var secretPayload: SecretCardPayload? = null
             if (json.has("secretPayload") && !json.isNull("secretPayload")) {
                 val sObj = json.getJSONObject("secretPayload")
@@ -302,7 +520,6 @@ object RoomSyncProtocol {
                 )
             }
 
-            // Voting session
             var activeVotingSession: VotingSessionPayload? = null
             if (json.has("activeVotingSession") && !json.isNull("activeVotingSession")) {
                 val vObj = json.getJSONObject("activeVotingSession")
@@ -334,7 +551,6 @@ object RoomSyncProtocol {
                 )
             }
 
-            // Snapshot
             var snapshot = RoomSessionSnapshot()
             if (json.has("snapshot") && !json.isNull("snapshot")) {
                 val snapObj = json.getJSONObject("snapshot")
@@ -363,6 +579,7 @@ object RoomSyncProtocol {
 
             LocalRoomSession(
                 roomCode = roomCode,
+                roomInstanceId = roomInstanceId,
                 hostDeviceId = hostDeviceId,
                 roomState = roomState,
                 devices = devicesList,
@@ -376,8 +593,7 @@ object RoomSyncProtocol {
                 latestNudgeDeviceId = latestNudgeDeviceId,
                 latestNudgeTimestamp = latestNudgeTimestamp
             )
-        } catch (e: Exception) {
-            e.printStackTrace()
+        } catch (_: Exception) {
             null
         }
     }

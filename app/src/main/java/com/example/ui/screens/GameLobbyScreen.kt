@@ -207,8 +207,76 @@ fun GameLobbyScreen(
     var showSecretDispatcherModal by remember(canonicalGameId, lobbyNonce) { mutableStateOf(false) }
     var showCreateVoteModal by remember(canonicalGameId, lobbyNonce) { mutableStateOf(false) }
     var showHostDiagnosticsModal by remember(canonicalGameId, lobbyNonce) { mutableStateOf(false) }
+    var showCloseRoomConfirmationDialog by remember(canonicalGameId, lobbyNonce) { mutableStateOf(false) }
+    var pendingNavigateBackAfterClose by remember(canonicalGameId, lobbyNonce) { mutableStateOf(false) }
     val activeRoomState = LocalRoomSyncEngine.currentRoom.value
     val isHost = LocalRoomSyncEngine.isMyDeviceHost()
+
+    fun buildParticipantProfilesForLaunch(playerList: List<String>): List<com.example.domain.LobbyParticipantProfile> {
+        val hostProfile = com.example.domain.profile.PlayerProfileManager.playerProfile.value
+        val hostLevel = com.example.domain.profile.PlayerProfileManager.statistics.value.level.coerceAtLeast(1)
+        val roomDevices = activeRoomState?.devices.orEmpty()
+        if (roomDevices.isNotEmpty()) {
+            val profiles = mutableListOf<com.example.domain.LobbyParticipantProfile>()
+            val coveredNames = mutableSetOf<String>()
+            roomDevices.forEachIndexed { idx, device ->
+                val resolvedGender = if (device.role == com.example.ui.gameengine.DeviceRole.HOST &&
+                    (device.gender.isBlank() || device.gender.equals("Não informado", true))
+                ) {
+                    hostProfile?.gender ?: device.gender
+                } else {
+                    device.gender
+                }
+                profiles.add(
+                    com.example.domain.LobbyParticipantProfile(
+                        participantId = device.id,
+                        displayName = device.name.trim().ifBlank { "Jogador ${idx + 1}" },
+                        avatarId = device.avatarEmoji,
+                        gender = com.example.domain.InteractionPreferenceContract.normalizeGender(resolvedGender),
+                        interactionPreference = com.example.domain.InteractionPreferenceContract.normalize(device.physicalPreference),
+                        playerLevel = if (device.role == com.example.ui.gameengine.DeviceRole.HOST) hostLevel else device.playerLevel.coerceAtLeast(1),
+                        isReady = device.isReady,
+                        connectionStatus = device.connectionStatus.name
+                    )
+                )
+                coveredNames.add(device.name.trim().lowercase())
+            }
+            playerList.forEachIndexed { idx, name ->
+                val trimmed = name.trim()
+                if (trimmed.isNotEmpty() && coveredNames.add(trimmed.lowercase())) {
+                    profiles.add(
+                        com.example.domain.LobbyParticipantProfile(
+                            participantId = "local_${idx + 1}",
+                            displayName = trimmed,
+                            gender = "Não informado",
+                            interactionPreference = com.example.domain.InteractionPreferenceContract.UNSPECIFIED,
+                            playerLevel = 1,
+                            isReady = true,
+                            connectionStatus = "CONNECTED"
+                        )
+                    )
+                }
+            }
+            return profiles
+        }
+        return playerList.mapIndexed { idx, name ->
+            val trimmed = name.trim().ifBlank { "Jogador ${idx + 1}" }
+            val resolvedGender = if (idx == 0 && hostProfile != null && hostProfile.gender.isNotBlank()) {
+                hostProfile.gender
+            } else {
+                "Não informado"
+            }
+            com.example.domain.LobbyParticipantProfile(
+                participantId = "player_${idx + 1}",
+                displayName = trimmed,
+                gender = com.example.domain.InteractionPreferenceContract.normalizeGender(resolvedGender),
+                interactionPreference = com.example.domain.InteractionPreferenceContract.UNSPECIFIED,
+                playerLevel = if (idx == 0) hostLevel else 1,
+                isReady = true,
+                connectionStatus = "CONNECTED"
+            )
+        }
+    }
 
     fun dispatchMatchStart(playerList: List<String>) {
         val effectiveModeId = if (supportsModes) selectedModeIdState else null
@@ -227,6 +295,7 @@ fun GameLobbyScreen(
         val effectiveAllowSkip = capabilities.supportsAllowSkip && allowSkip
         val effectiveGroupVoting = capabilities.supportsGroupVoting && groupVoting
         val effectiveRandomOrder = capabilities.supportsRandomOrder && randomOrder
+        val structuredProfiles = buildParticipantProfilesForLaunch(playerList)
 
         val contract = com.example.domain.MatchNavigationContract(
             gameId = canonicalGameId,
@@ -234,6 +303,7 @@ fun GameLobbyScreen(
             packId = canonicalPackId,
             authorizedIntensity = selectedIntensity,
             participants = playerList,
+            participantProfiles = structuredProfiles,
             atmosphere = selectedAtmosphere,
             timeLimitSeconds = effectiveTimeLimitSeconds,
             penaltiesEnabled = effectivePenaltiesEnabled,
@@ -292,9 +362,9 @@ fun GameLobbyScreen(
         }
     }
 
-    // Auto-create room when entering Lobby if no room is active yet for Host
+    // Auto-create room only for connected modalities (never open LAN/Web sockets in single-phone Presencial mode)
     LaunchedEffect(selectedModality, enableAutoRoomCreation) {
-        if (enableAutoRoomCreation && LocalRoomSyncEngine.currentRoom.value == null) {
+        if (enableAutoRoomCreation && selectedModality != "Presencial" && LocalRoomSyncEngine.currentRoom.value == null) {
             LocalRoomSyncEngine.createRoom(
                 hostName = participants.firstOrNull() ?: "Anfitrião",
                 isTvMode = selectedModality == "Híbrido"
@@ -329,7 +399,17 @@ fun GameLobbyScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(
-                        onClick = onBack,
+                        onClick = {
+                            if (activeRoomState != null && isHost && !activeRoomState.roomState.isTerminal()) {
+                                pendingNavigateBackAfterClose = true
+                                showCloseRoomConfirmationDialog = true
+                            } else {
+                                if (activeRoomState != null) {
+                                    LocalRoomSyncEngine.leaveRoom()
+                                }
+                                onBack()
+                            }
+                        },
                         modifier = Modifier
                             .clip(CircleShape)
                             .background(VDColorPalette.DarkSlate)
@@ -1535,7 +1615,10 @@ fun GameLobbyScreen(
                                     }
 
                                     TextButton(
-                                        onClick = { LocalRoomSyncEngine.leaveRoom() },
+                                        onClick = {
+                                            pendingNavigateBackAfterClose = false
+                                            showCloseRoomConfirmationDialog = true
+                                        },
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                                     ) {
                                         Text("Encerrar Sala", color = VDColorPalette.VibrantRed, fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -1754,6 +1837,48 @@ fun GameLobbyScreen(
             if (com.example.BuildConfig.DEBUG && showHostDiagnosticsModal) {
                 HostDiagnosticsPanelDialog(
                     onDismiss = { showHostDiagnosticsModal = false }
+                )
+            }
+
+            if (showCloseRoomConfirmationDialog) {
+                AlertDialog(
+                    onDismissRequest = { showCloseRoomConfirmationDialog = false },
+                    title = {
+                        Text(
+                            text = "Encerrar sala conectada?",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 18.sp
+                        )
+                    },
+                    text = {
+                        Text(
+                            text = "Ao encerrar, todos os participantes conectados (Android e Safari/Web) serão desconectados desta sala.",
+                            color = VDColorPalette.SoftTextSlate,
+                            fontSize = 14.sp
+                        )
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                showCloseRoomConfirmationDialog = false
+                                LocalRoomSyncEngine.leaveRoom()
+                                if (pendingNavigateBackAfterClose) {
+                                    pendingNavigateBackAfterClose = false
+                                    onBack()
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = VDColorPalette.VibrantRed)
+                        ) {
+                            Text("Encerrar Sala", color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showCloseRoomConfirmationDialog = false }) {
+                            Text("Cancelar", color = Color.White)
+                        }
+                    },
+                    containerColor = Color(0xFF1A1228)
                 )
             }
 

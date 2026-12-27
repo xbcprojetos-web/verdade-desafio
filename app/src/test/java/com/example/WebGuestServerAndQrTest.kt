@@ -115,16 +115,29 @@ class WebGuestServerAndQrTest {
         val joinJson = JSONObject(joinRes.body?.string() ?: "{}")
         joinRes.close()
         val guestId = joinJson.getString("deviceId")
+        val guestToken = joinJson.getString("sessionToken")
         assertTrue("DeviceId web deve iniciar com WEB_", guestId.startsWith("WEB_"))
+        assertTrue("Token de sessão Bearer deve ser emitido no join", guestToken.length >= 24)
+
+        // Verify /api/state without Bearer token is rejected (401 Unauthorized)
+        val unauthStateRes = client.newCall(Request.Builder().url("$baseUrl/api/state").get().build()).execute()
+        assertEquals(401, unauthStateRes.code)
+        unauthStateRes.close()
 
         // Verify guest appears in Host LocalRoomSyncEngine
         val afterJoinRoom = LocalRoomSyncEngine.currentRoom.value!!
         assertEquals(2, afterJoinRoom.devices.size)
         assertTrue(afterJoinRoom.devices.any { it.id == guestId && it.name == "Ana iPhone" && !it.isReady })
 
-        // 4. POST /api/ready -> toggles ready state to true
-        val readyBody = JSONObject().put("deviceId", guestId).toString().toRequestBody(jsonType)
-        val readyRes = client.newCall(Request.Builder().url("$baseUrl/api/ready").post(readyBody).build()).execute()
+        // 4. POST /api/ready -> toggles ready state to true (with Bearer auth)
+        val readyBody = JSONObject().toString().toRequestBody(jsonType)
+        val readyRes = client.newCall(
+            Request.Builder()
+                .url("$baseUrl/api/ready")
+                .header("Authorization", "Bearer $guestToken")
+                .post(readyBody)
+                .build()
+        ).execute()
         assertEquals(200, readyRes.code)
         readyRes.close()
         assertTrue(LocalRoomSyncEngine.currentRoom.value!!.devices.first { it.id == guestId }.isReady)
@@ -137,7 +150,13 @@ class WebGuestServerAndQrTest {
             cardText = "Ana iPhone, revele qual foi sua maior loucura em uma festa!",
             timeLimitSeconds = 45
         )
-        val stateRes = client.newCall(Request.Builder().url("$baseUrl/api/state?deviceId=$guestId").get().build()).execute()
+        val stateRes = client.newCall(
+            Request.Builder()
+                .url("$baseUrl/api/state")
+                .header("Authorization", "Bearer $guestToken")
+                .get()
+                .build()
+        ).execute()
         assertEquals(200, stateRes.code)
         val stateJson = JSONObject(stateRes.body?.string() ?: "{}")
         stateRes.close()
@@ -147,12 +166,16 @@ class WebGuestServerAndQrTest {
 
         // 6. POST /api/reaction -> appears in Host reactions
         val reactBody = JSONObject()
-            .put("deviceId", guestId)
-            .put("senderName", "Ana iPhone")
             .put("emoji", "😂")
             .toString()
             .toRequestBody(jsonType)
-        val reactRes = client.newCall(Request.Builder().url("$baseUrl/api/reaction").post(reactBody).build()).execute()
+        val reactRes = client.newCall(
+            Request.Builder()
+                .url("$baseUrl/api/reaction")
+                .header("Authorization", "Bearer $guestToken")
+                .post(reactBody)
+                .build()
+        ).execute()
         assertEquals(200, reactRes.code)
         reactRes.close()
         assertTrue(LocalRoomSyncEngine.recentReactions.any { it.senderName == "Ana iPhone" && it.emoji == "😂" })
@@ -160,18 +183,29 @@ class WebGuestServerAndQrTest {
         // 7. POST /api/vote during Host voting session
         LocalRoomSyncEngine.startVotingSession("Quem paga a próxima rodada?", listOf("Ana iPhone", "Anfitrião Android"))
         val voteBody = JSONObject()
-            .put("deviceId", guestId)
             .put("chosenOption", "Anfitrião Android")
             .toString()
             .toRequestBody(jsonType)
-        val voteRes = client.newCall(Request.Builder().url("$baseUrl/api/vote").post(voteBody).build()).execute()
+        val voteRes = client.newCall(
+            Request.Builder()
+                .url("$baseUrl/api/vote")
+                .header("Authorization", "Bearer $guestToken")
+                .post(voteBody)
+                .build()
+        ).execute()
         assertEquals(200, voteRes.code)
         voteRes.close()
         assertEquals("Anfitrião Android", LocalRoomSyncEngine.currentRoom.value?.activeVotingSession?.votes?.get(guestId))
 
         // 8. POST /api/leave -> removes iPhone guest cleanly
-        val leaveBody = JSONObject().put("deviceId", guestId).toString().toRequestBody(jsonType)
-        val leaveRes = client.newCall(Request.Builder().url("$baseUrl/api/leave").post(leaveBody).build()).execute()
+        val leaveBody = JSONObject().toString().toRequestBody(jsonType)
+        val leaveRes = client.newCall(
+            Request.Builder()
+                .url("$baseUrl/api/leave")
+                .header("Authorization", "Bearer $guestToken")
+                .post(leaveBody)
+                .build()
+        ).execute()
         assertEquals(200, leaveRes.code)
         leaveRes.close()
         assertEquals(1, LocalRoomSyncEngine.currentRoom.value!!.devices.size)

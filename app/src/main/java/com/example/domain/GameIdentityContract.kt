@@ -56,8 +56,61 @@ enum class GameEngineTarget {
 }
 
 /**
+ * MICRO-SPRINT 2.3-B — Contrato explícito de preferência de interação física.
+ * Regra absoluta: ausência de preferência ([UNSPECIFIED]) NUNCA representa consentimento físico.
+ */
+object InteractionPreferenceContract {
+    const val ANY = "🟪"
+    const val WOMEN_ONLY = "🟦"
+    const val MEN_ONLY = "🟥"
+    const val NO_PHYSICAL_CONTACT = "⚪"
+    const val UNSPECIFIED = ""
+
+    val ALL_EXPLICIT = setOf(ANY, WOMEN_ONLY, MEN_ONLY, NO_PHYSICAL_CONTACT)
+
+    fun normalize(raw: String?): String {
+        val trimmed = raw?.trim().orEmpty()
+        return when (trimmed.lowercase()) {
+            ANY, "todos", "ambos", "qualquer", "any" -> ANY
+            WOMEN_ONLY, "mulheres", "so_mulheres", "só mulheres", "feminino", "women_only" -> WOMEN_ONLY
+            MEN_ONLY, "homens", "so_homens", "só homens", "masculino", "men_only" -> MEN_ONLY
+            NO_PHYSICAL_CONTACT, "sem_contato", "sem contato", "nenhum", "no_contact" -> NO_PHYSICAL_CONTACT
+            else -> UNSPECIFIED
+        }
+    }
+
+    fun isExplicitlySpecified(raw: String?): Boolean = normalize(raw) in ALL_EXPLICIT
+
+    fun normalizeGender(raw: String?): String {
+        val trimmed = raw?.trim().orEmpty()
+        return when (trimmed.lowercase()) {
+            "masculino", "homem", "m", "male" -> "Masculino"
+            "feminino", "mulher", "f", "female" -> "Feminino"
+            "outro", "outros", "nao-binario", "não-binário", "other" -> "Outro"
+            else -> "Não informado"
+        }
+    }
+}
+
+/**
+ * Perfil estruturado de participante no Lobby / Sala conectada (Micro-Sprint 2.3-B).
+ * Preserva identidade estável ([participantId]), gênero declarado e preferência individual.
+ */
+data class LobbyParticipantProfile(
+    val participantId: String,
+    val displayName: String,
+    val avatarId: String = "🔥",
+    val gender: String = "Não informado",
+    val interactionPreference: String = InteractionPreferenceContract.UNSPECIFIED,
+    val playerLevel: Int = 1,
+    val isReady: Boolean = true,
+    val connectionStatus: String = "CONNECTED"
+)
+
+/**
  * Contrato explícito de navegação e inicialização de partida.
  * Nunca utiliza nomes de exibição como identificadores internos.
+ * Mantém retrocompatibilidade integral com [participants] enquanto carrega [participantProfiles].
  */
 data class MatchNavigationContract(
     val gameId: String,
@@ -65,6 +118,7 @@ data class MatchNavigationContract(
     val packId: String = CanonicalPackId.CLASSICO,
     val authorizedIntensity: Int = 3,
     val participants: List<String> = emptyList(),
+    val participantProfiles: List<LobbyParticipantProfile> = emptyList(),
     val atmosphere: String = "🎉 Festa",
     val timeLimitSeconds: Int = 60,
     val penaltiesEnabled: Boolean = true,
@@ -466,20 +520,49 @@ object GameIdentityContract {
         val canonicalPack = normalizePackId(contract.packId, canonicalGame, canonicalMode)
         val capabilities = capabilitiesFor(canonicalGame)
 
-        val participantNames = contract.participants
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .ifEmpty { listOf("Jogador 1", "Jogador 2") }
+        val players: List<PlayerConfig> = if (contract.participantProfiles.isNotEmpty()) {
+            val seenIds = mutableSetOf<String>()
+            contract.participantProfiles.mapIndexed { idx, profile ->
+                val rawId = profile.participantId.trim()
+                val safeId = if (rawId.isNotBlank() && seenIds.add(rawId)) {
+                    rawId
+                } else {
+                    var fallbackIdx = idx + 1
+                    var candidate = "player_$fallbackIdx"
+                    while (!seenIds.add(candidate)) {
+                        fallbackIdx++
+                        candidate = "player_$fallbackIdx"
+                    }
+                    candidate
+                }
+                val safeName = profile.displayName.trim().ifBlank { "Jogador ${idx + 1}" }
+                PlayerConfig(
+                    id = safeId,
+                    name = safeName,
+                    nickname = safeName,
+                    gender = InteractionPreferenceContract.normalizeGender(profile.gender),
+                    avatarColor = avatarPalette[idx % avatarPalette.size],
+                    physicalPreference = InteractionPreferenceContract.normalize(profile.interactionPreference),
+                    playerLevel = if (profile.playerLevel > 1) profile.playerLevel else if (idx == 0) hostLevel else 1
+                )
+            }
+        } else {
+            val participantNames = contract.participants
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .ifEmpty { listOf("Jogador 1", "Jogador 2") }
 
-        val players = participantNames.mapIndexed { idx, name ->
-            PlayerConfig(
-                id = "player_${idx + 1}",
-                name = name,
-                nickname = name,
-                gender = if (idx % 2 == 0) "Masculino" else "Feminino",
-                avatarColor = avatarPalette[idx % avatarPalette.size],
-                playerLevel = if (idx == 0) hostLevel else 1
-            )
+            participantNames.mapIndexed { idx, name ->
+                PlayerConfig(
+                    id = "player_${idx + 1}",
+                    name = name,
+                    nickname = name,
+                    gender = "Não informado",
+                    avatarColor = avatarPalette[idx % avatarPalette.size],
+                    physicalPreference = InteractionPreferenceContract.UNSPECIFIED,
+                    playerLevel = if (idx == 0) hostLevel else 1
+                )
+            }
         }
 
         val effectiveRandomOrder = capabilities.supportsRandomOrder && contract.randomOrder
@@ -552,17 +635,25 @@ object GameIdentityContract {
             activePackIds = session.config.activePackIds
         )
         val packId = normalizePackId(session.config.activePackIds.firstOrNull(), canonicalGame, canonicalMode)
-        val canonicalIdByOriginalId = session.config.players
-            .mapIndexed { idx, player -> player.id to "player_${idx + 1}" }
-            .toMap()
-        val preservedOrder = session.config.orderedPlayers()
-            .mapNotNull { player -> canonicalIdByOriginalId[player.id] }
+        val preservedOrder = session.config.orderedPlayers().map { it.id }
+        val profiles = session.config.players.map { player ->
+            LobbyParticipantProfile(
+                participantId = player.id,
+                displayName = player.nickname.ifBlank { player.name },
+                gender = InteractionPreferenceContract.normalizeGender(player.gender),
+                interactionPreference = InteractionPreferenceContract.normalize(player.physicalPreference),
+                playerLevel = player.playerLevel.coerceAtLeast(1),
+                isReady = true,
+                connectionStatus = "CONNECTED"
+            )
+        }
         return MatchNavigationContract(
             gameId = canonicalGame,
             modeId = canonicalMode,
             packId = packId,
             authorizedIntensity = session.config.baseIntensity,
             participants = session.config.players.map { it.nickname.ifBlank { it.name } },
+            participantProfiles = profiles,
             atmosphere = session.config.sessionProfile,
             timeLimitSeconds = session.config.timeLimitSeconds,
             penaltiesEnabled = session.config.penaltiesEnabled,

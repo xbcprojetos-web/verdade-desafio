@@ -3,7 +3,12 @@ package com.example.network
 /**
  * Self-contained mobile-first HTML5/CSS/JS Web App served directly from the Android Host device
  * to iPhone (Safari), iPad, and any browser on the same local Wi-Fi network.
- * Works 100% offline with zero external CDN dependencies.
+ * Micro-Sprint 2.3-B Security & Lifecycle Hardening:
+ * - Holds Bearer sessionToken strictly in JS memory (never localStorage/sessionStorage).
+ * - Sends Authorization: Bearer <token> on /api/state and all protected POST endpoints.
+ * - Uses AbortController (3500ms timeout), single-flight polling guard, and max 5 consecutive failures.
+ * - Detects HTTP 410/401/403, roomState === 'ENDED', and self-removal; stops polling and wipes private UI state.
+ * - Lets each guest declare and update their own gender and physical interaction preference (default: unspecified / no implicit consent).
  */
 object WebGuestHtmlPage {
 
@@ -60,6 +65,7 @@ object WebGuestHtmlPage {
   }
   .pill.live { background: rgba(0,230,118,0.16); color: var(--green); border-color: rgba(0,230,118,0.45); }
   .pill.warn { background: rgba(255,179,0,0.16); color: var(--amber); border-color: rgba(255,179,0,0.45); }
+  .pill.closed { background: rgba(255,45,85,0.2); color: #FF6B8A; border-color: rgba(255,45,85,0.5); }
   .card {
     background: var(--card); border: 1px solid var(--border);
     border-radius: 20px; padding: 18px;
@@ -87,12 +93,12 @@ object WebGuestHtmlPage {
   h2 { margin: 0 0 10px; font-size: 14px; font-weight: 800; color: var(--cyan); text-transform: uppercase; letter-spacing: 0.8px; }
   p.sub { margin: 0; font-size: 13px; color: var(--muted); line-height: 1.45; }
   label { display: block; font-size: 12px; font-weight: 700; color: var(--muted); margin: 12px 0 6px; }
-  input {
-    width: 100%; padding: 14px 16px; border-radius: 14px;
-    border: 1.5px solid rgba(255,255,255,0.2); background: rgba(0,0,0,0.45);
-    color: #fff; font-size: 16px; font-weight: 600; outline: none;
+  input, select {
+    width: 100%; padding: 13px 15px; border-radius: 14px;
+    border: 1.5px solid rgba(255,255,255,0.2); background: rgba(0,0,0,0.55);
+    color: #fff; font-size: 15px; font-weight: 600; outline: none;
   }
-  input:focus { border-color: var(--cyan); }
+  input:focus, select:focus { border-color: var(--cyan); }
   .avatars { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin-top: 6px; }
   .avatar-btn {
     height: 48px; border-radius: 14px; border: 1.5px solid rgba(255,255,255,0.12);
@@ -112,7 +118,6 @@ object WebGuestHtmlPage {
   .btn-primary { background: linear-gradient(135deg, var(--crimson), var(--purple)); color: #fff; box-shadow: 0 8px 22px rgba(255,45,85,0.35); }
   .btn-cyan { background: var(--cyan); color: #050814; }
   .btn-green { background: var(--green); color: #04130A; }
-  .btn-amber { background: rgba(255,179,0,0.18); color: var(--amber); border: 1.5px solid var(--amber); }
   .btn-ghost { background: rgba(255,255,255,0.08); color: #fff; border: 1px solid var(--border); min-height: 44px; font-size: 13px; }
   .btn-danger { background: rgba(255,45,85,0.16); color: #FF6B8A; border: 1px solid rgba(255,45,85,0.45); min-height: 44px; font-size: 13px; }
   .meta-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
@@ -202,6 +207,23 @@ object WebGuestHtmlPage {
     <label for="nameInput">Seu Apelido no Jogo</label>
     <input id="nameInput" type="text" maxlength="22" placeholder="Digite seu nome..." autocomplete="off" />
 
+    <label for="genderSelect">Seu Gênero</label>
+    <select id="genderSelect">
+      <option value="Não informado">Prefiro não informar</option>
+      <option value="Feminino">Feminino</option>
+      <option value="Masculino">Masculino</option>
+      <option value="Outro">Outro</option>
+    </select>
+
+    <label for="prefSelect">Preferência de Interação Física (privada)</label>
+    <select id="prefSelect">
+      <option value="">Não informado (sem contato físico)</option>
+      <option value="⚪">⚪ Sem contato físico</option>
+      <option value="🟦">🟦 Apenas mulheres</option>
+      <option value="🟥">🟥 Apenas homens</option>
+      <option value="🟪">🟪 Qualquer participante</option>
+    </select>
+
     <label>Escolha seu Avatar</label>
     <div id="avatarGrid" class="avatars"></div>
 
@@ -265,6 +287,27 @@ object WebGuestHtmlPage {
       </div>
     </div>
 
+    <!-- PERSONAL PREFERENCES (ONLY EDITABLE BY SELF) -->
+    <div class="card">
+      <h2>🛡️ Suas Preferências (Privadas)</h2>
+      <p class="sub">Somente você pode alterar suas preferências. Mudanças valem na próxima seleção de carta.</p>
+      <label for="roomGenderSelect">Gênero</label>
+      <select id="roomGenderSelect" onchange="updateMyProfile()">
+        <option value="Não informado">Prefiro não informar</option>
+        <option value="Feminino">Feminino</option>
+        <option value="Masculino">Masculino</option>
+        <option value="Outro">Outro</option>
+      </select>
+      <label for="roomPrefSelect">Interação Física</label>
+      <select id="roomPrefSelect" onchange="updateMyProfile()">
+        <option value="">Não informado (sem contato físico)</option>
+        <option value="⚪">⚪ Sem contato físico</option>
+        <option value="🟦">🟦 Apenas mulheres</option>
+        <option value="🟥">🟥 Apenas homens</option>
+        <option value="🟪">🟪 Qualquer participante</option>
+      </select>
+    </div>
+
     <!-- LIVE REACTIONS -->
     <div class="card">
       <h2>⚡ Reações ao Vivo na Tela do Jogo</h2>
@@ -292,11 +335,22 @@ object WebGuestHtmlPage {
 
 <script>
 const AVATARS = ['😎','🔥','👑','😈','💃','🕺','🥂','🎯','🦊','💖'];
+const MAX_CONSECUTIVE_FAILURES = 5;
+const FETCH_TIMEOUT_MS = 3500;
+
 let selectedAvatar = AVATARS[0];
-let myDeviceId = sessionStorage.getItem('vd_device_id') || '';
-let myName = sessionStorage.getItem('vd_name') || '';
-let myRoomPin = sessionStorage.getItem('vd_pin') || '';
+// Session credentials stay strictly in ephemeral JS memory variables only
+let myDeviceId = '';
+let mySessionToken = '';
+let myName = '';
+let myRoomPin = '';
+let myGender = 'Não informado';
+let myPhysicalPreference = '';
+
 let pollTimer = null;
+let isFetchingState = false;
+let activeFetchController = null;
+let consecutiveFailures = 0;
 let lastNudgeTs = 0;
 let activeSecretId = '';
 
@@ -304,7 +358,6 @@ function init() {
   const params = new URLSearchParams(window.location.search);
   const urlPin = params.get('pin');
   if (urlPin) document.getElementById('pinInput').value = urlPin.trim();
-  if (myName) document.getElementById('nameInput').value = myName;
 
   const grid = document.getElementById('avatarGrid');
   AVATARS.forEach((emo, idx) => {
@@ -319,10 +372,6 @@ function init() {
     };
     grid.appendChild(b);
   });
-
-  if (myDeviceId && myName && myRoomPin) {
-    enterRoomView();
-  }
 }
 
 function showToast(msg) {
@@ -339,20 +388,93 @@ function showJoinError(msg) {
   el.style.display = 'block';
 }
 
-async function apiPost(path, body) {
-  const res = await fetch(path, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body)
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || ('Erro HTTP ' + res.status));
-  return data;
+function authHeaders() {
+  const h = { 'Content-Type': 'application/json' };
+  if (mySessionToken) {
+    h['Authorization'] = 'Bearer ' + mySessionToken;
+  }
+  return h;
+}
+
+async function apiPost(path, body, requireAuth) {
+  if (requireAuth && !mySessionToken) {
+    throw new Error('Sessão encerrada ou expirada.');
+  }
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  try {
+    const res = await fetch(path, {
+      method: 'POST',
+      headers: authHeaders(),
+      body: JSON.stringify(body),
+      signal: controller.signal
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 410 || data.roomState === 'ENDED') {
+      terminateLocalSession('Sala encerrada pelo Anfitrião.');
+      throw new Error(data.error || 'Sala encerrada.');
+    }
+    if (res.status === 401 && requireAuth) {
+      terminateLocalSession('Sua sessão expirou ou foi desconectada.');
+      throw new Error(data.error || 'Sessão expirada.');
+    }
+    if (!res.ok) throw new Error(data.error || ('Erro HTTP ' + res.status));
+    return data;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+function stopPolling() {
+  if (pollTimer) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+  if (activeFetchController) {
+    try { activeFetchController.abort(); } catch (e) {}
+    activeFetchController = null;
+  }
+  isFetchingState = false;
+}
+
+function wipePrivateUiState() {
+  activeSecretId = '';
+  document.getElementById('secretTitle').textContent = '';
+  document.getElementById('secretBody').textContent = '';
+  document.getElementById('secretCardBox').classList.add('hidden');
+  document.getElementById('liveCardText').textContent = '';
+  document.getElementById('gameCardBox').classList.add('hidden');
+  document.getElementById('voteOptions').innerHTML = '';
+  document.getElementById('votingBox').classList.add('hidden');
+  document.getElementById('playersList').innerHTML = '';
+  document.getElementById('reactionFeed').innerHTML = '';
+  document.getElementById('countdownOverlay').style.display = 'none';
+}
+
+function terminateLocalSession(reason) {
+  stopPolling();
+  mySessionToken = '';
+  myDeviceId = '';
+  myRoomPin = '';
+  consecutiveFailures = 0;
+  wipePrivateUiState();
+
+  const pill = document.getElementById('connPill');
+  pill.textContent = 'Desconectado';
+  pill.className = 'pill closed';
+
+  document.getElementById('roomView').classList.add('hidden');
+  document.getElementById('joinView').classList.remove('hidden');
+  if (reason) {
+    showJoinError(reason);
+  }
 }
 
 async function joinRoom() {
   const pin = document.getElementById('pinInput').value.trim();
   const name = document.getElementById('nameInput').value.trim();
+  const gender = document.getElementById('genderSelect').value;
+  const physicalPreference = document.getElementById('prefSelect').value;
   document.getElementById('joinError').style.display = 'none';
 
   if (!pin || pin.length < 4) { showJoinError('Informe o PIN de 4 dígitos exibido na tela do Anfitrião.'); return; }
@@ -367,14 +489,20 @@ async function joinRoom() {
       pin: pin,
       name: name,
       avatar: selectedAvatar,
-      deviceId: myDeviceId || undefined
-    });
+      gender: gender,
+      physicalPreference: physicalPreference
+    }, false);
     myDeviceId = data.deviceId;
+    mySessionToken = data.sessionToken;
     myName = name;
     myRoomPin = data.roomCode || pin;
-    sessionStorage.setItem('vd_device_id', myDeviceId);
-    sessionStorage.setItem('vd_name', myName);
-    sessionStorage.setItem('vd_pin', myRoomPin);
+    myGender = gender;
+    myPhysicalPreference = physicalPreference;
+    consecutiveFailures = 0;
+
+    document.getElementById('roomGenderSelect').value = myGender;
+    document.getElementById('roomPrefSelect').value = myPhysicalPreference;
+
     enterRoomView();
     showToast('✅ Conectado à sala #' + myRoomPin + '!');
   } catch (e) {
@@ -388,24 +516,69 @@ async function joinRoom() {
 function enterRoomView() {
   document.getElementById('joinView').classList.add('hidden');
   document.getElementById('roomView').classList.remove('hidden');
+  stopPolling();
   fetchState();
-  clearInterval(pollTimer);
   pollTimer = setInterval(fetchState, 1000);
 }
 
 async function fetchState() {
+  if (!mySessionToken || isFetchingState) return;
+  isFetchingState = true;
+  const controller = new AbortController();
+  activeFetchController = controller;
+  const timeoutId = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+
   try {
-    const res = await fetch('/api/state?deviceId=' + encodeURIComponent(myDeviceId), { cache: 'no-store' });
-    if (!res.ok) throw new Error('offline');
+    const res = await fetch('/api/state', {
+      cache: 'no-store',
+      headers: { 'Authorization': 'Bearer ' + mySessionToken },
+      signal: controller.signal
+    });
+
+    if (res.status === 410) {
+      terminateLocalSession('A sala foi encerrada pelo Anfitrião.');
+      return;
+    }
+    if (res.status === 401 || res.status === 403) {
+      terminateLocalSession('Sessão encerrada ou você foi removido da sala.');
+      return;
+    }
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+
     const session = await res.json();
+    consecutiveFailures = 0;
+
+    if (!session || session.roomState === 'ENDED' || session.roomState === 'HOST_TIMEOUT') {
+      terminateLocalSession('A sala foi encerrada pelo Anfitrião.');
+      return;
+    }
+
+    const devices = session.devices || [];
+    if (!devices.some(d => d.id === myDeviceId)) {
+      terminateLocalSession('Você foi desconectado da sala.');
+      return;
+    }
+
     const pill = document.getElementById('connPill');
     pill.textContent = '● Conectado';
     pill.className = 'pill live';
     renderSession(session);
   } catch (e) {
+    if (!mySessionToken) return;
+    consecutiveFailures++;
     const pill = document.getElementById('connPill');
-    pill.textContent = 'Reconectando...';
+    if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+      terminateLocalSession('Conexão perdida com o Anfitrião. A sala foi encerrada ou o sinal caiu.');
+      return;
+    }
+    pill.textContent = 'Conexão instável (' + consecutiveFailures + '/' + MAX_CONSECUTIVE_FAILURES + ')...';
     pill.className = 'pill warn';
+  } finally {
+    clearTimeout(timeoutId);
+    if (activeFetchController === controller) {
+      activeFetchController = null;
+    }
+    isFetchingState = false;
   }
 }
 
@@ -413,13 +586,22 @@ function renderSession(s) {
   if (!s || !s.roomCode) return;
   document.getElementById('roomPinLabel').textContent = '#' + s.roomCode;
 
+  if (s.myProfile) {
+    myName = s.myProfile.name || myName;
+    if (s.myProfile.gender !== undefined) {
+      document.getElementById('roomGenderSelect').value = s.myProfile.gender || 'Não informado';
+    }
+    if (s.myProfile.physicalPreference !== undefined) {
+      document.getElementById('roomPrefSelect').value = s.myProfile.physicalPreference || '';
+    }
+  }
+
   const snap = s.snapshot || {};
   document.getElementById('metaPack').textContent = snap.selectedPack || '🎲 Clássico';
   document.getElementById('metaIntensity').textContent = '⭐ Nível ' + (snap.intensityLevel || 3);
   document.getElementById('metaAtmos').textContent = snap.atmosphereTheme || '🎉 Festa';
   document.getElementById('metaTimer').textContent = (snap.timeLimitSeconds > 0 ? ('⏱️ ' + snap.timeLimitSeconds + 's') : '♾️ Livre');
 
-  // Countdown overlay
   const cd = snap.countdownSeconds || 0;
   const cdEl = document.getElementById('countdownOverlay');
   if (cd > 0) {
@@ -429,7 +611,6 @@ function renderSession(s) {
     cdEl.style.display = 'none';
   }
 
-  // Nudge toast
   if (s.latestNudgeTimestamp && s.latestNudgeTimestamp > lastNudgeTs) {
     if (lastNudgeTs !== 0 && (!s.latestNudgeDeviceId || s.latestNudgeDeviceId === myDeviceId)) {
       showToast('🔔 O Anfitrião pediu para você confirmar PRONTO!');
@@ -438,9 +619,11 @@ function renderSession(s) {
     lastNudgeTs = s.latestNudgeTimestamp;
   }
 
-  // Room state & Game Card
   const inGame = s.roomState === 'GAME_IN_PROGRESS';
-  document.getElementById('roomStateLabel').textContent = inGame ? 'Partida ao Vivo 🔥' : 'Sala de Espera';
+  const readyToStart = s.roomState === 'READY_TO_START';
+  document.getElementById('roomStateLabel').textContent = inGame
+    ? 'Partida ao Vivo 🔥'
+    : (readyToStart ? 'Todos Prontos ✅' : 'Sala de Espera');
   document.getElementById('readyBtnWrap').classList.toggle('hidden', inGame);
   const gameBox = document.getElementById('gameCardBox');
   gameBox.classList.toggle('hidden', !inGame);
@@ -458,7 +641,6 @@ function renderSession(s) {
         : 'Aguardando o Anfitrião sortear a próxima carta de Verdade ou Desafio...';
   }
 
-  // Players list & my ready state
   const devices = s.devices || [];
   document.getElementById('playerCount').textContent = devices.length;
   const listEl = document.getElementById('playersList');
@@ -499,7 +681,6 @@ function renderSession(s) {
     readyBtn.textContent = 'Confirmar: ESTOU PRONTO ✅';
   }
 
-  // Reactions feed
   const feed = document.getElementById('reactionFeed');
   feed.innerHTML = '';
   (s.activeReactions || []).slice(0, 6).forEach(r => {
@@ -509,7 +690,7 @@ function renderSession(s) {
     feed.appendChild(chip);
   });
 
-  // Voting session
+  // Voting session (respects server-side hidden open votes)
   const vBox = document.getElementById('votingBox');
   const vs = s.activeVotingSession;
   if (vs && vs.question) {
@@ -517,9 +698,8 @@ function renderSession(s) {
     document.getElementById('voteQuestion').textContent = vs.question;
     const optsEl = document.getElementById('voteOptions');
     optsEl.innerHTML = '';
-    const myVote = (vs.votes || {})[myDeviceId] || '';
-    const tally = {};
-    Object.values(vs.votes || {}).forEach(v => { tally[v] = (tally[v] || 0) + 1; });
+    const myVote = vs.myVote || ((vs.votes || {})[myDeviceId] || '');
+    const tally = vs.isClosed ? (vs.optionTally || {}) : {};
 
     (vs.options || []).forEach(opt => {
       const b = document.createElement('button');
@@ -528,7 +708,7 @@ function renderSession(s) {
       const lbl = document.createElement('span');
       lbl.textContent = opt;
       const cnt = document.createElement('span');
-      cnt.textContent = (tally[opt] || 0) + ' voto(s)';
+      cnt.textContent = vs.isClosed ? ((tally[opt] || 0) + ' voto(s)') : (myVote === opt ? 'Seu voto' : '');
       cnt.style.fontSize = '12px';
       cnt.style.color = '#00E5FF';
       b.appendChild(lbl);
@@ -538,34 +718,47 @@ function renderSession(s) {
     });
     document.getElementById('voteResult').textContent = vs.isClosed && vs.winningOption
       ? ('🏆 Vencedor: ' + vs.winningOption)
-      : (myVote ? ('✅ Seu voto: ' + myVote) : 'Toque em uma opção para votar');
+      : (myVote ? ('✅ Seu voto: ' + myVote + ' • ' + (vs.totalVotes || 1) + ' voto(s) no total') : 'Toque em uma opção para votar');
   } else {
     vBox.classList.add('hidden');
   }
 
-  // Secret card targeted at me (or revealed to room)
+  // Secret card: already filtered server-side for the authenticated viewer
   const secretBox = document.getElementById('secretCardBox');
   const sp = s.secretPayload;
-  if (sp && !sp.isCompleted && (sp.targetPlayerId === myDeviceId || sp.targetPlayerName.toLowerCase() === myName.toLowerCase() || sp.isRevealed)) {
+  if (sp && !sp.isCompleted && (sp.targetPlayerId === myDeviceId || sp.isRevealed)) {
     activeSecretId = sp.cardId;
     document.getElementById('secretTitle').textContent = sp.title || 'Missão Secreta';
     document.getElementById('secretBody').textContent = sp.challengeText || '';
     secretBox.classList.remove('hidden');
   } else {
+    activeSecretId = '';
     secretBox.classList.add('hidden');
   }
 }
 
 async function toggleReady() {
   try {
-    await apiPost('/api/ready', { deviceId: myDeviceId });
+    await apiPost('/api/ready', {}, true);
     fetchState();
   } catch (e) { showToast('Erro ao atualizar status.'); }
 }
 
+async function updateMyProfile() {
+  const gender = document.getElementById('roomGenderSelect').value;
+  const physicalPreference = document.getElementById('roomPrefSelect').value;
+  try {
+    await apiPost('/api/profile', { gender: gender, physicalPreference: physicalPreference }, true);
+    myGender = gender;
+    myPhysicalPreference = physicalPreference;
+    showToast('🛡️ Preferências atualizadas para a próxima rodada.');
+    fetchState();
+  } catch (e) { showToast('Não foi possível atualizar suas preferências.'); }
+}
+
 async function sendReaction(emoji) {
   try {
-    await apiPost('/api/reaction', { deviceId: myDeviceId, senderName: myName, emoji: emoji });
+    await apiPost('/api/reaction', { emoji: emoji }, true);
     showToast('Reação enviada ' + emoji);
     fetchState();
   } catch (e) { showToast('Sem conexão com o Anfitrião.'); }
@@ -573,7 +766,7 @@ async function sendReaction(emoji) {
 
 async function castVote(opt) {
   try {
-    await apiPost('/api/vote', { deviceId: myDeviceId, chosenOption: opt });
+    await apiPost('/api/vote', { chosenOption: opt }, true);
     showToast('🗳️ Voto registrado!');
     fetchState();
   } catch (e) { showToast('Erro ao votar.'); }
@@ -582,29 +775,24 @@ async function castVote(opt) {
 async function completeSecret() {
   if (!activeSecretId) return;
   try {
-    await apiPost('/api/secret/complete', { deviceId: myDeviceId, cardId: activeSecretId });
+    await apiPost('/api/secret/complete', { cardId: activeSecretId }, true);
     showToast('✅ Missão secreta concluída!');
     fetchState();
-  } catch (e) {}
+  } catch (e) { showToast('Operação não autorizada.'); }
 }
 
 async function revealSecret() {
   if (!activeSecretId) return;
   try {
-    await apiPost('/api/secret/reveal', { deviceId: myDeviceId, cardId: activeSecretId });
+    await apiPost('/api/secret/reveal', { cardId: activeSecretId }, true);
     showToast('📢 Carta secreta revelada para a sala!');
     fetchState();
-  } catch (e) {}
+  } catch (e) { showToast('Operação não autorizada.'); }
 }
 
 async function leaveRoom() {
-  clearInterval(pollTimer);
-  try { await apiPost('/api/leave', { deviceId: myDeviceId }); } catch (e) {}
-  sessionStorage.removeItem('vd_device_id');
-  sessionStorage.removeItem('vd_pin');
-  myDeviceId = '';
-  document.getElementById('roomView').classList.add('hidden');
-  document.getElementById('joinView').classList.remove('hidden');
+  try { await apiPost('/api/leave', {}, true); } catch (e) {}
+  terminateLocalSession('');
 }
 
 init();

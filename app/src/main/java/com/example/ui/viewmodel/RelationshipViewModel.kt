@@ -519,6 +519,11 @@ class RelationshipViewModel(application: Application) : AndroidViewModel(applica
     override fun onCleared() {
         super.onCleared()
         isCleared = true
+        runCatching {
+            if (com.example.ui.gameengine.LocalRoomSyncEngine.currentRoom.value != null) {
+                com.example.ui.gameengine.LocalRoomSyncEngine.leaveRoom()
+            }
+        }
         val scopeJob = viewModelScope.coroutineContext[kotlinx.coroutines.Job]
         val closeDb = {
             try {

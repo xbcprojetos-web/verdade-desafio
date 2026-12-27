@@ -4,6 +4,9 @@ import android.util.Log
 import com.example.ui.gameengine.ConnectedDevice
 import com.example.ui.gameengine.DeviceRole
 import com.example.ui.gameengine.LocalRoomSession
+import com.example.ui.gameengine.ParticipantConnectionStatus
+import com.example.ui.gameengine.RoomAuthRegistry
+import com.example.ui.gameengine.RoomState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -17,20 +20,48 @@ import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.io.PrintWriter
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Host TCP Server for local network room sessions.
- * Manages guest socket connections, handshake, heartbeats, and live session synchronization.
+ * Micro-Sprint 2.3-B: enforces server-assigned identities, SecureRandom session tokens,
+ * PIN brute-force rate limiting, role authorization, viewer-scoped session projection,
+ * and deterministic ROOM_CLOSED / KICKED notifications.
  */
 class HostServer(
     private val preferredPort: Int = RoomSyncProtocol.DEFAULT_PORT,
+    private val authRegistry: RoomAuthRegistry = RoomAuthRegistry(),
+    private val heartbeatIntervalMs: Long = DEFAULT_HEARTBEAT_INTERVAL_MS,
+    private val clientTimeoutMs: Long = DEFAULT_CLIENT_TIMEOUT_MS,
     private val onClientMessageReceived: (RoomSyncProtocol.NetMessage) -> Unit,
     private val onGuestConnected: (ConnectedDevice) -> Unit,
     private val onGuestDisconnected: (String) -> Unit
 ) {
+
+    companion object {
+        const val DEFAULT_HEARTBEAT_INTERVAL_MS = 5_000L
+        const val DEFAULT_CLIENT_TIMEOUT_MS = 18_000L
+        private const val MAX_LINE_LENGTH = 16_384
+
+        private val HOST_ONLY_MESSAGE_TYPES = setOf(
+            RoomSyncProtocol.MessageType.UPDATE_LOBBY_CONFIG,
+            RoomSyncProtocol.MessageType.START_COUNTDOWN,
+            RoomSyncProtocol.MessageType.UPDATE_ROUND,
+            RoomSyncProtocol.MessageType.NUDGE,
+            RoomSyncProtocol.MessageType.START_VOTING,
+            RoomSyncProtocol.MessageType.CLOSE_VOTING,
+            RoomSyncProtocol.MessageType.CLEAR_VOTING,
+            RoomSyncProtocol.MessageType.DISPATCH_SECRET_CARD,
+            RoomSyncProtocol.MessageType.CLEAR_SECRET,
+            RoomSyncProtocol.MessageType.START_GAME,
+            RoomSyncProtocol.MessageType.ROOM_CLOSED,
+            RoomSyncProtocol.MessageType.KICKED
+        )
+    }
 
     private val TAG = "HostServer"
     private var serverSocket: ServerSocket? = null
@@ -45,42 +76,64 @@ class HostServer(
     var isRunning: Boolean = false
         private set
 
-    // Connected socket workers mapped by guest device ID
+    @Volatile
+    private var activeRoomCode: String = ""
+
+    @Volatile
+    private var activeRoomInstanceId: String = ""
+
+    @Volatile
+    private var isRoomEnded: Boolean = false
+
+    // Connected socket workers mapped by server-assigned guest device ID
     private val connectedClients = ConcurrentHashMap<String, ClientHandler>()
 
-    fun start(roomCode: String): Int {
-        if (isRunning) return activePort
+    fun start(roomCode: String, roomInstanceId: String = "room_$roomCode"): Int {
+        if (isRunning) {
+            activeRoomCode = roomCode
+            activeRoomInstanceId = roomInstanceId
+            isRoomEnded = false
+            return activePort
+        }
         if (!scope.isActive) {
             scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
         }
+
+        activeRoomCode = roomCode
+        activeRoomInstanceId = roomInstanceId
+        isRoomEnded = false
 
         try {
             var portToTry = preferredPort
             var socketCreated = false
             while (!socketCreated && portToTry < preferredPort + 10) {
                 try {
-                    serverSocket = ServerSocket(portToTry)
+                    val candidate = ServerSocket()
+                    candidate.reuseAddress = true
+                    candidate.bind(InetSocketAddress(portToTry))
+                    serverSocket = candidate
                     activePort = portToTry
                     socketCreated = true
-                } catch (e: Exception) {
+                } catch (_: Exception) {
                     portToTry++
                 }
             }
 
             if (serverSocket == null) {
-                serverSocket = ServerSocket(0)
-                activePort = serverSocket!!.localPort
+                val ephemeral = ServerSocket()
+                ephemeral.reuseAddress = true
+                ephemeral.bind(InetSocketAddress(0))
+                serverSocket = ephemeral
+                activePort = ephemeral.localPort
             }
 
             isRunning = true
-            Log.d(TAG, "HostServer started successfully on port $activePort for room #$roomCode")
+            Log.d(TAG, "HostServer started on port $activePort for room #$roomCode")
 
-            // Listener job
             serverJob = scope.launch {
-                listenForClients(roomCode)
+                listenForClients(roomCode, roomInstanceId)
             }
 
-            // Heartbeat job
             heartbeatJob = scope.launch {
                 runHeartbeatLoop()
             }
@@ -93,14 +146,12 @@ class HostServer(
         }
     }
 
-    private suspend fun listenForClients(roomCode: String) {
+    private suspend fun listenForClients(roomCode: String, roomInstanceId: String) {
         withContext(Dispatchers.IO) {
             while (isRunning && isActive) {
                 try {
                     val socket = serverSocket?.accept() ?: break
-                    Log.d(TAG, "New incoming socket connection from ${socket.inetAddress.hostAddress}")
-                    
-                    val handler = ClientHandler(socket, roomCode)
+                    val handler = ClientHandler(socket, roomCode, roomInstanceId)
                     handler.startListening()
                 } catch (e: Exception) {
                     if (isRunning) {
@@ -113,18 +164,20 @@ class HostServer(
 
     private suspend fun runHeartbeatLoop() {
         while (isRunning && scope.isActive) {
-            delay(5000)
+            delay(heartbeatIntervalMs)
             val now = System.currentTimeMillis()
             val pingMsg = RoomSyncProtocol.NetMessage(
                 type = RoomSyncProtocol.MessageType.PING,
-                senderId = "HOST"
+                senderId = "HOST",
+                roomCode = activeRoomCode
             ).toJson()
 
             connectedClients.forEach { (deviceId, handler) ->
-                if (now - handler.lastPongTime > 18000) {
-                    Log.w(TAG, "Client $deviceId timed out after 18s. Removing connection.")
+                if (now - handler.lastPongTime > clientTimeoutMs) {
+                    Log.w(TAG, "Client $deviceId timed out after ${clientTimeoutMs}ms. Removing connection.")
+                    connectedClients.remove(deviceId, handler)
+                    authRegistry.revokeDevice(deviceId)
                     handler.close()
-                    connectedClients.remove(deviceId)
                     onGuestDisconnected(deviceId)
                 } else {
                     handler.sendLine(pingMsg)
@@ -135,21 +188,73 @@ class HostServer(
 
     fun broadcastSession(session: LocalRoomSession) {
         if (!isRunning) return
-        val sessionJson = RoomSyncProtocol.serializeSession(session)
-        val msg = RoomSyncProtocol.NetMessage(
-            type = RoomSyncProtocol.MessageType.SYNC_SESSION,
-            senderId = session.hostDeviceId,
-            roomCode = session.roomCode,
-            payloadJson = sessionJson
-        ).toJson()
-
-        connectedClients.values.forEach { handler ->
+        if (session.roomState == RoomState.ENDED) {
+            isRoomEnded = true
+        }
+        connectedClients.forEach { (deviceId, handler) ->
+            val scopedJson = RoomSyncProtocol.serializeSessionForViewer(
+                session = session,
+                viewerDeviceId = deviceId,
+                viewerRole = DeviceRole.GUEST
+            )
+            val msg = RoomSyncProtocol.NetMessage(
+                type = RoomSyncProtocol.MessageType.SYNC_SESSION,
+                senderId = session.hostDeviceId,
+                roomCode = session.roomCode,
+                payloadJson = scopedJson
+            ).toJson()
             handler.sendLine(msg)
         }
     }
 
+    /**
+     * Notifica sincronamente todos os convidados TCP sobre o encerramento definitivo da sala
+     * antes do fechamento dos sockets.
+     */
+    fun broadcastRoomClosed(endedSession: LocalRoomSession, reason: String = "Sala encerrada pelo anfitrião.") {
+        isRoomEnded = true
+        val closedMsg = RoomSyncProtocol.NetMessage(
+            type = RoomSyncProtocol.MessageType.ROOM_CLOSED,
+            senderId = endedSession.hostDeviceId,
+            roomCode = endedSession.roomCode,
+            payloadJson = JSONObject().put("reason", reason).toString()
+        ).toJson()
+
+        connectedClients.forEach { (deviceId, handler) ->
+            val endedJson = RoomSyncProtocol.serializeSessionForViewer(
+                session = endedSession.copy(roomState = RoomState.ENDED),
+                viewerDeviceId = deviceId,
+                viewerRole = DeviceRole.GUEST
+            )
+            val syncEndedMsg = RoomSyncProtocol.NetMessage(
+                type = RoomSyncProtocol.MessageType.SYNC_SESSION,
+                senderId = endedSession.hostDeviceId,
+                roomCode = endedSession.roomCode,
+                payloadJson = endedJson
+            ).toJson()
+            handler.sendLineImmediate(syncEndedMsg)
+            handler.sendLineImmediate(closedMsg)
+        }
+    }
+
+    fun kickClient(deviceId: String, reason: String = "Você foi removido da sala pelo anfitrião.") {
+        authRegistry.revokeDevice(deviceId)
+        val handler = connectedClients.remove(deviceId) ?: return
+        val kickedMsg = RoomSyncProtocol.NetMessage(
+            type = RoomSyncProtocol.MessageType.KICKED,
+            senderId = "HOST",
+            roomCode = activeRoomCode,
+            payloadJson = JSONObject().put("reason", reason).toString()
+        ).toJson()
+        handler.sendLineImmediate(kickedMsg)
+        handler.close()
+    }
+
+    fun connectedClientCount(): Int = connectedClients.size
+
     fun stop() {
         isRunning = false
+        isRoomEnded = true
 
         try {
             serverSocket?.close()
@@ -174,32 +279,59 @@ class HostServer(
 
     inner class ClientHandler(
         private val socket: Socket,
-        private val expectedRoomCode: String
+        private val expectedRoomCode: String,
+        private val expectedRoomInstanceId: String
     ) {
         private var writer: PrintWriter? = null
         private var reader: BufferedReader? = null
         private var listenerJob: Job? = null
+        private val writeLock = Any()
+
+        @Volatile
         var deviceId: String = ""
             private set
+
+        @Volatile
+        private var sessionToken: String = ""
+
+        @Volatile
+        private var authenticated: Boolean = false
+
+        @Volatile
         var lastPongTime: Long = System.currentTimeMillis()
+
+        private val remoteSourceKey: String = socket.inetAddress?.hostAddress ?: "unknown"
 
         fun startListening() {
             listenerJob = scope.launch(Dispatchers.IO) {
                 try {
+                    socket.soTimeout = (clientTimeoutMs + 2_000L).toInt().coerceAtLeast(3_000)
                     writer = PrintWriter(socket.getOutputStream(), true)
                     reader = BufferedReader(InputStreamReader(socket.getInputStream()))
 
                     var line: String?
                     while (isRunning && isActive) {
-                        line = reader?.readLine() ?: break
+                        line = try {
+                            reader?.readLine()
+                        } catch (_: SocketTimeoutException) {
+                            if (System.currentTimeMillis() - lastPongTime > clientTimeoutMs) {
+                                break
+                            }
+                            continue
+                        } ?: break
+
+                        if (line.length > MAX_LINE_LENGTH) {
+                            sendRejectAndClose("Mensagem excede o limite permitido.")
+                            break
+                        }
                         handleLine(line)
                     }
                 } catch (e: Exception) {
-                    Log.d(TAG, "ClientHandler read exception for device $deviceId: ${e.message}")
+                    Log.d(TAG, "ClientHandler read ended for device $deviceId: ${e.message}")
                 } finally {
+                    val removed = if (deviceId.isNotBlank()) connectedClients.remove(deviceId, this@ClientHandler) else false
                     close()
-                    if (deviceId.isNotBlank()) {
-                        connectedClients.remove(deviceId)
+                    if (removed && !isRoomEnded) {
                         onGuestDisconnected(deviceId)
                     }
                 }
@@ -211,81 +343,200 @@ class HostServer(
 
             when (netMsg.type) {
                 RoomSyncProtocol.MessageType.HELLO -> {
-                    try {
-                        val payload = JSONObject(netMsg.payloadJson)
-                        val guestName = payload.optString("guestName", "Convidado")
-                        val guestDevId = netMsg.senderId.ifBlank { "GUEST_${socket.port}" }
-                        val avatar = payload.optString("avatar", "😃")
-                        val reqCode = netMsg.roomCode
-
-                        deviceId = guestDevId
-                        lastPongTime = System.currentTimeMillis()
-
-                        if (reqCode.equals(expectedRoomCode, ignoreCase = true) || expectedRoomCode == "1234") {
-                            connectedClients[guestDevId] = this
-
-                            val ackMsg = RoomSyncProtocol.NetMessage(
-                                type = RoomSyncProtocol.MessageType.HOST_ACK,
-                                senderId = "HOST",
-                                roomCode = expectedRoomCode,
-                                payloadJson = "OK"
-                            ).toJson()
-                            sendLine(ackMsg)
-
-                            val guestDevice = ConnectedDevice(
-                                id = guestDevId,
-                                name = guestName,
-                                role = DeviceRole.GUEST,
-                                avatarEmoji = avatar,
-                                isReady = false
-                            )
-                            onGuestConnected(guestDevice)
-                        } else {
-                            val rejectMsg = RoomSyncProtocol.NetMessage(
-                                type = RoomSyncProtocol.MessageType.JOIN_REJECTED,
-                                senderId = "HOST",
-                                roomCode = reqCode,
-                                payloadJson = "Invalid PIN"
-                            ).toJson()
-                            sendLine(rejectMsg)
-                            close()
-                        }
-                    } catch (e: Exception) {
-                        Log.e(TAG, "Error handling HELLO: ${e.message}")
-                    }
+                    handleHello(netMsg)
                 }
 
                 RoomSyncProtocol.MessageType.PONG -> {
-                    lastPongTime = System.currentTimeMillis()
+                    if (authenticated) {
+                        lastPongTime = System.currentTimeMillis()
+                    }
+                }
+
+                RoomSyncProtocol.MessageType.LEAVE_ROOM -> {
+                    if (authenticated && deviceId.isNotBlank()) {
+                        authRegistry.revokeDevice(deviceId)
+                        connectedClients.remove(deviceId, this)
+                        close()
+                        onGuestDisconnected(deviceId)
+                    }
                 }
 
                 else -> {
+                    if (!authenticated || isRoomEnded) {
+                        sendRejectAndClose("Sessão não autenticada ou encerrada.")
+                        return
+                    }
+                    val activeToken = netMsg.authToken.ifBlank { sessionToken }
+                    val cred = authRegistry.authenticate(activeToken, expectedRoomInstanceId, expectedRoomCode)
+                    if (cred == null || cred.deviceId != deviceId) {
+                        sendRejectAndClose("Credencial inválida ou revogada.")
+                        return
+                    }
+                    if (netMsg.roomCode.isNotBlank() && netMsg.roomCode != expectedRoomCode) {
+                        sendRejectAndClose("Acesso cruzado entre salas não permitido.")
+                        return
+                    }
+                    if (netMsg.type in HOST_ONLY_MESSAGE_TYPES) {
+                        Log.w(TAG, "Blocked host-only command ${netMsg.type} from guest $deviceId")
+                        return
+                    }
+
                     lastPongTime = System.currentTimeMillis()
-                    onClientMessageReceived(netMsg)
+                    // Enforce server-authenticated senderId and roomCode (never trust client-claimed identity)
+                    onClientMessageReceived(
+                        netMsg.copy(
+                            senderId = cred.deviceId,
+                            roomCode = expectedRoomCode,
+                            authToken = cred.token
+                        )
+                    )
                 }
             }
         }
 
+        private fun handleHello(netMsg: RoomSyncProtocol.NetMessage) {
+            try {
+                if (isRoomEnded) {
+                    sendRejectAndClose("Sala encerrada.")
+                    return
+                }
+                if (authRegistry.isRateLimited(remoteSourceKey)) {
+                    sendRejectAndClose("Muitas tentativas inválidas. Aguarde.")
+                    return
+                }
+
+                val reqCode = netMsg.roomCode.trim()
+                if (expectedRoomCode.isBlank() || reqCode != expectedRoomCode) {
+                    authRegistry.recordFailedPinAttempt(remoteSourceKey)
+                    sendRejectAndClose("PIN inválido ou sala indisponível.")
+                    return
+                }
+
+                val payload = if (netMsg.payloadJson.isNotBlank()) JSONObject(netMsg.payloadJson) else JSONObject()
+                val guestName = payload.optString("guestName", "Convidado").trim().take(24).ifBlank { "Convidado" }
+                val avatar = payload.optString("avatar", "😃").trim().take(8).ifBlank { "😃" }
+                val gender = sanitizeGender(payload.optString("gender", "Não informado"))
+                val physicalPref = sanitizePhysicalPreference(payload.optString("physicalPreference", ""))
+                val playerLevel = payload.optInt("playerLevel", 1).coerceIn(1, 99)
+
+                // Reconnection: preserve server-assigned identity ONLY if client proves possession of valid token
+                val existingCred = authRegistry.authenticate(
+                    presentedToken = netMsg.authToken.ifBlank { payload.optString("sessionToken", "") },
+                    expectedRoomInstanceId = expectedRoomInstanceId,
+                    expectedRoomCode = expectedRoomCode
+                )
+
+                val issuedCred = if (existingCred != null && existingCred.role == DeviceRole.GUEST) {
+                    existingCred
+                } else {
+                    val assignedId = authRegistry.generateSecureDeviceId("TCP")
+                    authRegistry.issueCredential(
+                        deviceId = assignedId,
+                        role = DeviceRole.GUEST,
+                        roomInstanceId = expectedRoomInstanceId,
+                        roomCode = expectedRoomCode
+                    )
+                }
+
+                authRegistry.clearFailedAttempts(remoteSourceKey)
+                deviceId = issuedCred.deviceId
+                sessionToken = issuedCred.token
+                authenticated = true
+                lastPongTime = System.currentTimeMillis()
+
+                // Close previous socket for same authenticated device on legitimate reconnect without dropping guest
+                val previous = connectedClients.put(deviceId, this)
+                if (previous != null && previous !== this) {
+                    previous.close()
+                }
+
+                val ackPayload = JSONObject().apply {
+                    put("deviceId", issuedCred.deviceId)
+                    put("sessionToken", issuedCred.token)
+                    put("roomInstanceId", expectedRoomInstanceId)
+                }.toString()
+
+                val ackMsg = RoomSyncProtocol.NetMessage(
+                    type = RoomSyncProtocol.MessageType.HOST_ACK,
+                    senderId = "HOST",
+                    roomCode = expectedRoomCode,
+                    payloadJson = ackPayload
+                ).toJson()
+                sendLineImmediate(ackMsg)
+
+                val guestDevice = ConnectedDevice(
+                    id = issuedCred.deviceId,
+                    name = guestName,
+                    role = DeviceRole.GUEST,
+                    avatarEmoji = avatar,
+                    isReady = false,
+                    gender = gender,
+                    physicalPreference = physicalPref,
+                    playerLevel = playerLevel,
+                    connectionStatus = ParticipantConnectionStatus.CONNECTED
+                )
+                onGuestConnected(guestDevice)
+            } catch (e: Exception) {
+                Log.e(TAG, "Error handling HELLO: ${e.message}")
+                sendRejectAndClose("Falha ao validar ingresso.")
+            }
+        }
+
+        private fun sendRejectAndClose(reason: String) {
+            val rejectMsg = RoomSyncProtocol.NetMessage(
+                type = RoomSyncProtocol.MessageType.JOIN_REJECTED,
+                senderId = "HOST",
+                roomCode = "",
+                payloadJson = reason
+            ).toJson()
+            sendLineImmediate(rejectMsg)
+            close()
+        }
+
         fun sendLine(msg: String) {
+            if (!scope.isActive) return
             scope.launch(Dispatchers.IO) {
+                sendLineImmediate(msg)
+            }
+        }
+
+        fun sendLineImmediate(msg: String) {
+            synchronized(writeLock) {
                 try {
                     writer?.println(msg)
+                    writer?.flush()
                 } catch (e: Exception) {
-                    Log.e(TAG, "Error sending line to $deviceId: ${e.message}")
+                    Log.d(TAG, "Error sending line to $deviceId: ${e.message}")
                 }
             }
         }
 
         fun close() {
+            authenticated = false
             listenerJob?.cancel()
             listenerJob = null
             try {
                 writer?.close()
                 reader?.close()
                 socket.close()
-            } catch (e: Exception) {
-                // Ignore close exceptions
+            } catch (_: Exception) {
             }
+        }
+    }
+
+    private fun sanitizeGender(raw: String): String {
+        return when (raw.trim().lowercase()) {
+            "feminino", "mulher" -> "Feminino"
+            "masculino", "homem" -> "Masculino"
+            "outro" -> "Outro"
+            else -> "Não informado"
+        }
+    }
+
+    private fun sanitizePhysicalPreference(raw: String): String {
+        return when (raw.trim()) {
+            "🟪", "🟦", "🟥", "⚪" -> raw.trim()
+            else -> ""
         }
     }
 }

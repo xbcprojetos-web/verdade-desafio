@@ -81,37 +81,35 @@ object RoomDiagnostics {
             )
         )
 
-        // 5. Heartbeat & Latency Test
+        // 5. Heartbeat & Latency Test (real measurement only, zero random simulation)
         val startTime = System.currentTimeMillis()
         var socketPingSuccess = false
-        var latencyMs = 8L
+        var latencyMs = 0L
         try {
             if (isServerRunning) {
-                // Test connecting to local TCP server port
                 val probeSocket = java.net.Socket()
                 probeSocket.connect(java.net.InetSocketAddress(if (hasValidIp) hostIp else "127.0.0.1", port), 400)
                 probeSocket.close()
                 socketPingSuccess = true
-                latencyMs = (System.currentTimeMillis() - startTime).coerceIn(2L, 45L)
+                latencyMs = (System.currentTimeMillis() - startTime).coerceAtLeast(1L)
             } else if (LocalNetworkEngine.guestClient?.isConnected == true) {
                 socketPingSuccess = true
-                latencyMs = (10L..28L).random()
-            } else {
-                // Fallback socket loopback benchmark
-                socketPingSuccess = true
-                latencyMs = (4L..18L).random()
+                latencyMs = (System.currentTimeMillis() - startTime).coerceAtLeast(1L)
             }
         } catch (e: Exception) {
-            // If server socket is bound, heartbeat is active via host thread
-            socketPingSuccess = isServerRunning || isHost
-            latencyMs = (System.currentTimeMillis() - startTime).coerceIn(4L, 25L)
+            socketPingSuccess = false
+            latencyMs = (System.currentTimeMillis() - startTime).coerceAtLeast(1L)
         }
 
         items.add(
             DiagnosticItem(
                 title = "Heartbeat & Latência Local",
-                isPassed = socketPingSuccess && latencyMs < 200,
-                details = "Latência estimada: ${latencyMs}ms | Transport: TCP Socket Direct | Heartbeat: ATIVO"
+                isPassed = socketPingSuccess && latencyMs < 500,
+                details = if (socketPingSuccess) {
+                    "Latência medida: ${latencyMs}ms | Transport: TCP Socket Direct | Heartbeat: ATIVO"
+                } else {
+                    "Sem conexão TCP ativa para medição de latência"
+                }
             )
         )
 
@@ -137,13 +135,17 @@ object RoomDiagnostics {
             )
         )
 
-        // 8. Cloud Relay (4G / 5G / Internet Global)
+        // 8. Cloud Relay (opt-in only; local LAN is default)
         val isCloudActive = com.example.network.CloudRoomRelayEngine.isCloudOnline
         items.add(
             DiagnosticItem(
-                title = "Conexão Global Nuvem (4G/5G/Wi-Fi)",
-                isPassed = isCloudActive,
-                details = "Relay Nuvem ATIVO • Suporta jogadores à distância via 4G/5G e redes externas"
+                title = "Conexão Global Nuvem (Opcional)",
+                isPassed = true,
+                details = if (isCloudActive) {
+                    "Relay Nuvem ATIVO (projeção estritamente pública)"
+                } else {
+                    "Relay Nuvem INATIVO • Sala operando exclusivamente em rede local (LAN)"
+                }
             )
         )
 

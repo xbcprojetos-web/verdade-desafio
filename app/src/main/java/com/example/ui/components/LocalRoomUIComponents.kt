@@ -48,7 +48,7 @@ fun LocalRoomQRCodeView(
     accentColor: Color = Color(0xFF00E5FF)
 ) {
     val qrMatrix = remember(roomCode) {
-        com.example.network.QrCodeMatrixGenerator.generate(roomCode.ifBlank { "1234" })
+        if (roomCode.isBlank()) emptyArray() else com.example.network.QrCodeMatrixGenerator.generate(roomCode)
     }
 
     Box(
@@ -666,18 +666,21 @@ fun NativeCameraScannerView(
                 Spacer(modifier = Modifier.height(8.dp))
                 Button(
                     onClick = {
-                        val payload = if (activeRoomCode.isNotBlank() && activeRoomCode != "1234") {
+                        val payload = if (activeRoomCode.isNotBlank()) {
                             LocalRoomSyncEngine.getQrPayloadForPin(activeRoomCode)
                         } else {
                             LocalRoomSyncEngine.getHostRoomQrPayload()
                         }
-                        onDetectCode(payload)
+                        if (payload.isNotBlank()) {
+                            onDetectCode(payload)
+                        }
                     },
+                    enabled = activeRoomCode.isNotBlank(),
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00E5FF)),
                     modifier = Modifier.height(32.dp),
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp)
                 ) {
-                    val displayPin = if (activeRoomCode != "1234") "#$activeRoomCode" else "QR Code do Anfitrião"
+                    val displayPin = if (activeRoomCode.isNotBlank()) "#$activeRoomCode" else "Nenhuma sala ativa"
                     Text("📷 Capturar $displayPin", color = Color.Black, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
             }
@@ -714,7 +717,7 @@ fun RoomJoinModal(
 
     // Retrieve active Host room code from registry or current session
     val hostRoom = LocalRoomSyncEngine.getActiveHostRoom()
-    val activeRoomCode = hostRoom?.roomCode ?: "1234"
+    val activeRoomCode = hostRoom?.roomCode.orEmpty()
 
     AlertDialog(
         onDismissRequest = onDismiss,

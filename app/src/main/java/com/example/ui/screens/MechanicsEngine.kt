@@ -254,49 +254,97 @@ object DynamicPromptEngine {
         }
     }
 
-    fun generateTruthPayload(style: String, intensity: Int, activePlayer: String, targetPlayer: String): com.example.ui.gameengine.ContentDirectorAI.SelectedCardPayload {
+    fun generateTruthPayload(
+        style: String,
+        intensity: Int,
+        activePlayer: String,
+        targetPlayer: String,
+        activePlayerId: String? = null,
+        targetPlayerId: String? = null
+    ): com.example.ui.gameengine.ContentDirectorAI.SelectedCardPayload {
         val payload = com.example.ui.gameengine.ContentDirectorAI.selectCardPayload(
             requestedCategory = "VERDADE",
             activePlayer = activePlayer,
             targetPlayer = targetPlayer,
             currentLevel = intensity,
-            style = style
+            style = style,
+            activePlayerId = activePlayerId,
+            targetPlayerId = targetPlayerId
         )
         return applyRemoteTranslationIfNeeded(payload)
     }
 
-    fun generateDarePayload(style: String, intensity: Int, activePlayer: String, targetPlayer: String): com.example.ui.gameengine.ContentDirectorAI.SelectedCardPayload {
+    fun generateDarePayload(
+        style: String,
+        intensity: Int,
+        activePlayer: String,
+        targetPlayer: String,
+        activePlayerId: String? = null,
+        targetPlayerId: String? = null
+    ): com.example.ui.gameengine.ContentDirectorAI.SelectedCardPayload {
         val payload = com.example.ui.gameengine.ContentDirectorAI.selectCardPayload(
             requestedCategory = "DESAFIO",
             activePlayer = activePlayer,
             targetPlayer = targetPlayer,
             currentLevel = intensity,
-            style = style
+            style = style,
+            activePlayerId = activePlayerId,
+            targetPlayerId = targetPlayerId
         )
         return applyRemoteTranslationIfNeeded(payload)
     }
 
-    fun generateChaosPayload(style: String, intensity: Int, activePlayer: String, targetPlayer: String): com.example.ui.gameengine.ContentDirectorAI.SelectedCardPayload {
+    fun generateChaosPayload(
+        style: String,
+        intensity: Int,
+        activePlayer: String,
+        targetPlayer: String,
+        activePlayerId: String? = null,
+        targetPlayerId: String? = null
+    ): com.example.ui.gameengine.ContentDirectorAI.SelectedCardPayload {
         val payload = com.example.ui.gameengine.ContentDirectorAI.selectCardPayload(
             requestedCategory = "CAOS",
             activePlayer = activePlayer,
             targetPlayer = targetPlayer,
             currentLevel = intensity,
-            style = style
+            style = style,
+            activePlayerId = activePlayerId,
+            targetPlayerId = targetPlayerId
         )
         return applyRemoteTranslationIfNeeded(payload)
     }
 
-    fun generateTruth(style: String, intensity: Int, activePlayer: String, targetPlayer: String): String {
-        return generateTruthPayload(style, intensity, activePlayer, targetPlayer).cardText
+    fun generateTruth(
+        style: String,
+        intensity: Int,
+        activePlayer: String,
+        targetPlayer: String,
+        activePlayerId: String? = null,
+        targetPlayerId: String? = null
+    ): String {
+        return generateTruthPayload(style, intensity, activePlayer, targetPlayer, activePlayerId, targetPlayerId).cardText
     }
 
-    fun generateDare(style: String, intensity: Int, activePlayer: String, targetPlayer: String): String {
-        return generateDarePayload(style, intensity, activePlayer, targetPlayer).cardText
+    fun generateDare(
+        style: String,
+        intensity: Int,
+        activePlayer: String,
+        targetPlayer: String,
+        activePlayerId: String? = null,
+        targetPlayerId: String? = null
+    ): String {
+        return generateDarePayload(style, intensity, activePlayer, targetPlayer, activePlayerId, targetPlayerId).cardText
     }
 
-    fun generateChaos(style: String, intensity: Int, activePlayer: String, targetPlayer: String): String {
-        return generateChaosPayload(style, intensity, activePlayer, targetPlayer).cardText
+    fun generateChaos(
+        style: String,
+        intensity: Int,
+        activePlayer: String,
+        targetPlayer: String,
+        activePlayerId: String? = null,
+        targetPlayerId: String? = null
+    ): String {
+        return generateChaosPayload(style, intensity, activePlayer, targetPlayer, activePlayerId, targetPlayerId).cardText
     }
 }
 
@@ -304,7 +352,8 @@ fun selectNextGroupPair(
     participants: List<com.example.data.model.Participant>,
     lastDeId: String?,
     lastParaId: String?,
-    participationMap: Map<String, Int>
+    participationMap: Map<String, Int>,
+    playerConfigs: List<com.example.ui.gameengine.PlayerConfig> = emptyList()
 ): Pair<com.example.data.model.Participant, com.example.data.model.Participant> {
     if (participants.size < 2) {
         val p = participants.firstOrNull() ?: com.example.data.model.Participant("1", "Jogador 1", "#FF4081")
@@ -318,6 +367,15 @@ fun selectNextGroupPair(
                 allPairs.add(Pair(p1, p2))
             }
         }
+    }
+
+    val configById = playerConfigs.associateBy { it.id }
+    fun isPairCompatible(pair: Pair<com.example.data.model.Participant, com.example.data.model.Participant>): Boolean {
+        if (configById.isEmpty()) return true
+        val c1 = configById[pair.first.id]
+        val c2 = configById[pair.second.id]
+        return com.example.ui.gameengine.ContentDirectorAI.InteractionConsentEvaluator
+            .evaluateBilateralPhysicalConsent(c1, c2)
     }
 
     val lastPairSet = if (lastDeId != null && lastParaId != null) setOf(lastDeId, lastParaId) else emptySet()
@@ -339,6 +397,20 @@ fun selectNextGroupPair(
     // Tier 3: Fallback if all pairs match lastPairSet
     if (candidatePairs.isEmpty()) {
         candidatePairs = allPairs
+    }
+
+    // Bilateral compatibility prioritization: prefer mutually compatible pairs when available,
+    // without stalling the match if no physically compatible pair exists in the group.
+    if (configById.isNotEmpty()) {
+        val compatibleCandidates = candidatePairs.filter { isPairCompatible(it) }
+        if (compatibleCandidates.isNotEmpty()) {
+            candidatePairs = compatibleCandidates
+        } else {
+            val anyCompatible = allPairs.filter { isPairCompatible(it) }
+            if (anyCompatible.isNotEmpty()) {
+                candidatePairs = anyCompatible
+            }
+        }
     }
 
     // Weighted selection based on participation count (lower participation = higher probability)
@@ -4140,7 +4212,8 @@ fun MechanicsEngine(
                                                         participants = participants,
                                                         lastDeId = lastSelectedPlayerId,
                                                         lastParaId = lastTargetPlayerId,
-                                                        participationMap = activeSession.historicalParticipation
+                                                        participationMap = activeSession.historicalParticipation,
+                                                        playerConfigs = activeSession.config.players
                                                     )
                                                 }
 
@@ -4296,10 +4369,12 @@ fun MechanicsEngine(
                                             playerConsecutiveDareCount[activePId] = 0
                                             val calculatedIntensity = activeSession.baseIntensity
                                             activeChallengeText = DynamicPromptEngine.generateTruth(
-                                                activeSession.matchStyle,
-                                                calculatedIntensity,
-                                                activePNickname,
-                                                targetPlayer?.nickname ?: "Parceiro"
+                                                style = activeSession.matchStyle,
+                                                intensity = calculatedIntensity,
+                                                activePlayer = activePNickname,
+                                                targetPlayer = targetPlayer?.nickname ?: "Parceiro",
+                                                activePlayerId = activePId,
+                                                targetPlayerId = targetPlayer?.id
                                             )
                                             setRoundState(RoundState.CONTENT_PRESENTATION)
                                             checkpointMechanics(activeSession, true)
@@ -4312,10 +4387,12 @@ fun MechanicsEngine(
                                             playerConsecutiveTruthCount[activePId] = 0
                                             val calculatedIntensity = activeSession.baseIntensity
                                             activeChallengeText = DynamicPromptEngine.generateDare(
-                                                activeSession.matchStyle,
-                                                calculatedIntensity,
-                                                activePNickname,
-                                                targetPlayer?.nickname ?: "Parceiro"
+                                                style = activeSession.matchStyle,
+                                                intensity = calculatedIntensity,
+                                                activePlayer = activePNickname,
+                                                targetPlayer = targetPlayer?.nickname ?: "Parceiro",
+                                                activePlayerId = activePId,
+                                                targetPlayerId = targetPlayer?.id
                                             )
                                             setRoundState(RoundState.CONTENT_PRESENTATION)
                                             checkpointMechanics(activeSession, true)
@@ -4334,7 +4411,14 @@ fun MechanicsEngine(
                                                 activeSession.chaosTriggers[activePId] = (activeSession.chaosTriggers[activePId] ?: 0) + 1
                                                 
                                                 val calculatedIntensity = activeSession.baseIntensity
-                                                val randomPrompt = DynamicPromptEngine.generateChaos(activeSession.matchStyle, calculatedIntensity, activePNickname, targetPlayer?.nickname ?: "Parceiro")
+                                                val randomPrompt = DynamicPromptEngine.generateChaos(
+                                                    style = activeSession.matchStyle,
+                                                    intensity = calculatedIntensity,
+                                                    activePlayer = activePNickname,
+                                                    targetPlayer = targetPlayer?.nickname ?: "Parceiro",
+                                                    activePlayerId = activePId,
+                                                    targetPlayerId = targetPlayer?.id
+                                                )
                                                 activeChallengeText = "${event.description}\n\n👉 $randomPrompt"
                                                 setRoundState(RoundState.CONTENT_PRESENTATION)
                                                 checkpointMechanics(activeSession, true)
@@ -4753,24 +4837,30 @@ fun MechanicsEngine(
                                     val calculatedIntensity = activeSession.baseIntensity
                                     if (turnActionSelected == "truth") {
                                         activeChallengeText = DynamicPromptEngine.generateTruth(
-                                            activeSession.matchStyle,
-                                            calculatedIntensity,
-                                            selectedPlayer?.nickname ?: "Jogador",
-                                            targetPlayer?.nickname ?: "Parceiro"
+                                            style = activeSession.matchStyle,
+                                            intensity = calculatedIntensity,
+                                            activePlayer = selectedPlayer?.nickname ?: "Jogador",
+                                            targetPlayer = targetPlayer?.nickname ?: "Parceiro",
+                                            activePlayerId = selectedPlayer?.id,
+                                            targetPlayerId = targetPlayer?.id
                                         )
                                     } else if (turnActionSelected == "chaos") {
                                         activeChallengeText = DynamicPromptEngine.generateChaos(
-                                            activeSession.matchStyle,
-                                            calculatedIntensity,
-                                            selectedPlayer?.nickname ?: "Jogador",
-                                            targetPlayer?.nickname ?: "Parceiro"
+                                            style = activeSession.matchStyle,
+                                            intensity = calculatedIntensity,
+                                            activePlayer = selectedPlayer?.nickname ?: "Jogador",
+                                            targetPlayer = targetPlayer?.nickname ?: "Parceiro",
+                                            activePlayerId = selectedPlayer?.id,
+                                            targetPlayerId = targetPlayer?.id
                                         )
                                     } else {
                                         activeChallengeText = DynamicPromptEngine.generateDare(
-                                            activeSession.matchStyle,
-                                            calculatedIntensity,
-                                            selectedPlayer?.nickname ?: "Jogador",
-                                            targetPlayer?.nickname ?: "Parceiro"
+                                            style = activeSession.matchStyle,
+                                            intensity = calculatedIntensity,
+                                            activePlayer = selectedPlayer?.nickname ?: "Jogador",
+                                            targetPlayer = targetPlayer?.nickname ?: "Parceiro",
+                                            activePlayerId = selectedPlayer?.id,
+                                            targetPlayerId = targetPlayer?.id
                                         )
                                     }
                                     showRefusalDialog = false

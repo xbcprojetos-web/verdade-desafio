@@ -156,6 +156,11 @@ object SessionSnapshotValidator {
             val rawNick = pObj.optString("nickname", "").trim()
             val safeName = rawName.ifBlank { rawNick.ifBlank { "Jogador ${i + 1}" } }
             val safeNick = rawNick.ifBlank { safeName }
+            val rawPhysicalPref = if (pObj.has("physicalPreference")) pObj.optString("physicalPreference", "") else ""
+            val safePhysicalPref = InteractionPreferenceContract.normalize(rawPhysicalPref)
+            if (safePhysicalPref == InteractionPreferenceContract.UNSPECIFIED && !pObj.has("physicalPreference")) {
+                outRecoveredDefaults.add("physicalPreference ausente para '$safeId' restaurado sem consentimento implícito.")
+            }
             players.add(
                 PlayerConfig(
                     id = safeId,
@@ -165,7 +170,7 @@ object SessionSnapshotValidator {
                     photoUri = pObj.optString("photoUri", "").ifBlank { null },
                     coupleId = pObj.optString("coupleId", "").ifBlank { null },
                     avatarColor = pObj.optString("avatarColor", "#FF4081").ifBlank { "#FF4081" },
-                    physicalPreference = pObj.optString("physicalPreference", "🟪").ifBlank { "🟪" },
+                    physicalPreference = safePhysicalPref,
                     playerLevel = pObj.optInt("playerLevel", 1).coerceAtLeast(1)
                 )
             )

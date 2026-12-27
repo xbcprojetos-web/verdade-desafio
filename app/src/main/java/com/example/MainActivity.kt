@@ -53,6 +53,17 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onDestroy() {
+        if (isFinishing) {
+            runCatching {
+                if (com.example.ui.gameengine.LocalRoomSyncEngine.currentRoom.value != null) {
+                    com.example.ui.gameengine.LocalRoomSyncEngine.leaveRoom()
+                }
+            }
+        }
+        super.onDestroy()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
