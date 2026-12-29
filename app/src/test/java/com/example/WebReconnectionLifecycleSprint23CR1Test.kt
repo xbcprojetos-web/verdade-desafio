@@ -37,6 +37,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * MICRO-SPRINT 2.3-C-R1 — Testes Abrangentes de Reconexão Web, Simetria TCP/Web,
@@ -66,6 +67,8 @@ class WebReconnectionLifecycleSprint23CR1Test {
     }
 
     private fun resetEngineDefaults() {
+        LocalNetworkEngine.webServer?.beforeTransientDisconnectCallbackHookForTesting = null
+        LocalNetworkEngine.webServer?.afterTransientDisconnectCallbackHookForTesting = null
         LocalRoomSyncEngine.onGuestFinalDisconnectHookForTesting = null
         LocalRoomSyncEngine.reconnectionGraceWindowMs = HostServer.DEFAULT_CLIENT_TIMEOUT_MS
         LocalRoomSyncEngine.webStaleGuestTimeoutMs = WebGuestHttpServer.DEFAULT_STALE_GUEST_TIMEOUT_MS
@@ -499,9 +502,13 @@ class WebReconnectionLifecycleSprint23CR1Test {
     }
 
     // =========================================================================
-    // CENÁRIO 11:
-    // Teste de concorrência/corrida entre reconexão simultânea e expiração da janela:
-    // participante recuperado jamais é removido por job de expiração tardio.
+    // CENÁRIO 11 (ENDURECIDO NO 2.3-C-R2):
+    // Teste de concorrência/corrida entre reconexão simultânea, callback versionado
+    // obsoleto e expiração da janela: sem ramo contraditório!
+    // - Se HTTP 200 (recuperação venceu): DEVE permanecer CONNECTED, 0 remoções,
+    //   sem grace job ativo e credencial válida mesmo após > 2x a janela antiga.
+    // - Se expiração venceu: HTTP 401, removido exatamente 1 vez, seq limpo e
+    //   credencial revogada.
     // =========================================================================
     @Test
     fun concurrencyRaceBetweenRecoveryAndGraceExpirationNeverEvictsRecoveredGuest() {
@@ -513,6 +520,7 @@ class WebReconnectionLifecycleSprint23CR1Test {
             hostName = "Anfitrião Race",
             hostPhysicalPreference = InteractionPreferenceContract.NO_PHYSICAL_CONTACT
         )
+        val webServer = LocalNetworkEngine.webServer!!
         val executor = Executors.newFixedThreadPool(3)
         try {
             repeat(12) { iteration ->
@@ -528,10 +536,19 @@ class WebReconnectionLifecycleSprint23CR1Test {
                     if (id == guest.deviceId) removalCount.incrementAndGet()
                 }
 
-                // Dispara queda transitória diretamente (janela de 80ms)
-                LocalRoomSyncEngine.handleGuestTransientDisconnectOnHost(guest.deviceId)
+                // Captura a geração de atividade antes da recuperação e dispara queda transitória versionada (janela de 80ms)
+                val seqAtTimeout = webServer.getActivitySequenceForTesting(guest.deviceId)
+                assertTrue("Geração inicial após join deve ser >= 1", seqAtTimeout >= 1L)
+                assertTrue(
+                    "Transição transitória com geração vigente deve ser aplicada",
+                    LocalRoomSyncEngine.handleGuestTransientDisconnectOnHost(
+                        guestId = guest.deviceId,
+                        expectedRoomInstanceId = room.roomInstanceId,
+                        expectedWebActivitySeq = seqAtTimeout
+                    )
+                )
 
-                // Espera muito próximo da fronteira de expiração e dispara recuperação simultânea com callbacks redundantes
+                // Espera próximo da fronteira de expiração e dispara recuperação simultânea com callback versionado obsoleto
                 val delayBeforeRace = (55L + (iteration % 5) * 10L)
                 Thread.sleep(delayBeforeRace)
 
@@ -551,8 +568,12 @@ class WebReconnectionLifecycleSprint23CR1Test {
                 executor.submit {
                     try {
                         startGate.await()
-                        // Simula callback tardio/duplicado concorrendo com recuperação
-                        LocalRoomSyncEngine.handleGuestTransientDisconnectOnHost(guest.deviceId)
+                        // Simula callback tardio/duplicado carregando a geração antiga (seqAtTimeout)
+                        LocalRoomSyncEngine.handleGuestTransientDisconnectOnHost(
+                            guestId = guest.deviceId,
+                            expectedRoomInstanceId = room.roomInstanceId,
+                            expectedWebActivitySeq = seqAtTimeout
+                        )
                     } finally {
                         doneLatch.countDown()
                     }
@@ -566,21 +587,44 @@ class WebReconnectionLifecycleSprint23CR1Test {
                 val guestStillInRoom = LocalRoomSyncEngine.currentRoom.value?.devices?.find { it.id == guest.deviceId }
                 val code = recoveryStatus.get()
                 if (code == 200) {
-                    // Recuperação venceu: participante DEVE continuar CONNECTED e nunca ser removido pelo job antigo!
-                    // (Se o segundo thread disparou um novo transient após a recuperação, só validamos que nenhum
-                    // job obsoleto removeu o guest durante o estado CONNECTED — para garantir determinismo completo,
-                    // se o segundo thread entrou depois da recuperação, o guest teria sido expirado exatamente 1 vez.)
+                    // Recuperação venceu: asserção ESTRITA (sem ramo alternativo de remoção!)
+                    assertNotNull(
+                        "Iteração $iteration: recuperação HTTP 200 jamais pode terminar com participante removido",
+                        guestStillInRoom
+                    )
+                    assertEquals(
+                        "Iteração $iteration: participante recuperado deve permanecer CONNECTED",
+                        ParticipantConnectionStatus.CONNECTED,
+                        guestStillInRoom!!.connectionStatus
+                    )
+                    assertEquals(
+                        "Iteração $iteration: recuperação bem-sucedida deve registrar 0 remoções",
+                        0,
+                        removalCount.get()
+                    )
+                    assertFalse(
+                        "Iteração $iteration: callback obsoleto não pode deixar grace job ativo",
+                        LocalRoomSyncEngine.hasActiveGraceJobForTesting(guest.deviceId)
+                    )
+                    assertNotNull(
+                        "Iteração $iteration: credencial do participante recuperado deve permanecer válida",
+                        LocalRoomSyncEngine.getAuthRegistryForTesting()
+                            .authenticate(guest.token, room.roomInstanceId, room.roomCode)
+                    )
                     assertTrue(
-                        "Invariante na iteração $iteration: ou permanece CONNECTED (0 remoções) ou expirou exatamente 1 vez de forma limpa",
-                        (guestStillInRoom != null && removalCount.get() == 0) ||
-                            (guestStillInRoom == null && removalCount.get() == 1 &&
-                                LocalRoomSyncEngine.getAuthRegistryForTesting().authenticate(guest.token, room.roomInstanceId, room.roomCode) == null)
+                        "Iteração $iteration: geração de atividade deve ter avançado após recuperação",
+                        webServer.getActivitySequenceForTesting(guest.deviceId) > seqAtTimeout
                     )
                 } else {
-                    // Expiração venceu: HTTP 401, removido exatamente uma vez, credencial revogada, jamais ressuscitado
+                    // Expiração venceu: HTTP 401, removido exatamente uma vez, credencial revogada, sequência limpa
                     assertEquals("Quando expiração vence corrida, HTTP deve ser 401", 401, code)
                     assertNull("Convidado expirado não pode permanecer na sala", guestStillInRoom)
                     assertEquals("Remoção definitiva deve ocorrer exatamente uma vez", 1, removalCount.get())
+                    assertEquals(
+                        "Remoção definitiva deve limpar a geração de atividade do dispositivo",
+                        0L,
+                        webServer.getActivitySequenceForTesting(guest.deviceId)
+                    )
                     assertNull(
                         LocalRoomSyncEngine.getAuthRegistryForTesting().authenticate(guest.token, room.roomInstanceId, room.roomCode)
                     )
@@ -599,16 +643,33 @@ class WebReconnectionLifecycleSprint23CR1Test {
             LocalRoomSyncEngine.onGuestFinalDisconnectHookForTesting = { id ->
                 if (id == stableGuest.deviceId) staleRemovalCount.incrementAndGet()
             }
-            LocalRoomSyncEngine.handleGuestTransientDisconnectOnHost(stableGuest.deviceId)
+            val seqBeforeDrop = webServer.getActivitySequenceForTesting(stableGuest.deviceId)
+            assertTrue(
+                LocalRoomSyncEngine.handleGuestTransientDisconnectOnHost(
+                    guestId = stableGuest.deviceId,
+                    expectedRoomInstanceId = room.roomInstanceId,
+                    expectedWebActivitySeq = seqBeforeDrop
+                )
+            )
             Thread.sleep(60)
             val (okCode, _) = getState(stableGuest.baseUrl, stableGuest.token)
             assertEquals(200, okCode)
-            // Espera 3x a janela antiga (540ms) -> timer antigo cancelado/geração anterior NÃO pode remover!
+            // Callback obsoleto após recuperação deve ser descartado imediatamente
+            assertFalse(
+                "Callback versionado com geração anterior à recuperação deve ser descartado",
+                LocalRoomSyncEngine.handleGuestTransientDisconnectOnHost(
+                    guestId = stableGuest.deviceId,
+                    expectedRoomInstanceId = room.roomInstanceId,
+                    expectedWebActivitySeq = seqBeforeDrop
+                )
+            )
+            // Espera 2.5x a janela antiga -> timer antigo cancelado/geração anterior NÃO pode remover!
             Thread.sleep(450)
             val stillConnected = LocalRoomSyncEngine.currentRoom.value?.devices?.find { it.id == stableGuest.deviceId }
             assertNotNull("Participante recuperado nunca pode ser removido por job de expiração anterior", stillConnected)
             assertEquals(ParticipantConnectionStatus.CONNECTED, stillConnected!!.connectionStatus)
             assertEquals("Nenhuma remoção pode ter sido disparada", 0, staleRemovalCount.get())
+            assertFalse(LocalRoomSyncEngine.hasActiveGraceJobForTesting(stableGuest.deviceId))
         } finally {
             executor.shutdownNow()
         }
@@ -880,5 +941,442 @@ class WebReconnectionLifecycleSprint23CR1Test {
             "Credencial emitida para instance-uuid-1 deve ser rejeitada em instance-uuid-2 mesmo com o mesmo PIN 4829",
             registry.authenticate(credInst1.token, "instance-uuid-2", "4829")
         )
+    }
+
+    // =========================================================================
+    // MICRO-SPRINT 2.3-C-R2 — TESTE DETERMINÍSTICO CRÍTICO DA CORRIDA:
+    // Pausa exatamente entre a liberação de guestActivityLock na detecção de
+    // timeout (staleGuestCleanupLoop) e a execução de onGuestTransientDisconnect,
+    // executa atividade Web autenticada válida (GET /api/state) e libera o callback
+    // atrasado -> DEVE ser descartado preservando CONNECTED, isReady, countdown
+    // ativo e sem iniciar janela de tolerância.
+    // =========================================================================
+    @Test
+    fun deterministicRaceBetweenTimeoutDetectionAndCallbackDiscardsStaleCallbackAndPreservesReadyAndCountdown() {
+        LocalRoomSyncEngine.webStaleGuestTimeoutMs = 140L
+        LocalRoomSyncEngine.webCleanupIntervalMs = 35L
+        LocalRoomSyncEngine.reconnectionGraceWindowMs = 250L
+
+        val finalDisconnectCount = AtomicInteger(0)
+        LocalRoomSyncEngine.onGuestFinalDisconnectHookForTesting = { id ->
+            if (id.startsWith("WEB_")) finalDisconnectCount.incrementAndGet()
+        }
+
+        val room = LocalRoomSyncEngine.createRoom(
+            hostName = "Anfitrião Determinístico",
+            hostPhysicalPreference = InteractionPreferenceContract.NO_PHYSICAL_CONTACT
+        )
+        val webServer = LocalNetworkEngine.webServer!!
+        val guest = joinWebGuest(
+            pin = room.roomCode,
+            name = "Sofia Determinística",
+            avatar = "🌟",
+            gender = "Feminino",
+            physicalPreference = InteractionPreferenceContract.NO_PHYSICAL_CONTACT
+        )
+        assertEquals("Join inicial deve atribuir geração 1", 1L, webServer.getActivitySequenceForTesting(guest.deviceId))
+
+        // Marca pronta (gera atividade autenticada #2) e inicia countdown sincronizado
+        assertEquals(200, postReady(guest))
+        assertEquals("POST /api/ready deve avançar geração para 2", 2L, webServer.getActivitySequenceForTesting(guest.deviceId))
+        assertEquals(RoomState.READY_TO_START, LocalRoomSyncEngine.currentRoom.value?.roomState)
+
+        val countdownCancelled = AtomicBoolean(false)
+        assertTrue(
+            "Countdown deve iniciar com todos prontos",
+            LocalRoomSyncEngine.startSynchronizedCountdown(
+                stepDelayMs = 1_500L,
+                callbackDispatcher = Dispatchers.Default,
+                onFinished = {},
+                onCancelled = { countdownCancelled.set(true) }
+            )
+        )
+        assertTrue(LocalRoomSyncEngine.isCountdownActive())
+
+        // Instala latches determinísticos no ponto exato entre liberar guestActivityLock e invocar callback
+        val detectionReachedLatch = CountDownLatch(1)
+        val releaseStaleCallbackLatch = CountDownLatch(1)
+        val callbackFinishedLatch = CountDownLatch(1)
+        val capturedSeq = AtomicLong(-1L)
+        val hookTriggeredOnce = AtomicBoolean(false)
+
+        webServer.beforeTransientDisconnectCallbackHookForTesting = { deviceId, _, activitySeq ->
+            if (deviceId == guest.deviceId && hookTriggeredOnce.compareAndSet(false, true)) {
+                capturedSeq.set(activitySeq)
+                detectionReachedLatch.countDown()
+                releaseStaleCallbackLatch.await(5, TimeUnit.SECONDS)
+            }
+        }
+        webServer.afterTransientDisconnectCallbackHookForTesting = { deviceId, _, activitySeq ->
+            if (deviceId == guest.deviceId && activitySeq == capturedSeq.get()) {
+                callbackFinishedLatch.countDown()
+            }
+        }
+
+        // 1. Aguarda deterministicamente o staleGuestCleanupLoop detectar inatividade e liberar guestActivityLock
+        assertTrue(
+            "staleGuestCleanupLoop deve atingir o ponto de pausa após liberar guestActivityLock",
+            detectionReachedLatch.await(3, TimeUnit.SECONDS)
+        )
+        assertEquals("Callback pendente deve carregar a geração exata 2", 2L, capturedSeq.get())
+
+        // 2. Antes da execução do callback, chega requisição Web autenticada válida (GET /api/state)
+        val (stateCode, _) = getState(guest.baseUrl, guest.token)
+        assertEquals("GET /api/state autenticado deve retornar HTTP 200", 200, stateCode)
+        val seqAfterActivity = webServer.getActivitySequenceForTesting(guest.deviceId)
+        assertEquals("Atividade autenticada deve incrementar geração de 2 para 3", 3L, seqAfterActivity)
+
+        // 3. Libera a execução do callback atrasado (carregando seq=2) e aguarda sua conclusão determinística
+        releaseStaleCallbackLatch.countDown()
+        assertTrue(
+            "Callback obsoleto deve concluir rapidamente após liberação do latch",
+            callbackFinishedLatch.await(3, TimeUnit.SECONDS)
+        )
+
+        // 4. Asserções estritas: callback obsoleto descartado integralmente
+        val deviceAfterStaleCallback = LocalRoomSyncEngine.currentRoom.value?.devices?.find { it.id == guest.deviceId }
+        assertNotNull("Participante não pode ter sido removido pelo callback obsoleto", deviceAfterStaleCallback)
+        assertEquals(
+            "connectionStatus deve permanecer CONNECTED após descarte de callback obsoleto",
+            ParticipantConnectionStatus.CONNECTED,
+            deviceAfterStaleCallback!!.connectionStatus
+        )
+        assertTrue(
+            "isReady deve ser preservado quando callback obsoleto é descartado",
+            deviceAfterStaleCallback.isReady
+        )
+        assertTrue(
+            "Countdown ativo não pode ser cancelado por callback obsoleto",
+            LocalRoomSyncEngine.isCountdownActive()
+        )
+        assertFalse("onCancelled do countdown não pode ter sido chamado", countdownCancelled.get())
+        assertFalse(
+            "Nenhuma janela de tolerância (grace job) pode ser iniciada para callback obsoleto",
+            LocalRoomSyncEngine.hasActiveGraceJobForTesting(guest.deviceId)
+        )
+        assertEquals("Nenhuma remoção definitiva pode ter ocorrido", 0, finalDisconnectCount.get())
+
+        // 5. Mantém atividade válida além da janela de tolerância para confirmar que nenhum timer oculto existe
+        webServer.beforeTransientDisconnectCallbackHookForTesting = null
+        webServer.afterTransientDisconnectCallbackHookForTesting = null
+        LocalRoomSyncEngine.cancelCountdown()
+        repeat(4) {
+            Thread.sleep(75)
+            val (keepCode, _) = getState(guest.baseUrl, guest.token)
+            assertEquals(200, keepCode)
+        }
+        val finalDevice = LocalRoomSyncEngine.currentRoom.value?.devices?.find { it.id == guest.deviceId }
+        assertNotNull(finalDevice)
+        assertEquals(ParticipantConnectionStatus.CONNECTED, finalDevice!!.connectionStatus)
+        assertTrue(finalDevice.isReady)
+        assertEquals(0, finalDisconnectCount.get())
+    }
+
+    // =========================================================================
+    // MICRO-SPRINT 2.3-C-R2 — CENÁRIOS 2b e 3:
+    // Todas as rotas autenticadas (POST /api/reaction, POST /api/profile,
+    // POST /api/ready, GET /api/state, POST /api/join autenticado) incrementam
+    // monotonicamente a geração de atividade Web e descartam callbacks obsoletos.
+    // =========================================================================
+    @Test
+    fun authenticatedMutatingRoutesMonotonicallyIncrementSequenceAndDiscardStaleTimeoutCallback() {
+        LocalRoomSyncEngine.webStaleGuestTimeoutMs = 140L
+        LocalRoomSyncEngine.webCleanupIntervalMs = 35L
+        LocalRoomSyncEngine.reconnectionGraceWindowMs = 250L
+
+        val room = LocalRoomSyncEngine.createRoom(
+            hostName = "Anfitrião Rotas",
+            hostPhysicalPreference = InteractionPreferenceContract.NO_PHYSICAL_CONTACT
+        )
+        val webServer = LocalNetworkEngine.webServer!!
+        val guest = joinWebGuest(room.roomCode, name = "Diego Rotas")
+        val seq1 = webServer.getActivitySequenceForTesting(guest.deviceId)
+        assertEquals(1L, seq1)
+
+        // POST /api/profile incrementa sequência
+        val profileCode = client.newCall(
+            Request.Builder()
+                .url("${guest.baseUrl}/api/profile")
+                .header("Authorization", "Bearer ${guest.token}")
+                .post(
+                    JSONObject()
+                        .put("name", "Diego Atualizado")
+                        .put("avatar", "🎸")
+                        .put("gender", "Masculino")
+                        .put("physicalPreference", InteractionPreferenceContract.ANY)
+                        .toString()
+                        .toRequestBody(jsonType)
+                )
+                .build()
+        ).execute().use { it.code }
+        assertEquals(200, profileCode)
+        val seq2 = webServer.getActivitySequenceForTesting(guest.deviceId)
+        assertEquals(2L, seq2)
+
+        // POST /api/ready incrementa sequência
+        assertEquals(200, postReady(guest))
+        val seq3 = webServer.getActivitySequenceForTesting(guest.deviceId)
+        assertEquals(3L, seq3)
+
+        // Corrida determinística usando POST /api/reaction (rota mutável autenticada) antes do callback atrasado
+        val detectionReachedLatch = CountDownLatch(1)
+        val releaseStaleCallbackLatch = CountDownLatch(1)
+        val callbackFinishedLatch = CountDownLatch(1)
+        val capturedSeq = AtomicLong(-1L)
+        val triggeredOnce = AtomicBoolean(false)
+
+        webServer.beforeTransientDisconnectCallbackHookForTesting = { deviceId, _, activitySeq ->
+            if (deviceId == guest.deviceId && triggeredOnce.compareAndSet(false, true)) {
+                capturedSeq.set(activitySeq)
+                detectionReachedLatch.countDown()
+                releaseStaleCallbackLatch.await(5, TimeUnit.SECONDS)
+            }
+        }
+        webServer.afterTransientDisconnectCallbackHookForTesting = { deviceId, _, activitySeq ->
+            if (deviceId == guest.deviceId && activitySeq == capturedSeq.get()) {
+                callbackFinishedLatch.countDown()
+            }
+        }
+
+        assertTrue(detectionReachedLatch.await(3, TimeUnit.SECONDS))
+        assertEquals(3L, capturedSeq.get())
+
+        val reactionCode = client.newCall(
+            Request.Builder()
+                .url("${guest.baseUrl}/api/reaction")
+                .header("Authorization", "Bearer ${guest.token}")
+                .post(JSONObject().put("emoji", "🔥").toString().toRequestBody(jsonType))
+                .build()
+        ).execute().use { it.code }
+        assertEquals(200, reactionCode)
+        assertEquals(4L, webServer.getActivitySequenceForTesting(guest.deviceId))
+
+        releaseStaleCallbackLatch.countDown()
+        assertTrue(callbackFinishedLatch.await(3, TimeUnit.SECONDS))
+
+        val device = LocalRoomSyncEngine.currentRoom.value!!.devices.first { it.id == guest.deviceId }
+        assertEquals(ParticipantConnectionStatus.CONNECTED, device.connectionStatus)
+        assertTrue("isReady deve permanecer true após descarte por POST /api/reaction", device.isReady)
+        assertFalse(LocalRoomSyncEngine.hasActiveGraceJobForTesting(guest.deviceId))
+
+        // POST /api/join autenticado também incrementa monotonicamente (nunca reseta dentro da sala)
+        webServer.beforeTransientDisconnectCallbackHookForTesting = null
+        webServer.afterTransientDisconnectCallbackHookForTesting = null
+        val reconnectJoinCode = client.newCall(
+            Request.Builder()
+                .url("${guest.baseUrl}/api/join")
+                .header("Authorization", "Bearer ${guest.token}")
+                .post(
+                    JSONObject()
+                        .put("pin", room.roomCode)
+                        .put("name", "Diego Atualizado")
+                        .toString()
+                        .toRequestBody(jsonType)
+                )
+                .build()
+        ).execute().use { it.code }
+        assertEquals(200, reconnectJoinCode)
+        assertEquals(5L, webServer.getActivitySequenceForTesting(guest.deviceId))
+    }
+
+    // =========================================================================
+    // MICRO-SPRINT 2.3-C-R2 — CENÁRIOS 6, 7, 8, 9 e 10:
+    // - Geração antiga descartada (false, sem grace job, preserva isReady)
+    // - Geração atual válida produz exatamente 1 transição (idempotente)
+    // - roomInstanceId divergente descartado (false, sem alterar estado)
+    // - Remoção definitiva (kick / expiração) limpa geração do dispositivo
+    // - Encerramento da sala (markRoomEnded / leaveRoom) limpa mapas de atividade
+    // =========================================================================
+    @Test
+    fun versionedCallbackContractEnforcesGenerationIdempotencyRoomInstanceIsolationAndCleanup() {
+        LocalRoomSyncEngine.webStaleGuestTimeoutMs = 10_000L
+        LocalRoomSyncEngine.webCleanupIntervalMs = 2_000L
+        LocalRoomSyncEngine.reconnectionGraceWindowMs = 2_000L
+
+        val room = LocalRoomSyncEngine.createRoom(
+            hostName = "Anfitrião Contrato",
+            hostPhysicalPreference = InteractionPreferenceContract.NO_PHYSICAL_CONTACT
+        )
+        val webServer = LocalNetworkEngine.webServer!!
+        val guest1 = joinWebGuest(room.roomCode, name = "Guest Contrato 1")
+        val guest2 = joinWebGuest(room.roomCode, name = "Guest Contrato 2")
+
+        assertEquals(200, postReady(guest1))
+        assertEquals(200, postReady(guest2))
+        val currentSeq1 = webServer.getActivitySequenceForTesting(guest1.deviceId)
+        assertEquals(2L, currentSeq1)
+
+        // Cenário 6: Callback com geração antiga (seq - 1 e 0L) é descartado sem iniciar janela
+        assertFalse(
+            "Callback com geração antiga deve retornar false",
+            LocalRoomSyncEngine.handleGuestTransientDisconnectOnHost(
+                guestId = guest1.deviceId,
+                expectedRoomInstanceId = room.roomInstanceId,
+                expectedWebActivitySeq = currentSeq1 - 1L
+            )
+        )
+        assertFalse(
+            "Callback com geração 0L deve retornar false",
+            LocalRoomSyncEngine.handleGuestTransientDisconnectOnHost(
+                guestId = guest1.deviceId,
+                expectedRoomInstanceId = room.roomInstanceId,
+                expectedWebActivitySeq = 0L
+            )
+        )
+        val dev1AfterStale = LocalRoomSyncEngine.currentRoom.value!!.devices.first { it.id == guest1.deviceId }
+        assertEquals(ParticipantConnectionStatus.CONNECTED, dev1AfterStale.connectionStatus)
+        assertTrue(dev1AfterStale.isReady)
+        assertFalse(LocalRoomSyncEngine.hasActiveGraceJobForTesting(guest1.deviceId))
+
+        // Cenário 8: Callback com roomInstanceId diferente é descartado e não altera o participante
+        assertFalse(
+            "Evento com roomInstanceId divergente deve ser descartado",
+            LocalRoomSyncEngine.handleGuestTransientDisconnectOnHost(
+                guestId = guest1.deviceId,
+                expectedRoomInstanceId = "wrong-room-instance-id",
+                expectedWebActivitySeq = currentSeq1
+            )
+        )
+        val dev1AfterWrongRoom = LocalRoomSyncEngine.currentRoom.value!!.devices.first { it.id == guest1.deviceId }
+        assertEquals(ParticipantConnectionStatus.CONNECTED, dev1AfterWrongRoom.connectionStatus)
+        assertTrue(dev1AfterWrongRoom.isReady)
+        assertFalse(LocalRoomSyncEngine.hasActiveGraceJobForTesting(guest1.deviceId))
+
+        // Cenário 7: Callback com geração atual válida produz exatamente UMA transição transitória (idempotente)
+        assertTrue(
+            "Primeira chamada com geração atual válida deve transicionar para RECONNECTING",
+            LocalRoomSyncEngine.handleGuestTransientDisconnectOnHost(
+                guestId = guest1.deviceId,
+                expectedRoomInstanceId = room.roomInstanceId,
+                expectedWebActivitySeq = currentSeq1
+            )
+        )
+        assertEquals(
+            ParticipantConnectionStatus.RECONNECTING,
+            LocalRoomSyncEngine.currentRoom.value!!.devices.first { it.id == guest1.deviceId }.connectionStatus
+        )
+        assertTrue(LocalRoomSyncEngine.hasActiveGraceJobForTesting(guest1.deviceId))
+        assertFalse(
+            "Segunda chamada com mesma geração enquanto já está em RECONNECTING deve ser no-op idempotente",
+            LocalRoomSyncEngine.handleGuestTransientDisconnectOnHost(
+                guestId = guest1.deviceId,
+                expectedRoomInstanceId = room.roomInstanceId,
+                expectedWebActivitySeq = currentSeq1
+            )
+        )
+
+        // Cenário 9: Remoção definitiva via kickDevice limpa geração de atividade do dispositivo
+        assertTrue(LocalRoomSyncEngine.kickDevice(guest1.deviceId))
+        assertEquals(
+            "Após remoção definitiva por kick, geração de atividade deve ser limpa (0L)",
+            0L,
+            webServer.getActivitySequenceForTesting(guest1.deviceId)
+        )
+        assertTrue(
+            "Outro participante ativo deve preservar sua geração",
+            webServer.getActivitySequenceForTesting(guest2.deviceId) > 0L
+        )
+
+        // Cenário 10: Encerramento da sala limpa integralmente os mapas de atividade
+        webServer.markRoomEnded(room.copy(roomState = RoomState.ENDED))
+        assertTrue(
+            "markRoomEnded deve limpar completamente lastSeen, transientDisconnected e activitySeq",
+            webServer.isActivityStateCleanForTesting()
+        )
+        assertEquals(0L, webServer.getActivitySequenceForTesting(guest2.deviceId))
+
+        // E após leaveRoom, uma nova sala inicia com mapas limpos e rejeita eventos da sala antiga
+        LocalRoomSyncEngine.leaveRoom()
+        val room2 = LocalRoomSyncEngine.createRoom(
+            hostName = "Anfitrião Sala 2",
+            hostPhysicalPreference = InteractionPreferenceContract.NO_PHYSICAL_CONTACT
+        )
+        val webServer2 = LocalNetworkEngine.webServer!!
+        assertTrue(webServer2.isActivityStateCleanForTesting())
+        val guestRoom2 = joinWebGuest(room2.roomCode, name = "Guest Sala 2")
+        val seqRoom2 = webServer2.getActivitySequenceForTesting(guestRoom2.deviceId)
+        assertFalse(
+            "Evento carregando roomInstanceId da Sala 1 nunca pode afetar participante da Sala 2",
+            LocalRoomSyncEngine.handleGuestTransientDisconnectOnHost(
+                guestId = guestRoom2.deviceId,
+                expectedRoomInstanceId = room.roomInstanceId,
+                expectedWebActivitySeq = seqRoom2
+            )
+        )
+        assertEquals(
+            ParticipantConnectionStatus.CONNECTED,
+            LocalRoomSyncEngine.currentRoom.value!!.devices.first { it.id == guestRoom2.deviceId }.connectionStatus
+        )
+    }
+
+    // =========================================================================
+    // MICRO-SPRINT 2.3-C-R2 — CENÁRIO 12:
+    // Teste repetido de concorrência entre callbacks obsoletos de timeout e
+    // atividade Web autenticada concorrente: participante jamais perde CONNECTED
+    // ou isReady após atividade mais recente.
+    // =========================================================================
+    @Test
+    fun repeatedConcurrencyBetweenStaleTimeoutCallbacksAndAuthenticatedActivityNeverDowngradesGuest() {
+        LocalRoomSyncEngine.webStaleGuestTimeoutMs = 10_000L
+        LocalRoomSyncEngine.webCleanupIntervalMs = 2_000L
+        LocalRoomSyncEngine.reconnectionGraceWindowMs = 200L
+
+        val room = LocalRoomSyncEngine.createRoom(
+            hostName = "Anfitrião Stress R2",
+            hostPhysicalPreference = InteractionPreferenceContract.NO_PHYSICAL_CONTACT
+        )
+        val webServer = LocalNetworkEngine.webServer!!
+        val guest = joinWebGuest(room.roomCode, name = "Guest Stress R2")
+        assertEquals(200, postReady(guest))
+
+        val executor = Executors.newFixedThreadPool(4)
+        try {
+            repeat(20) { iteration ->
+                val seqBeforeActivity = webServer.getActivitySequenceForTesting(guest.deviceId)
+                // Executa atividade autenticada real (avança geração para seqBeforeActivity + 1)
+                val (code, _) = getState(guest.baseUrl, guest.token)
+                assertEquals("Iteração $iteration: GET /api/state deve retornar 200", 200, code)
+                val seqAfterActivity = webServer.getActivitySequenceForTesting(guest.deviceId)
+                assertTrue(seqAfterActivity > seqBeforeActivity)
+
+                // Dispara tempestade concorrente de callbacks obsoletos carregando gerações antigas
+                val gate = CountDownLatch(1)
+                val done = CountDownLatch(4)
+                val appliedCount = AtomicInteger(0)
+                repeat(4) { worker ->
+                    executor.submit {
+                        try {
+                            gate.await()
+                            val staleSeq = if (worker % 2 == 0) seqBeforeActivity else (seqBeforeActivity - 1L).coerceAtLeast(1L)
+                            val applied = LocalRoomSyncEngine.handleGuestTransientDisconnectOnHost(
+                                guestId = guest.deviceId,
+                                expectedRoomInstanceId = room.roomInstanceId,
+                                expectedWebActivitySeq = staleSeq
+                            )
+                            if (applied) appliedCount.incrementAndGet()
+                        } finally {
+                            done.countDown()
+                        }
+                    }
+                }
+                gate.countDown()
+                assertTrue("Workers de stress devem concluir rapidamente", done.await(3, TimeUnit.SECONDS))
+
+                assertEquals(
+                    "Iteração $iteration: nenhum callback com geração obsoleta pode ser aplicado",
+                    0,
+                    appliedCount.get()
+                )
+                val dev = LocalRoomSyncEngine.currentRoom.value!!.devices.first { it.id == guest.deviceId }
+                assertEquals(ParticipantConnectionStatus.CONNECTED, dev.connectionStatus)
+                assertTrue("Iteração $iteration: isReady jamais deve ser perdido por callbacks obsoletos", dev.isReady)
+                assertFalse(
+                    "Iteração $iteration: nenhum grace job deve existir",
+                    LocalRoomSyncEngine.hasActiveGraceJobForTesting(guest.deviceId)
+                )
+            }
+        } finally {
+            executor.shutdownNow()
+        }
     }
 }

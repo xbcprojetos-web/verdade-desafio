@@ -87,6 +87,12 @@ object LocalRoomSyncEngine {
 
     internal fun getAuthRegistryForTesting(): RoomAuthRegistry = authRegistry
 
+    internal fun hasActiveGraceJobForTesting(deviceId: String): Boolean {
+        return synchronized(lifecycleLock) {
+            reconnectionGraceJobs[deviceId]?.isActive == true
+        }
+    }
+
     fun getMyDeviceName(): String {
         val room = _currentRoom.value ?: return "Anfitrião"
         val currentId = getMyDeviceId()
@@ -227,6 +233,13 @@ object LocalRoomSyncEngine {
             onGuestConnected = { guestDevice -> handleGuestConnectedOnHost(guestDevice) },
             onGuestDisconnected = { guestId -> handleGuestDisconnectedOnHost(guestId) },
             onGuestTransientDisconnect = { guestId -> handleGuestTransientDisconnectOnHost(guestId) },
+            onGuestTransientDisconnectVersioned = { guestId, roomInstId, activitySeq ->
+                handleGuestTransientDisconnectOnHost(
+                    guestId = guestId,
+                    expectedRoomInstanceId = roomInstId,
+                    expectedWebActivitySeq = activitySeq
+                )
+            },
             onGuestAuthenticatedActivity = { guestId, roomInstId ->
                 handleGuestAuthenticatedActivityOnHost(guestId, roomInstId)
             },
@@ -704,23 +717,50 @@ object LocalRoomSyncEngine {
 
     /**
      * Queda transitória de rede de convidado (TCP ou Web):
+     * - Valida [expectedRoomInstanceId] (se informado) sob [lifecycleLock], descartando eventos cross-instance.
+     * - Para desconexões Web versionadas ([expectedWebActivitySeq] != null), revalida sob [lifecycleLock] ->
+     *   [guestActivityLock] que a geração de atividade capturada na detecção de timeout ainda é a geração vigente.
+     *   Callbacks obsoletos são descartados sem alterar estado, prontidão, countdown ou janela de tolerância.
      * - Idempotente: múltiplas notificações enquanto já está em RECONNECTING não duplicam timers.
      * - Marca RECONNECTING e isReady = false.
      * - Cancela contagem regressiva ativa imediatamente.
      * - Preserva credencial na RoomAuthRegistry durante a janela finita [reconnectionGraceWindowMs].
      * - Ao expirar a janela sem reconexão (validando roomInstanceId, epoch e job), revoga a credencial
      *   e remove o convidado exatamente uma vez de forma determinística.
+     * @return true se a transição transitória foi aplicada; false se o callback foi descartado ou era no-op.
      */
-    internal fun handleGuestTransientDisconnectOnHost(guestId: String) {
+    internal fun handleGuestTransientDisconnectOnHost(
+        guestId: String,
+        expectedRoomInstanceId: String? = null,
+        expectedWebActivitySeq: Long? = null
+    ): Boolean {
         synchronized(lifecycleLock) {
-            val current = _currentRoom.value ?: return
-            if (isShuttingDownRoom || current.roomState.isTerminal() || guestId == current.hostDeviceId) return
-            val existing = current.devices.find { it.id == guestId && it.role == DeviceRole.GUEST } ?: return
+            val current = _currentRoom.value ?: return false
+            if (isShuttingDownRoom || current.roomState.isTerminal() || guestId == current.hostDeviceId) {
+                return false
+            }
+            if (expectedRoomInstanceId != null && current.roomInstanceId != expectedRoomInstanceId) {
+                return false
+            }
+            val existing = current.devices.find { it.id == guestId && it.role == DeviceRole.GUEST }
+                ?: return false
+
+            if (expectedWebActivitySeq != null) {
+                val roomInstanceToValidate = expectedRoomInstanceId ?: current.roomInstanceId
+                if (!LocalNetworkEngine.isWebActivitySequenceCurrent(
+                        deviceId = guestId,
+                        expectedRoomInstanceId = roomInstanceToValidate,
+                        expectedActivitySeq = expectedWebActivitySeq
+                    )
+                ) {
+                    return false
+                }
+            }
 
             if (existing.connectionStatus == ParticipantConnectionStatus.RECONNECTING &&
                 reconnectionGraceJobs[guestId]?.isActive == true
             ) {
-                return
+                return false
             }
 
             if (isCountdownActive()) {
@@ -774,6 +814,7 @@ object LocalRoomSyncEngine {
                 }
             }
             reconnectionGraceJobs[guestId] = graceJob
+            return true
         }
     }
 

@@ -45,6 +45,7 @@ class WebGuestHttpServer(
     private val onGuestConnected: (ConnectedDevice) -> Unit,
     private val onGuestDisconnected: (String) -> Unit,
     private val onGuestTransientDisconnect: ((String) -> Unit)? = null,
+    private val onGuestTransientDisconnectVersioned: ((String, String, Long) -> Unit)? = null,
     private val onGuestAuthenticatedActivity: ((String, String) -> Boolean)? = null
 ) {
 
@@ -64,6 +65,13 @@ class WebGuestHttpServer(
     private val latestSessionRef = AtomicReference<LocalRoomSession?>(null)
     private val webGuestLastSeen = ConcurrentHashMap<String, Long>()
     private val transientDisconnectedGuests = ConcurrentHashMap.newKeySet<String>()
+    private val webGuestActivitySeq = ConcurrentHashMap<String, Long>()
+
+    @Volatile
+    internal var beforeTransientDisconnectCallbackHookForTesting: ((String, String, Long) -> Unit)? = null
+
+    @Volatile
+    internal var afterTransientDisconnectCallbackHookForTesting: ((String, String, Long) -> Unit)? = null
 
     var activePort: Int = preferredPort
         private set
@@ -84,9 +92,17 @@ class WebGuestHttpServer(
     fun start(roomCode: String, initialSession: LocalRoomSession? = null): Int {
         val instanceId = initialSession?.roomInstanceId ?: "room_$roomCode"
         if (isRunning) {
+            val isNewInstance = activeRoomInstanceId != instanceId
             activeRoomCode = roomCode
             activeRoomInstanceId = instanceId
             isRoomEnded = false
+            if (isNewInstance) {
+                synchronized(guestActivityLock) {
+                    webGuestLastSeen.clear()
+                    transientDisconnectedGuests.clear()
+                    webGuestActivitySeq.clear()
+                }
+            }
             if (initialSession != null) latestSessionRef.set(initialSession)
             return activePort
         }
@@ -94,6 +110,11 @@ class WebGuestHttpServer(
             scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
         }
 
+        synchronized(guestActivityLock) {
+            webGuestLastSeen.clear()
+            transientDisconnectedGuests.clear()
+            webGuestActivitySeq.clear()
+        }
         activeRoomCode = roomCode
         activeRoomInstanceId = instanceId
         isRoomEnded = false
@@ -153,6 +174,7 @@ class WebGuestHttpServer(
         synchronized(guestActivityLock) {
             webGuestLastSeen.clear()
             transientDisconnectedGuests.clear()
+            webGuestActivitySeq.clear()
         }
     }
 
@@ -160,8 +182,41 @@ class WebGuestHttpServer(
         synchronized(guestActivityLock) {
             webGuestLastSeen.remove(deviceId)
             transientDisconnectedGuests.remove(deviceId)
+            webGuestActivitySeq.remove(deviceId)
         }
         authRegistry.revokeDevice(deviceId)
+    }
+
+    /**
+     * Revalida sob [guestActivityLock] (ordem estrita: lifecycleLock -> guestActivityLock)
+     * se a geração de atividade Web capturada na detecção de timeout ainda é a geração vigente
+     * do dispositivo na mesma instância ativa da sala.
+     */
+    internal fun isActivitySequenceCurrentForTransientDisconnect(
+        deviceId: String,
+        expectedRoomInstanceId: String,
+        expectedActivitySeq: Long
+    ): Boolean {
+        return synchronized(guestActivityLock) {
+            !isRoomEnded &&
+                activeRoomInstanceId == expectedRoomInstanceId &&
+                expectedActivitySeq > 0L &&
+                webGuestActivitySeq[deviceId] == expectedActivitySeq
+        }
+    }
+
+    internal fun getActivitySequenceForTesting(deviceId: String): Long {
+        return synchronized(guestActivityLock) {
+            webGuestActivitySeq[deviceId] ?: 0L
+        }
+    }
+
+    internal fun isActivityStateCleanForTesting(): Boolean {
+        return synchronized(guestActivityLock) {
+            webGuestLastSeen.isEmpty() &&
+                transientDisconnectedGuests.isEmpty() &&
+                webGuestActivitySeq.isEmpty()
+        }
     }
 
     fun stop() {
@@ -187,6 +242,7 @@ class WebGuestHttpServer(
         synchronized(guestActivityLock) {
             webGuestLastSeen.clear()
             transientDisconnectedGuests.clear()
+            webGuestActivitySeq.clear()
         }
         latestSessionRef.set(null)
         Log.d(TAG, "WebGuestHttpServer stopped.")
@@ -221,22 +277,42 @@ class WebGuestHttpServer(
             for (guestId in candidates) {
                 var shouldTriggerTransient = false
                 var shouldLegacyDisconnect = false
+                var capturedRoomInstanceId = ""
+                var capturedActivitySeq = 0L
                 synchronized(guestActivityLock) {
                     val freshLastSeen = webGuestLastSeen[guestId] ?: return@synchronized
                     val checkNow = System.currentTimeMillis()
                     if (!isRoomEnded && checkNow - freshLastSeen > staleGuestTimeoutMs && guestId !in transientDisconnectedGuests) {
-                        if (onGuestTransientDisconnect != null) {
+                        if (onGuestTransientDisconnectVersioned != null || onGuestTransientDisconnect != null) {
                             transientDisconnectedGuests.add(guestId)
+                            capturedRoomInstanceId = activeRoomInstanceId
+                            capturedActivitySeq = webGuestActivitySeq[guestId] ?: 0L
                             shouldTriggerTransient = true
                         } else {
                             webGuestLastSeen.remove(guestId)
+                            webGuestActivitySeq.remove(guestId)
                             authRegistry.revokeDevice(guestId)
                             shouldLegacyDisconnect = true
                         }
                     }
                 }
                 if (shouldTriggerTransient) {
-                    onGuestTransientDisconnect?.invoke(guestId)
+                    beforeTransientDisconnectCallbackHookForTesting?.invoke(
+                        guestId,
+                        capturedRoomInstanceId,
+                        capturedActivitySeq
+                    )
+                    val versionedCallback = onGuestTransientDisconnectVersioned
+                    if (versionedCallback != null) {
+                        versionedCallback.invoke(guestId, capturedRoomInstanceId, capturedActivitySeq)
+                    } else {
+                        onGuestTransientDisconnect?.invoke(guestId)
+                    }
+                    afterTransientDisconnectCallbackHookForTesting?.invoke(
+                        guestId,
+                        capturedRoomInstanceId,
+                        capturedActivitySeq
+                    )
                 } else if (shouldLegacyDisconnect) {
                     onGuestDisconnected(guestId)
                 }
@@ -540,6 +616,7 @@ class WebGuestHttpServer(
                 } else {
                     webGuestLastSeen[cred.deviceId] = System.currentTimeMillis()
                     transientDisconnectedGuests.remove(cred.deviceId)
+                    webGuestActivitySeq[cred.deviceId] = (webGuestActivitySeq[cred.deviceId] ?: 0L) + 1L
                     true
                 }
             }
@@ -685,9 +762,19 @@ class WebGuestHttpServer(
             )
         }
 
-        synchronized(guestActivityLock) {
-            webGuestLastSeen[cred.deviceId] = System.currentTimeMillis()
-            transientDisconnectedGuests.remove(cred.deviceId)
+        val joinedWhileActive = synchronized(guestActivityLock) {
+            if (isRoomEnded) {
+                false
+            } else {
+                webGuestLastSeen[cred.deviceId] = System.currentTimeMillis()
+                transientDisconnectedGuests.remove(cred.deviceId)
+                webGuestActivitySeq[cred.deviceId] = (webGuestActivitySeq[cred.deviceId] ?: 0L) + 1L
+                true
+            }
+        }
+        if (!joinedWhileActive) {
+            writeRoomEnded(output, allowedOrigin)
+            return
         }
 
         val guestDevice = ConnectedDevice(

@@ -108,6 +108,7 @@ object LocalNetworkEngine {
         onGuestConnected: (ConnectedDevice) -> Unit,
         onGuestDisconnected: (String) -> Unit,
         onGuestTransientDisconnect: ((String) -> Unit)? = null,
+        onGuestTransientDisconnectVersioned: ((String, String, Long) -> Unit)? = null,
         onGuestAuthenticatedActivity: ((String, String) -> Boolean)? = null,
         webStaleGuestTimeoutMs: Long = WebGuestHttpServer.DEFAULT_STALE_GUEST_TIMEOUT_MS,
         webCleanupIntervalMs: Long = WebGuestHttpServer.DEFAULT_CLEANUP_INTERVAL_MS
@@ -140,6 +141,7 @@ object LocalNetworkEngine {
             onGuestConnected = onGuestConnected,
             onGuestDisconnected = onGuestDisconnected,
             onGuestTransientDisconnect = onGuestTransientDisconnect,
+            onGuestTransientDisconnectVersioned = onGuestTransientDisconnectVersioned,
             onGuestAuthenticatedActivity = onGuestAuthenticatedActivity
         )
         val webPort = httpServer.start(roomCode, initialSession)
@@ -181,6 +183,22 @@ object LocalNetworkEngine {
      */
     fun revokeGuestSession(deviceId: String) {
         webServer?.revokeGuest(deviceId)
+    }
+
+    /**
+     * Revalida atomicamente sob guestActivityLock se a geração de atividade Web informada
+     * ainda corresponde à geração vigente do participante na instância atual da sala.
+     */
+    internal fun isWebActivitySequenceCurrent(
+        deviceId: String,
+        expectedRoomInstanceId: String,
+        expectedActivitySeq: Long
+    ): Boolean {
+        return webServer?.isActivitySequenceCurrentForTransientDisconnect(
+            deviceId = deviceId,
+            expectedRoomInstanceId = expectedRoomInstanceId,
+            expectedActivitySeq = expectedActivitySeq
+        ) == true
     }
 
     /**
