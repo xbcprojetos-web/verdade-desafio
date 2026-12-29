@@ -175,11 +175,18 @@ class HostServer(
 
             connectedClients.forEach { (deviceId, handler) ->
                 if (now - handler.lastPongTime > clientTimeoutMs) {
-                    Log.w(TAG, "Client $deviceId timed out after ${clientTimeoutMs}ms. Removing connection.")
-                    connectedClients.remove(deviceId, handler)
-                    authRegistry.revokeDevice(deviceId)
+                    Log.w(TAG, "Client $deviceId timed out after ${clientTimeoutMs}ms. Closing socket.")
+                    val removed = connectedClients.remove(deviceId, handler)
                     handler.close()
-                    onGuestDisconnected(deviceId)
+                    if (removed && !isRoomEnded) {
+                        val transientCallback = onGuestTransientDisconnect
+                        if (transientCallback != null) {
+                            transientCallback(deviceId)
+                        } else {
+                            authRegistry.revokeDevice(deviceId)
+                            onGuestDisconnected(deviceId)
+                        }
+                    }
                 } else {
                     handler.sendLine(pingMsg)
                 }
@@ -430,14 +437,19 @@ class HostServer(
                 val physicalPref = sanitizePhysicalPreference(payload.optString("physicalPreference", ""))
                 val playerLevel = payload.optInt("playerLevel", 1).coerceIn(1, 99)
 
-                // Reconnection: preserve server-assigned identity ONLY if client proves possession of valid token
-                val existingCred = authRegistry.authenticate(
-                    presentedToken = netMsg.authToken.ifBlank { payload.optString("sessionToken", "") },
-                    expectedRoomInstanceId = expectedRoomInstanceId,
-                    expectedRoomCode = expectedRoomCode
-                )
-
-                val issuedCred = if (existingCred != null && existingCred.role == DeviceRole.GUEST) {
+                // Reconnection: preserve server-assigned identity ONLY if client proves possession of valid token.
+                // If an explicit invalid/revoked/expired token is presented, reject instead of silently minting a duplicate guest.
+                val presentedToken = netMsg.authToken.trim().ifBlank { payload.optString("sessionToken", "").trim() }
+                val issuedCred = if (presentedToken.isNotBlank()) {
+                    val existingCred = authRegistry.authenticate(
+                        presentedToken = presentedToken,
+                        expectedRoomInstanceId = expectedRoomInstanceId,
+                        expectedRoomCode = expectedRoomCode
+                    )
+                    if (existingCred == null || existingCred.role != DeviceRole.GUEST) {
+                        sendRejectAndClose("Credencial inválida ou expirada.")
+                        return
+                    }
                     existingCred
                 } else {
                     val assignedId = authRegistry.generateSecureDeviceId("TCP")

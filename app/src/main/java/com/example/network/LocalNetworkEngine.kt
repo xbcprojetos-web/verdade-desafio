@@ -107,7 +107,10 @@ object LocalNetworkEngine {
         onClientMessage: (RoomSyncProtocol.NetMessage) -> Unit,
         onGuestConnected: (ConnectedDevice) -> Unit,
         onGuestDisconnected: (String) -> Unit,
-        onGuestTransientDisconnect: ((String) -> Unit)? = null
+        onGuestTransientDisconnect: ((String) -> Unit)? = null,
+        onGuestAuthenticatedActivity: ((String, String) -> Boolean)? = null,
+        webStaleGuestTimeoutMs: Long = WebGuestHttpServer.DEFAULT_STALE_GUEST_TIMEOUT_MS,
+        webCleanupIntervalMs: Long = WebGuestHttpServer.DEFAULT_CLEANUP_INTERVAL_MS
     ): String {
         stopHostServer()
 
@@ -131,9 +134,13 @@ object LocalNetworkEngine {
         val httpServer = WebGuestHttpServer(
             preferredPort = RoomSyncProtocol.DEFAULT_WEB_PORT,
             authRegistry = authRegistry,
+            staleGuestTimeoutMs = webStaleGuestTimeoutMs,
+            cleanupIntervalMs = webCleanupIntervalMs,
             onClientMessageReceived = onClientMessage,
             onGuestConnected = onGuestConnected,
-            onGuestDisconnected = onGuestDisconnected
+            onGuestDisconnected = onGuestDisconnected,
+            onGuestTransientDisconnect = onGuestTransientDisconnect,
+            onGuestAuthenticatedActivity = onGuestAuthenticatedActivity
         )
         val webPort = httpServer.start(roomCode, initialSession)
         webServer = httpServer
@@ -166,6 +173,13 @@ object LocalNetworkEngine {
      */
     fun kickGuest(deviceId: String, reason: String = "Você foi removido da sala pelo anfitrião.") {
         hostServer?.kickClient(deviceId, reason)
+        webServer?.revokeGuest(deviceId)
+    }
+
+    /**
+     * Revoga credencial e estado de presença de um convidado após expiração da janela ou desconexão definitiva.
+     */
+    fun revokeGuestSession(deviceId: String) {
         webServer?.revokeGuest(deviceId)
     }
 

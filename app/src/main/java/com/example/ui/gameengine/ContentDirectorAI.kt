@@ -1,7 +1,6 @@
 package com.example.ui.gameengine
 
-import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.mutableStateOf
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlin.random.Random
 import com.example.ui.gameengine.ExperienceDirectorAI.SessionEmotionalState
 import com.example.ui.gameengine.ExperienceDirectorAI.DramaticMoment
@@ -90,8 +89,8 @@ object ContentDirectorAI {
     private val registeredGlobalIds = HashSet<String>()
 
     // Memory tracking for anti-repetition & dynamic balancing
-    val recentCategoryHistory = mutableStateListOf<String>()
-    val recentItemsHistory = mutableStateListOf<String>()
+    val recentCategoryHistory = mutableListOf<String>()
+    val recentItemsHistory = mutableListOf<String>()
     val categoryTotalCounts = mutableMapOf<String, Int>()
     var lastSelectedItem: SmartContentItem? = null
 
@@ -139,7 +138,7 @@ object ContentDirectorAI {
         val warningReason: String?
     )
 
-    val poolAuditLogs = mutableStateListOf<PoolAuditLog>()
+    val poolAuditLogs = mutableListOf<PoolAuditLog>()
 
     init {
         resetDirector()
@@ -294,7 +293,7 @@ object ContentDirectorAI {
     )
 
     var DEBUG_DIAGNOSTICS = false
-    val lastSelectionDiagnostics = mutableStateOf<SelectionDiagnostics?>(null)
+    val lastSelectionDiagnostics = MutableStateFlow<SelectionDiagnostics?>(null)
 
     private fun categoryMatchesPackEnabled(itemCategory: String, enabledCategories: List<String>): Boolean {
         if (enabledCategories.isEmpty()) return true

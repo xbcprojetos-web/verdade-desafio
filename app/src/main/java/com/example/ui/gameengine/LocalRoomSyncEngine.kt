@@ -35,8 +35,10 @@ object LocalRoomSyncEngine {
 
     private val secureRandom = SecureRandom()
     private val roomScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+    private val lifecycleLock = Any()
     private var countdownJob: Job? = null
     private val reconnectionGraceJobs = ConcurrentHashMap<String, Job>()
+    private val deviceConnectionEpochs = ConcurrentHashMap<String, Long>()
 
     private val activeRoomsRegistry = ConcurrentHashMap<String, LocalRoomSession>()
     private val closedRoomCodes = ConcurrentHashMap.newKeySet<String>()
@@ -44,6 +46,15 @@ object LocalRoomSyncEngine {
 
     @Volatile
     internal var reconnectionGraceWindowMs: Long = com.example.network.HostServer.DEFAULT_CLIENT_TIMEOUT_MS
+
+    @Volatile
+    internal var webStaleGuestTimeoutMs: Long = com.example.network.WebGuestHttpServer.DEFAULT_STALE_GUEST_TIMEOUT_MS
+
+    @Volatile
+    internal var webCleanupIntervalMs: Long = com.example.network.WebGuestHttpServer.DEFAULT_CLEANUP_INTERVAL_MS
+
+    @Volatile
+    internal var onGuestFinalDisconnectHookForTesting: ((String) -> Unit)? = null
 
     @Volatile
     private var isShuttingDownRoom: Boolean = false
@@ -202,6 +213,12 @@ object LocalRoomSyncEngine {
         _recentReactionsFlow.value = emptyList()
         connectionStatusMessage = "Sala #$code ativa"
 
+        synchronized(lifecycleLock) {
+            reconnectionGraceJobs.values.forEach { it.cancel() }
+            reconnectionGraceJobs.clear()
+            deviceConnectionEpochs.clear()
+        }
+
         LocalNetworkEngine.startHostServer(
             roomCode = code,
             initialSession = newRoom,
@@ -209,7 +226,12 @@ object LocalRoomSyncEngine {
             onClientMessage = { netMsg -> handleClientMessageOnHost(netMsg) },
             onGuestConnected = { guestDevice -> handleGuestConnectedOnHost(guestDevice) },
             onGuestDisconnected = { guestId -> handleGuestDisconnectedOnHost(guestId) },
-            onGuestTransientDisconnect = { guestId -> handleGuestTransientDisconnectOnHost(guestId) }
+            onGuestTransientDisconnect = { guestId -> handleGuestTransientDisconnectOnHost(guestId) },
+            onGuestAuthenticatedActivity = { guestId, roomInstId ->
+                handleGuestAuthenticatedActivityOnHost(guestId, roomInstId)
+            },
+            webStaleGuestTimeoutMs = webStaleGuestTimeoutMs,
+            webCleanupIntervalMs = webCleanupIntervalMs
         )
 
         if (enableCloudRelay) {
@@ -570,136 +592,235 @@ object LocalRoomSyncEngine {
     // --- HOST SOCKET NETWORK HANDLERS ---
 
     private fun handleGuestConnectedOnHost(guestDevice: ConnectedDevice) {
-        val current = _currentRoom.value ?: return
-        if (current.roomState.isTerminal()) return
-        // NEVER allow a guest connection to overwrite the HOST or TV_DISPLAY slot!
-        if (guestDevice.id == current.hostDeviceId) return
+        synchronized(lifecycleLock) {
+            val current = _currentRoom.value ?: return
+            if (isShuttingDownRoom || current.roomState.isTerminal()) return
+            // NEVER allow a guest connection to overwrite the HOST or TV_DISPLAY slot!
+            if (guestDevice.id == current.hostDeviceId) return
+            // Atomic guard against concurrent expiry/revocation: never re-add a revoked guest.
+            val credValid = authRegistry.getCredentialForDevice(guestDevice.id)
+                ?.isValidAt(System.currentTimeMillis(), current.roomInstanceId, current.roomCode) == true
+            if (!credValid) return
 
-        reconnectionGraceJobs.remove(guestDevice.id)?.cancel()
+            deviceConnectionEpochs[guestDevice.id] = (deviceConnectionEpochs[guestDevice.id] ?: 0L) + 1L
+            reconnectionGraceJobs.remove(guestDevice.id)?.cancel()
 
-        val wasExisting = current.devices.any { it.id == guestDevice.id && it.role == DeviceRole.GUEST }
-        if (!wasExisting && isCountdownActive()) {
-            cancelCountdown()
-        }
-
-        connectionStatusMessage = if (wasExisting) {
-            "${guestDevice.name} reconectou à sala"
-        } else {
-            "${guestDevice.name} entrou na sala"
-        }
-
-        updateRoomState { room ->
-            // Match strictly by stable device ID (never overwrite another participant by name collision!)
-            val existsById = room.devices.any { it.id == guestDevice.id && it.role == DeviceRole.GUEST }
-            val updatedDevices = if (existsById) {
-                room.devices.map { existing ->
-                    if (existing.id == guestDevice.id) {
-                        val nextPref = guestDevice.physicalPreference.ifBlank { existing.physicalPreference }
-                        val nextGender = if (guestDevice.gender != "Não informado") guestDevice.gender else existing.gender
-                        existing.copy(
-                            name = guestDevice.name.ifBlank { existing.name },
-                            avatarEmoji = guestDevice.avatarEmoji.ifBlank { existing.avatarEmoji },
-                            gender = nextGender,
-                            physicalPreference = nextPref,
-                            playerLevel = guestDevice.playerLevel.coerceAtLeast(1),
-                            connectionStatus = ParticipantConnectionStatus.CONNECTED
-                        )
-                    } else {
-                        existing
-                    }
-                }
-            } else {
-                room.devices + guestDevice.copy(
-                    role = DeviceRole.GUEST,
-                    isReady = false,
-                    connectionStatus = ParticipantConnectionStatus.CONNECTED
-                )
+            val existingBefore = current.devices.find { it.id == guestDevice.id && it.role == DeviceRole.GUEST }
+            val wasExisting = existingBefore != null
+            if (!wasExisting && isCountdownActive()) {
+                cancelCountdown()
             }
-            val next = room.copy(devices = updatedDevices)
-            next.copy(roomState = computeLobbyReadinessState(next))
+
+            connectionStatusMessage = if (wasExisting) {
+                "${existingBefore?.name?.ifBlank { guestDevice.name } ?: guestDevice.name} reconectou à sala"
+            } else {
+                "${guestDevice.name} entrou na sala"
+            }
+
+            updateRoomState { room ->
+                // Match strictly by stable device ID (never overwrite another participant by name collision!)
+                val existsById = room.devices.any { it.id == guestDevice.id && it.role == DeviceRole.GUEST }
+                val updatedDevices = if (existsById) {
+                    room.devices.map { existing ->
+                        if (existing.id == guestDevice.id) {
+                            val nextPref = guestDevice.physicalPreference.ifBlank { existing.physicalPreference }
+                            val nextGender = if (guestDevice.gender != "Não informado") guestDevice.gender else existing.gender
+                            // Recovery NEVER auto-restores isReady; guest must explicitly reconfirm readiness in lobby.
+                            val nextReady = if (existing.connectionStatus != ParticipantConnectionStatus.CONNECTED ||
+                                room.roomState != RoomState.GAME_IN_PROGRESS
+                            ) {
+                                false
+                            } else {
+                                existing.isReady
+                            }
+                            existing.copy(
+                                name = guestDevice.name.ifBlank { existing.name },
+                                avatarEmoji = guestDevice.avatarEmoji.ifBlank { existing.avatarEmoji },
+                                gender = nextGender,
+                                physicalPreference = nextPref,
+                                playerLevel = guestDevice.playerLevel.coerceAtLeast(1),
+                                isReady = nextReady,
+                                connectionStatus = ParticipantConnectionStatus.CONNECTED
+                            )
+                        } else {
+                            existing
+                        }
+                    }
+                } else {
+                    room.devices + guestDevice.copy(
+                        role = DeviceRole.GUEST,
+                        isReady = false,
+                        connectionStatus = ParticipantConnectionStatus.CONNECTED
+                    )
+                }
+                val next = room.copy(devices = updatedDevices)
+                next.copy(roomState = computeLobbyReadinessState(next))
+            }
         }
     }
 
     /**
-     * Queda transitória de rede de convidado TCP:
+     * Registra atividade autenticada (ex.: polling GET /api/state ou ação autenticada Web)
+     * e recupera imediatamente o participante caso esteja na janela transitória [ParticipantConnectionStatus.RECONNECTING].
+     * - Verifica atomicamente sob [lifecycleLock] que a sala não expirou e a credencial continua ativa.
+     * - Cancela o timer da janela de tolerância e avança a geração do dispositivo para neutralizar callbacks tardios.
+     * - Restaura [ParticipantConnectionStatus.CONNECTED], preserva perfil completo e NUNCA restaura [ConnectedDevice.isReady].
+     * @return true se o participante permanece válido e ativo na sala; false se foi revogado/removido/encerrado.
+     */
+    internal fun handleGuestAuthenticatedActivityOnHost(guestId: String, roomInstanceId: String): Boolean {
+        synchronized(lifecycleLock) {
+            val current = _currentRoom.value ?: return false
+            if (isShuttingDownRoom || current.roomState.isTerminal()) return false
+            if (current.roomInstanceId != roomInstanceId) return false
+            val existing = current.devices.find { it.id == guestId && it.role == DeviceRole.GUEST } ?: return false
+            val credValid = authRegistry.getCredentialForDevice(guestId)
+                ?.isValidAt(System.currentTimeMillis(), current.roomInstanceId, current.roomCode) == true
+            if (!credValid) return false
+
+            val needsRecovery = existing.connectionStatus != ParticipantConnectionStatus.CONNECTED ||
+                reconnectionGraceJobs.containsKey(guestId)
+            if (needsRecovery) {
+                deviceConnectionEpochs[guestId] = (deviceConnectionEpochs[guestId] ?: 0L) + 1L
+                reconnectionGraceJobs.remove(guestId)?.cancel()
+                connectionStatusMessage = "${existing.name} reconectou à sala"
+                updateRoomState { room ->
+                    val updatedDevices = room.devices.map { dev ->
+                        if (dev.id == guestId) {
+                            dev.copy(
+                                connectionStatus = ParticipantConnectionStatus.CONNECTED,
+                                isReady = false
+                            )
+                        } else {
+                            dev
+                        }
+                    }
+                    val next = room.copy(devices = updatedDevices)
+                    next.copy(roomState = computeLobbyReadinessState(next))
+                }
+            }
+            return true
+        }
+    }
+
+    /**
+     * Queda transitória de rede de convidado (TCP ou Web):
+     * - Idempotente: múltiplas notificações enquanto já está em RECONNECTING não duplicam timers.
      * - Marca RECONNECTING e isReady = false.
      * - Cancela contagem regressiva ativa imediatamente.
      * - Preserva credencial na RoomAuthRegistry durante a janela finita [reconnectionGraceWindowMs].
-     * - Ao expirar a janela sem reconexão, revoga a credencial e remove o convidado de forma determinística.
+     * - Ao expirar a janela sem reconexão (validando roomInstanceId, epoch e job), revoga a credencial
+     *   e remove o convidado exatamente uma vez de forma determinística.
      */
     internal fun handleGuestTransientDisconnectOnHost(guestId: String) {
-        val current = _currentRoom.value ?: return
-        if (current.roomState.isTerminal() || guestId == current.hostDeviceId) return
-        val existing = current.devices.find { it.id == guestId && it.role == DeviceRole.GUEST } ?: return
+        synchronized(lifecycleLock) {
+            val current = _currentRoom.value ?: return
+            if (isShuttingDownRoom || current.roomState.isTerminal() || guestId == current.hostDeviceId) return
+            val existing = current.devices.find { it.id == guestId && it.role == DeviceRole.GUEST } ?: return
 
-        if (isCountdownActive()) {
-            cancelCountdown()
-        }
+            if (existing.connectionStatus == ParticipantConnectionStatus.RECONNECTING &&
+                reconnectionGraceJobs[guestId]?.isActive == true
+            ) {
+                return
+            }
 
-        val targetRoomInstanceId = current.roomInstanceId
-        connectionStatusMessage = "${existing.name} está reconectando..."
-        updateRoomState { room ->
-            val updatedDevices = room.devices.map { dev ->
-                if (dev.id == guestId) {
-                    dev.copy(
-                        isReady = false,
-                        connectionStatus = ParticipantConnectionStatus.RECONNECTING
-                    )
-                } else {
-                    dev
+            if (isCountdownActive()) {
+                cancelCountdown()
+            }
+
+            val targetRoomInstanceId = current.roomInstanceId
+            val scheduledEpoch = (deviceConnectionEpochs[guestId] ?: 0L) + 1L
+            deviceConnectionEpochs[guestId] = scheduledEpoch
+
+            connectionStatusMessage = "${existing.name} está reconectando..."
+            updateRoomState { room ->
+                val updatedDevices = room.devices.map { dev ->
+                    if (dev.id == guestId) {
+                        dev.copy(
+                            isReady = false,
+                            connectionStatus = ParticipantConnectionStatus.RECONNECTING
+                        )
+                    } else {
+                        dev
+                    }
+                }
+                val next = room.copy(devices = updatedDevices)
+                next.copy(roomState = computeLobbyReadinessState(next))
+            }
+
+            reconnectionGraceJobs.remove(guestId)?.cancel()
+            lateinit var graceJob: Job
+            graceJob = roomScope.launch {
+                delay(reconnectionGraceWindowMs.coerceAtLeast(50L))
+                synchronized(lifecycleLock) {
+                    val latest = _currentRoom.value ?: return@synchronized
+                    if (isShuttingDownRoom ||
+                        latest.roomInstanceId != targetRoomInstanceId ||
+                        latest.roomState.isTerminal()
+                    ) {
+                        return@synchronized
+                    }
+                    if (deviceConnectionEpochs[guestId] != scheduledEpoch) {
+                        return@synchronized
+                    }
+                    if (reconnectionGraceJobs[guestId] !== graceJob) {
+                        return@synchronized
+                    }
+                    val guestNow = latest.devices.find { it.id == guestId && it.role == DeviceRole.GUEST }
+                        ?: return@synchronized
+                    if (guestNow.connectionStatus == ParticipantConnectionStatus.RECONNECTING) {
+                        reconnectionGraceJobs.remove(guestId, graceJob)
+                        handleGuestDisconnectedOnHost(guestId)
+                    }
                 }
             }
-            val next = room.copy(devices = updatedDevices)
-            next.copy(roomState = computeLobbyReadinessState(next))
+            reconnectionGraceJobs[guestId] = graceJob
         }
-
-        reconnectionGraceJobs.remove(guestId)?.cancel()
-        val graceJob = roomScope.launch {
-            delay(reconnectionGraceWindowMs.coerceAtLeast(50L))
-            val latest = _currentRoom.value ?: return@launch
-            if (latest.roomInstanceId != targetRoomInstanceId || latest.roomState.isTerminal()) return@launch
-            val guestNow = latest.devices.find { it.id == guestId } ?: return@launch
-            if (guestNow.connectionStatus != ParticipantConnectionStatus.CONNECTED) {
-                reconnectionGraceJobs.remove(guestId)
-                handleGuestDisconnectedOnHost(guestId)
-            }
-        }
-        reconnectionGraceJobs[guestId] = graceJob
     }
 
     private fun handleGuestDisconnectedOnHost(guestId: String) {
-        val current = _currentRoom.value ?: return
-        if (guestId == current.hostDeviceId) return
-        reconnectionGraceJobs.remove(guestId)?.cancel()
-        if (isCountdownActive()) {
-            cancelCountdown()
-        }
-        authRegistry.revokeDevice(guestId)
-        val disconnectedName = current.devices.find { it.id == guestId }?.name ?: "Um participante"
-        connectionStatusMessage = "$disconnectedName saiu da sala"
-        updateRoomState { room ->
-            val updatedDevices = room.devices.filterNot { it.id == guestId }
-            val next = room.copy(devices = updatedDevices)
-            next.copy(roomState = computeLobbyReadinessState(next))
+        synchronized(lifecycleLock) {
+            val current = _currentRoom.value
+            reconnectionGraceJobs.remove(guestId)?.cancel()
+            deviceConnectionEpochs.remove(guestId)
+            authRegistry.revokeDevice(guestId)
+            LocalNetworkEngine.revokeGuestSession(guestId)
+
+            if (current == null || guestId == current.hostDeviceId) return
+            val existing = current.devices.find { it.id == guestId } ?: return
+
+            if (isCountdownActive()) {
+                cancelCountdown()
+            }
+            connectionStatusMessage = "${existing.name} saiu da sala"
+            updateRoomState { room ->
+                val updatedDevices = room.devices.filterNot { it.id == guestId }
+                val next = room.copy(devices = updatedDevices)
+                next.copy(roomState = computeLobbyReadinessState(next))
+            }
+            onGuestFinalDisconnectHookForTesting?.invoke(guestId)
         }
     }
 
     /**
-     * Expulsa um convidado específico da sala (somente Host), revoga seu token e desconecta TCP/Web.
+     * Expulsa um convidado específico da sala (somente Host), revoga seu token e desconecta TCP/Web
+     * imediatamente sem janela de reconexão.
      */
     fun kickDevice(targetDeviceId: String, reason: String = "Você foi removido da sala pelo anfitrião."): Boolean {
-        if (!isMyDeviceHost()) return false
-        val current = _currentRoom.value ?: return false
-        if (targetDeviceId == current.hostDeviceId) return false
-        if (current.devices.none { it.id == targetDeviceId }) return false
+        synchronized(lifecycleLock) {
+            if (!isMyDeviceHost()) return false
+            val current = _currentRoom.value ?: return false
+            if (targetDeviceId == current.hostDeviceId) return false
+            if (current.devices.none { it.id == targetDeviceId }) return false
 
-        reconnectionGraceJobs.remove(targetDeviceId)?.cancel()
-        if (isCountdownActive()) {
-            cancelCountdown()
+            reconnectionGraceJobs.remove(targetDeviceId)?.cancel()
+            deviceConnectionEpochs.remove(targetDeviceId)
+            if (isCountdownActive()) {
+                cancelCountdown()
+            }
+            LocalNetworkEngine.kickGuest(targetDeviceId, reason)
+            handleGuestDisconnectedOnHost(targetDeviceId)
+            return true
         }
-        LocalNetworkEngine.kickGuest(targetDeviceId, reason)
-        handleGuestDisconnectedOnHost(targetDeviceId)
-        return true
     }
 
     /**
@@ -955,7 +1076,7 @@ object LocalRoomSyncEngine {
         val current = _currentRoom.value ?: return false
         val target = current.devices.find { it.id == targetDeviceId } ?: return false
         val nextReady = !target.isReady
-        if (nextReady && !target.isProfileComplete()) {
+        if (nextReady && (target.connectionStatus != ParticipantConnectionStatus.CONNECTED || !target.isProfileComplete())) {
             return false
         }
         if (!nextReady && isCountdownActive()) {
@@ -1293,15 +1414,20 @@ object LocalRoomSyncEngine {
      * - Marks room code as closed to block reconnect attempts.
      */
     fun leaveRoom() {
-        isShuttingDownRoom = true
-        countdownJob?.cancel()
-        countdownJob = null
-        reconnectionGraceJobs.values.forEach { it.cancel() }
-        reconnectionGraceJobs.clear()
+        val closingRoom: LocalRoomSession?
+        val wasHost: Boolean
+        synchronized(lifecycleLock) {
+            isShuttingDownRoom = true
+            countdownJob?.cancel()
+            countdownJob = null
+            reconnectionGraceJobs.values.forEach { it.cancel() }
+            reconnectionGraceJobs.clear()
+            deviceConnectionEpochs.clear()
 
-        val closingRoom = _currentRoom.value
+            closingRoom = _currentRoom.value
+            wasHost = closingRoom != null && closingRoom.hostDeviceId == myDeviceId && activeGuestDeviceId == null
+        }
         val closingCode = closingRoom?.roomCode
-        val wasHost = closingRoom != null && closingRoom.hostDeviceId == myDeviceId && activeGuestDeviceId == null
 
         if (closingRoom != null) {
             val endedRoom = closingRoom.copy(

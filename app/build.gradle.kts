@@ -82,7 +82,7 @@ android {
       isIncludeAndroidResources = true
       all {
         it.maxHeapSize = "2g"
-        it.forkEvery = 4
+        it.forkEvery = 12
       }
     }
   }

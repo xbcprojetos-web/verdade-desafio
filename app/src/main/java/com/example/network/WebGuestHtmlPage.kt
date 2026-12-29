@@ -582,6 +582,7 @@ async function fetchState() {
     if (!res.ok) throw new Error('HTTP ' + res.status);
 
     const session = await res.json();
+    const recoveredFromInstability = consecutiveFailures > 0;
     consecutiveFailures = 0;
 
     if (!session || session.roomState === 'ENDED' || session.roomState === 'HOST_TIMEOUT') {
@@ -590,7 +591,8 @@ async function fetchState() {
     }
 
     const devices = session.devices || [];
-    if (!devices.some(d => d.id === myDeviceId)) {
+    const me = devices.find(d => d.id === myDeviceId);
+    if (!me) {
       terminateLocalSession('Você foi desconectado da sala.');
       return;
     }
@@ -599,6 +601,9 @@ async function fetchState() {
     pill.textContent = '● Conectado';
     pill.className = 'pill live';
     renderSession(session);
+    if (recoveredFromInstability && session.roomState !== 'GAME_IN_PROGRESS' && !me.isReady) {
+      showToast('🔄 Conexão restabelecida! Confirme "Estou Pronto" novamente.');
+    }
   } catch (e) {
     if (!mySessionToken) return;
     consecutiveFailures++;

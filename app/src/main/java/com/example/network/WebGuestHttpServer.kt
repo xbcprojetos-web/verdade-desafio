@@ -43,7 +43,9 @@ class WebGuestHttpServer(
     private val cleanupIntervalMs: Long = DEFAULT_CLEANUP_INTERVAL_MS,
     private val onClientMessageReceived: (RoomSyncProtocol.NetMessage) -> Unit,
     private val onGuestConnected: (ConnectedDevice) -> Unit,
-    private val onGuestDisconnected: (String) -> Unit
+    private val onGuestDisconnected: (String) -> Unit,
+    private val onGuestTransientDisconnect: ((String) -> Unit)? = null,
+    private val onGuestAuthenticatedActivity: ((String, String) -> Boolean)? = null
 ) {
 
     companion object {
@@ -58,8 +60,10 @@ class WebGuestHttpServer(
     private var cleanupJob: Job? = null
     private var scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
+    private val guestActivityLock = Any()
     private val latestSessionRef = AtomicReference<LocalRoomSession?>(null)
     private val webGuestLastSeen = ConcurrentHashMap<String, Long>()
+    private val transientDisconnectedGuests = ConcurrentHashMap.newKeySet<String>()
 
     var activePort: Int = preferredPort
         private set
@@ -146,11 +150,17 @@ class WebGuestHttpServer(
     fun markRoomEnded(endedSession: LocalRoomSession) {
         isRoomEnded = true
         latestSessionRef.set(endedSession.copy(roomState = RoomState.ENDED))
-        webGuestLastSeen.clear()
+        synchronized(guestActivityLock) {
+            webGuestLastSeen.clear()
+            transientDisconnectedGuests.clear()
+        }
     }
 
     fun revokeGuest(deviceId: String) {
-        webGuestLastSeen.remove(deviceId)
+        synchronized(guestActivityLock) {
+            webGuestLastSeen.remove(deviceId)
+            transientDisconnectedGuests.remove(deviceId)
+        }
         authRegistry.revokeDevice(deviceId)
     }
 
@@ -174,7 +184,10 @@ class WebGuestHttpServer(
             scope.cancel()
         }
 
-        webGuestLastSeen.clear()
+        synchronized(guestActivityLock) {
+            webGuestLastSeen.clear()
+            transientDisconnectedGuests.clear()
+        }
         latestSessionRef.set(null)
         Log.d(TAG, "WebGuestHttpServer stopped.")
     }
@@ -196,15 +209,37 @@ class WebGuestHttpServer(
 
     private suspend fun staleGuestCleanupLoop() {
         while (isRunning && scope.isActive) {
-            delay(cleanupIntervalMs)
+            delay(cleanupIntervalMs.coerceAtLeast(25L))
+            if (!isRunning || isRoomEnded) continue
             val now = System.currentTimeMillis()
-            val expiredIds = webGuestLastSeen.entries
-                .filter { now - it.value > staleGuestTimeoutMs }
+            val candidates = webGuestLastSeen.entries
+                .filter { (guestId, lastSeen) ->
+                    now - lastSeen > staleGuestTimeoutMs && guestId !in transientDisconnectedGuests
+                }
                 .map { it.key }
-            for (guestId in expiredIds) {
-                webGuestLastSeen.remove(guestId)
-                authRegistry.revokeDevice(guestId)
-                onGuestDisconnected(guestId)
+
+            for (guestId in candidates) {
+                var shouldTriggerTransient = false
+                var shouldLegacyDisconnect = false
+                synchronized(guestActivityLock) {
+                    val freshLastSeen = webGuestLastSeen[guestId] ?: return@synchronized
+                    val checkNow = System.currentTimeMillis()
+                    if (!isRoomEnded && checkNow - freshLastSeen > staleGuestTimeoutMs && guestId !in transientDisconnectedGuests) {
+                        if (onGuestTransientDisconnect != null) {
+                            transientDisconnectedGuests.add(guestId)
+                            shouldTriggerTransient = true
+                        } else {
+                            webGuestLastSeen.remove(guestId)
+                            authRegistry.revokeDevice(guestId)
+                            shouldLegacyDisconnect = true
+                        }
+                    }
+                }
+                if (shouldTriggerTransient) {
+                    onGuestTransientDisconnect?.invoke(guestId)
+                } else if (shouldLegacyDisconnect) {
+                    onGuestDisconnected(guestId)
+                }
             }
         }
     }
@@ -453,12 +488,7 @@ class WebGuestHttpServer(
                 }
 
                 method == "POST" && path == "/api/leave" -> {
-                    handleAuthenticatedAction(headers, output, allowedOrigin) { cred, _ ->
-                        webGuestLastSeen.remove(cred.deviceId)
-                        authRegistry.revokeDevice(cred.deviceId)
-                        onGuestDisconnected(cred.deviceId)
-                        writeJsonOk(output, allowedOrigin)
-                    }
+                    handleAuthenticatedLeave(headers, output, allowedOrigin)
                 }
 
                 else -> {
@@ -475,7 +505,74 @@ class WebGuestHttpServer(
         }
     }
 
-    private fun handleAuthenticatedState(
+    private fun authenticateAndTouchGuest(
+        headers: Map<String, String>,
+        output: OutputStream,
+        allowedOrigin: String?
+    ): Pair<com.example.ui.gameengine.RoomSessionCredential, LocalRoomSession>? {
+        val session = latestSessionRef.get()
+        if (isRoomEnded || session == null || session.roomState == RoomState.ENDED) {
+            writeRoomEnded(output, allowedOrigin)
+            return null
+        }
+        val token = extractBearerToken(headers)
+        val roomInstanceId = activeRoomInstanceId
+        val roomCode = activeRoomCode
+        val cred = authRegistry.authenticate(token, roomInstanceId, roomCode)
+        if (cred == null) {
+            writeJsonError(output, 401, "Sessão inválida ou expirada.", allowedOrigin)
+            return null
+        }
+        val stillInRoom = session.devices.any { it.id == cred.deviceId }
+        if (!stillInRoom) {
+            revokeGuest(cred.deviceId)
+            writeJsonError(output, 401, "Participante desconectado da sala.", allowedOrigin)
+            return null
+        }
+
+        val touchedValid = synchronized(guestActivityLock) {
+            if (isRoomEnded) {
+                false
+            } else {
+                val rechecked = authRegistry.authenticate(token, roomInstanceId, roomCode)
+                if (rechecked == null) {
+                    false
+                } else {
+                    webGuestLastSeen[cred.deviceId] = System.currentTimeMillis()
+                    transientDisconnectedGuests.remove(cred.deviceId)
+                    true
+                }
+            }
+        }
+        if (!touchedValid) {
+            if (isRoomEnded) {
+                writeRoomEnded(output, allowedOrigin)
+            } else {
+                writeJsonError(output, 401, "Sessão inválida ou expirada.", allowedOrigin)
+            }
+            return null
+        }
+
+        val activityAccepted = onGuestAuthenticatedActivity?.invoke(cred.deviceId, roomInstanceId) ?: true
+        if (!activityAccepted) {
+            revokeGuest(cred.deviceId)
+            if (isRoomEnded) {
+                writeRoomEnded(output, allowedOrigin)
+            } else {
+                writeJsonError(output, 401, "Sessão inválida ou expirada.", allowedOrigin)
+            }
+            return null
+        }
+
+        val refreshedSession = latestSessionRef.get()
+        if (isRoomEnded || refreshedSession == null || refreshedSession.roomState == RoomState.ENDED) {
+            writeRoomEnded(output, allowedOrigin)
+            return null
+        }
+        return cred to refreshedSession
+    }
+
+    private fun handleAuthenticatedLeave(
         headers: Map<String, String>,
         output: OutputStream,
         allowedOrigin: String?
@@ -491,15 +588,17 @@ class WebGuestHttpServer(
             writeJsonError(output, 401, "Sessão inválida ou expirada.", allowedOrigin)
             return
         }
-        val stillInRoom = session.devices.any { it.id == cred.deviceId }
-        if (!stillInRoom) {
-            webGuestLastSeen.remove(cred.deviceId)
-            authRegistry.revokeDevice(cred.deviceId)
-            writeJsonError(output, 401, "Participante desconectado da sala.", allowedOrigin)
-            return
-        }
+        revokeGuest(cred.deviceId)
+        onGuestDisconnected(cred.deviceId)
+        writeJsonOk(output, allowedOrigin)
+    }
 
-        webGuestLastSeen[cred.deviceId] = System.currentTimeMillis()
+    private fun handleAuthenticatedState(
+        headers: Map<String, String>,
+        output: OutputStream,
+        allowedOrigin: String?
+    ) {
+        val (cred, session) = authenticateAndTouchGuest(headers, output, allowedOrigin) ?: return
         val scopedJson = RoomSyncProtocol.serializeSessionForViewer(
             session = session,
             viewerDeviceId = cred.deviceId,
@@ -514,26 +613,7 @@ class WebGuestHttpServer(
         allowedOrigin: String?,
         action: (com.example.ui.gameengine.RoomSessionCredential, LocalRoomSession) -> Unit
     ) {
-        val session = latestSessionRef.get()
-        if (isRoomEnded || session == null || session.roomState == RoomState.ENDED) {
-            writeRoomEnded(output, allowedOrigin)
-            return
-        }
-        val token = extractBearerToken(headers)
-        val cred = authRegistry.authenticate(token, activeRoomInstanceId, activeRoomCode)
-        if (cred == null) {
-            writeJsonError(output, 401, "Sessão inválida ou expirada.", allowedOrigin)
-            return
-        }
-        val stillInRoom = session.devices.any { it.id == cred.deviceId }
-        if (!stillInRoom) {
-            webGuestLastSeen.remove(cred.deviceId)
-            authRegistry.revokeDevice(cred.deviceId)
-            writeJsonError(output, 401, "Participante desconectado da sala.", allowedOrigin)
-            return
-        }
-
-        webGuestLastSeen[cred.deviceId] = System.currentTimeMillis()
+        val (cred, session) = authenticateAndTouchGuest(headers, output, allowedOrigin) ?: return
         action(cred, session)
     }
 
@@ -579,11 +659,21 @@ class WebGuestHttpServer(
 
         authRegistry.clearFailedAttempts(remoteIp)
 
-        // Reuse server-assigned identity ONLY when presenting a valid active token for this same roomInstanceId
-        val existingToken = extractBearerToken(headers) ?: req.optString("sessionToken", "").takeIf { it.isNotBlank() }
-        val existingCred = authRegistry.authenticate(existingToken, activeRoomInstanceId, activeRoomCode)
-
-        val cred = if (existingCred != null && existingCred.role == DeviceRole.GUEST) {
+        // Reuse server-assigned identity ONLY when presenting a valid active token for this same roomInstanceId.
+        // If a client explicitly presents an invalid, revoked, expired, or cross-room token, reject with 401.
+        val presentedToken = extractBearerToken(headers) ?: req.optString("sessionToken", "").trim().takeIf { it.isNotBlank() }
+        val cred = if (presentedToken != null) {
+            val existingCred = authRegistry.authenticate(presentedToken, activeRoomInstanceId, activeRoomCode)
+            if (existingCred == null || existingCred.role != DeviceRole.GUEST) {
+                writeJsonError(output, 401, "Credencial de sessão inválida, expirada ou revogada.", allowedOrigin)
+                return
+            }
+            val stillInRoom = session.devices.any { it.id == existingCred.deviceId }
+            if (!stillInRoom) {
+                revokeGuest(existingCred.deviceId)
+                writeJsonError(output, 401, "Sessão expirada. Entre novamente na sala.", allowedOrigin)
+                return
+            }
             existingCred
         } else {
             val serverGuestId = authRegistry.generateSecureDeviceId("WEB")
@@ -595,7 +685,10 @@ class WebGuestHttpServer(
             )
         }
 
-        webGuestLastSeen[cred.deviceId] = System.currentTimeMillis()
+        synchronized(guestActivityLock) {
+            webGuestLastSeen[cred.deviceId] = System.currentTimeMillis()
+            transientDisconnectedGuests.remove(cred.deviceId)
+        }
 
         val guestDevice = ConnectedDevice(
             id = cred.deviceId,
@@ -608,6 +701,12 @@ class WebGuestHttpServer(
             connectionStatus = ParticipantConnectionStatus.CONNECTED
         )
         onGuestConnected(guestDevice)
+
+        if (presentedToken != null && authRegistry.authenticate(cred.token, activeRoomInstanceId, activeRoomCode) == null) {
+            revokeGuest(cred.deviceId)
+            writeJsonError(output, 401, "Sessão expirada durante reconexão.", allowedOrigin)
+            return
+        }
 
         val resp = JSONObject().apply {
             put("ok", true)
