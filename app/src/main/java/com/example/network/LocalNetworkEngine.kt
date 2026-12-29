@@ -6,6 +6,7 @@ import com.example.ui.gameengine.LocalRoomSession
 import com.example.ui.gameengine.RoomAuthRegistry
 import java.net.Inet4Address
 import java.net.NetworkInterface
+import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * SPRINT 11.0 / MICRO-SPRINT 2.3-B — Local Network Engine
@@ -22,6 +23,8 @@ object LocalNetworkEngine {
 
     var webServer: WebGuestHttpServer? = null
         private set
+
+    private val drainingWebServers = CopyOnWriteArrayList<WebGuestHttpServer>()
 
     var guestClient: GuestClient? = null
         private set
@@ -111,9 +114,10 @@ object LocalNetworkEngine {
         onGuestTransientDisconnectVersioned: ((String, String, Long) -> Unit)? = null,
         onGuestAuthenticatedActivity: ((String, String) -> Boolean)? = null,
         webStaleGuestTimeoutMs: Long = WebGuestHttpServer.DEFAULT_STALE_GUEST_TIMEOUT_MS,
-        webCleanupIntervalMs: Long = WebGuestHttpServer.DEFAULT_CLEANUP_INTERVAL_MS
+        webCleanupIntervalMs: Long = WebGuestHttpServer.DEFAULT_CLEANUP_INTERVAL_MS,
+        webClosureDrainWindowMs: Long = WebGuestHttpServer.DEFAULT_CLOSURE_DRAIN_WINDOW_MS
     ): String {
-        stopHostServer()
+        stopHostServer(forceImmediate = true)
 
         val ip = getLocalIpAddress()
         val roomInstanceId = initialSession?.roomInstanceId ?: "room_$roomCode"
@@ -137,6 +141,7 @@ object LocalNetworkEngine {
             authRegistry = authRegistry,
             staleGuestTimeoutMs = webStaleGuestTimeoutMs,
             cleanupIntervalMs = webCleanupIntervalMs,
+            closureDrainWindowMs = webClosureDrainWindowMs,
             onClientMessageReceived = onClientMessage,
             onGuestConnected = onGuestConnected,
             onGuestDisconnected = onGuestDisconnected,
@@ -202,13 +207,48 @@ object LocalNetworkEngine {
     }
 
     /**
-     * Stop both TCP host server and embedded HTTP web guest server.
+     * Encerra imediatamente o servidor TCP (após envio síncrono de ROOM_CLOSED) e
+     * transfere o servidor HTTP Web para drenagem sincronizada de HTTP 410 Gone
+     * (ou encerramento imediato em 0 ms quando não há convidados Web pendentes).
      */
-    fun stopHostServer() {
+    fun stopHostServerAfterRoomClosure(endedSession: LocalRoomSession) {
+        hostServer?.stop()
+        hostServer = null
+
+        val activeWeb = webServer
+        webServer = null
+        if (activeWeb != null) {
+            drainingWebServers.add(activeWeb)
+            activeWeb.stopGracefullyForRoomClosure(endedSession) {
+                drainingWebServers.remove(activeWeb)
+            }
+        }
+    }
+
+    /**
+     * Stop both TCP host server and embedded HTTP web guest server.
+     * When [forceImmediate] is true (default), also cancels and stops any draining HTTP servers
+     * immediately so ports are released before creating a new room.
+     */
+    fun stopHostServer(forceImmediate: Boolean = true) {
         hostServer?.stop()
         hostServer = null
         webServer?.stop()
         webServer = null
+        if (forceImmediate) {
+            val pending = drainingWebServers.toList()
+            drainingWebServers.clear()
+            pending.forEach { server ->
+                runCatching { server.stop() }
+            }
+        }
+    }
+
+    internal fun getDrainingWebServersCountForTesting(): Int = drainingWebServers.size
+
+    internal fun awaitAllDrainingWebServersStoppedForTesting(timeoutMs: Long = 5_000L): Boolean {
+        val snapshot = drainingWebServers.toList()
+        return snapshot.all { it.awaitFullyStoppedForTesting(timeoutMs) } && drainingWebServers.isEmpty()
     }
 
     /**

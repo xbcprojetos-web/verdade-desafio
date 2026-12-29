@@ -209,22 +209,33 @@
 
 ---
 
-## Cenário 10 — Saída voluntária do anfitrião *(CRITÉRIOS REFORÇADOS)*
+## Cenário 10 — Saída voluntária do anfitrião *(CRITÉRIOS REFORÇADOS — CONTRATO R3 HTTP 410)*
 
-- **Objetivo:** Validar encerramento determinístico da sala pelo Anfitrião, notificação imediata a convidados TCP e Web, revogação das credenciais e ausência de servidores ou jobs órfãos.
-- **Pré-condições:** Sala de Espera ativa com Android 1 (Host), Android 2 (`AndroidTeste`) e Smartphone 3 (`WebTeste`) conectados.
+- **Objetivo:** Validar encerramento determinístico e sincronizado da sala pelo Anfitrião, garantindo entrega efetiva de **`ROOM_CLOSED`** no TCP e **`HTTP 410 Gone`** no Web antes do desligamento do `ServerSocket` HTTP, revogação imediata das credenciais, rejeição de novas entradas e ausência de servidores ou jobs órfãos.
+- **Pré-condições:** Sala de Espera ativa com Android 1 (Host), Android 2 (`AndroidTeste`) e Smartphone 3 (`WebTeste`) conectados e com a aba **Network** (*Preserve log* ativo) aberta no Inspetor Remoto do Smartphone 3.
 - **Dispositivos envolvidos:** Android 1, Android 2 e Smartphone 3.
 - **Procedimento:**
-  1. No Android 1, acionar a saída/encerramento voluntário da sala e confirmar no diálogo de confirmação.
-  2. Observar imediatamente Android 2 e Smartphone 3 (e a aba Network do Smartphone 3).
-  3. No Smartphone 3, tentar recarregar/acessar a URL `http://<IP_HOST>:8889/?pin=<PIN>` 3 segundos após o encerramento.
-  4. No Android 1, criar rapidamente uma nova sala (ou retornar ao Lobby) para confirmar que as portas `8888`/`8889` foram liberadas sem erro de *bind*.
-- **Resultado esperado:** Android 1 encerra `HostServer` e `WebGuestHttpServer` imediatamente; Android 2 recebe notificação de encerramento (`ROOM_CLOSED`) e sai da sala sem ficar tentando reconectar; Smartphone 3 recebe HTTP `410` / encerramento (`"A sala foi encerrada pelo Anfitrião."`) e interrompe o polling; novo acesso à porta `8889` falha por recusa de conexão (servidor parado).
-- **Evidências obrigatórias:** Prints de Android 1, Android 2 e Smartphone 3 + trecho de `logcat` de Android 1 contendo `HostServer stopped.` e `WebGuestHttpServer stopped.`.
-- **Logs pertinentes:** `HostServer: HostServer stopped.`, `WebGuestHttpServer: WebGuestHttpServer stopped.` (Android 1); no Smartphone 3, resposta `410` (ou erro de conexão após stop) e parada total de novas requisições na aba Network.
-- **Critérios de aprovação:** Encerramento comunicado aos convidados, polling Web interrompido, ambos servidores parados no `logcat` sem erro, ausência de reconexão infinita em Android 2.
-- **Critérios de reprovação:** Convidado Web continua fazendo polling infinito; Convidado Android fica em loop eterno de reconexão; servidor permanece respondendo após saída voluntária; porta presa impede criar nova sala.
-- **Interrupção em caso de falha:** Salvar `logcat` de Android 1 e Android 2 e Network log do Smartphone 3.
+  1. No Android 1, acionar a saída/encerramento voluntário da sala e confirmar no diálogo de confirmação (`leaveRoom()`).
+  2. Observar imediatamente Android 2 e Smartphone 3 (mantendo a aba **Network** do Smartphone 3 visível):
+     - **Android 2 (TCP):** observar o encerramento imediato da sala por `ROOM_CLOSED` (sem iniciar tentativas de reconexão).
+     - **Smartphone 3 (Web):** observar o próximo ciclo de polling `GET /api/state` (em até **~1 s**, coberto pela janela de drenagem sincronizada de até **`2.500 ms`** no servidor) retornar **`HTTP 410 Gone`** e encerrar a sessão imediatamente.
+  3. Verificar na aba **Network** do Smartphone 3, durante 10 segundos após o `HTTP 410`, que **nenhuma nova requisição `/api/state`** volta a ser disparada (polling interrompido).
+  4. Após **3 segundos** do encerramento (quando o `ServerSocket` HTTP já concluiu a drenagem e fechou a porta), tentar recarregar/acessar `http://<IP_HOST>:8889/?pin=<PIN>` no Smartphone 3 para confirmar recusa de conexão (porta fechada e servidor encerrado).
+  5. No Android 1, criar rapidamente uma nova sala (ou retornar ao Lobby) para confirmar que as portas `8888`/`8889` foram liberadas sem erro de *bind* nem vazamento de sessão anterior.
+- **Código HTTP esperado (Web):** **`HTTP 410 Gone`** com corpo JSON `{"ok":false,"roomState":"ENDED","error":"Sala encerrada pelo anfitrião."}`.
+- **Momento esperado de recebimento (Web):** No próximo polling `GET /api/state` (intervalo de `1.000 ms`) ou na próxima ação `/api/*`, recebido **antes** do desligamento do `ServerSocket` HTTP durante a drenagem sincronizada (encerramento imediato logo após entrega a todos os convidados Web pendentes, ou no teto determinístico de **`2.500 ms`** caso algum cliente Web esteja offline).
+- **Comportamento esperado do navegador (Smartphone 3):** Recebe `HTTP 410 Gone` sem cair na contagem de 5 falhas de rede; executa `terminateLocalSession('A sala foi encerrada pelo Anfitrião.')`; interrompe imediatamente o polling (`clearInterval(pollTimer)`); limpa `mySessionToken` e o estado privado da UI; retorna à tela de ingresso exibindo `"A sala foi encerrada pelo Anfitrião."`. Novas tentativas de `/api/join` recebem `HTTP 410` durante a drenagem e falha de conexão após o fechamento do `ServerSocket`.
+- **Comportamento esperado do convidado Android TCP (Android 2):** Recebe sincronamente `SYNC_SESSION (ENDED)` + `ROOM_CLOSED` antes do fechamento do `HostServer`; sai imediatamente da sala com aviso de encerramento; não entra em `HOST_UNSTABLE` nem inicia loop de reconexão.
+- **Resultado esperado consolidado:** Credenciais Web e TCP revogadas imediatamente no Host; TCP notificado por `ROOM_CLOSED` e `HostServer` parado imediatamente; Web notificado por **`HTTP 410 Gone`** efetivo com polling parado e `WebGuestHttpServer` parado imediatamente após a entrega (ou no teto de `2.500 ms`); portas `8888` e `8889` liberadas sem jobs nem servidores órfãos.
+- **Evidências obrigatórias para aprovação:**
+  - **Web (Smartphone 3):** Print da aba **Network** mostrando **`GET /api/state → 410`** com payload `"roomState": "ENDED"` (header `Authorization` redigido) + confirmação de parada total do polling + print da tela Web exibindo `"A sala foi encerrada pelo Anfitrião."` + print da recusa de conexão ao tentar recarregar após > 3 s.
+  - **TCP (Android 2):** Print da tela de saída/encerramento no Android 2 + `logcat` de Android 2 confirmando ausência de tentativas de reconexão.
+  - **Host (Android 1):** `logcat` de Android 1 contendo `HostServer stopped.` e `WebGuestHttpServer stopped.` + confirmação de abertura limpa de nova sala.
+  - *(Nota: HTTP 410 no Cenário 10 só pode ser marcado como comprovado em campo após captura efetiva da resposta `410` no Smartphone 3 durante a execução física — a validação automatizada R3 não substitui esta evidência.)*
+- **Logs pertinentes:** `HostServer: HostServer stopped.`, `WebGuestHttpServer: WebGuestHttpServer stopped.` (Android 1); `GuestClient` sem loop de reconexão (Android 2); aba Network do Smartphone 3 com **`HTTP 410`** (`roomState: ENDED`) seguido de silêncio completo de polling.
+- **Critérios de aprovação:** `ROOM_CLOSED` efetivo no Android 2 sem reconexão; **`HTTP 410 Gone`** efetivo no Smartphone 3 dentro da janela de drenagem seguido de parada imediata do polling; ambos servidores parados no `logcat` sem erro nem porta/job órfão; nova sala abre normalmente.
+- **Critérios de reprovação:** Smartphone 3 recebe apenas erro de rede (`ERR_CONNECTION_REFUSED`) sem receber `HTTP 410` quando estava ativo na tela; convidado Web continua fazendo polling após `410`; convidado Android entra em loop de reconexão; servidor permanece respondendo `200 OK` ou aceitando `/api/join` após saída voluntária; porta presa impede criar nova sala.
+- **Interrupção em caso de falha:** Salvar `logcat` de Android 1 e Android 2, capturar a aba Network (com tokens redigidos) do Smartphone 3 e marcar `FALHOU`.
 
 ---
 

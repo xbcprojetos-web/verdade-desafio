@@ -57,6 +57,7 @@ Todas as informações abaixo foram auditadas diretamente nos arquivos-fonte do 
 | Timeout por requisição Web + limite de falhas | `WebGuestHtmlPage.kt:353-354` | **`3.500 ms`**, máx. **`5` falhas seguidas** | **CRÍTICO:** Se desligar o Wi-Fi com a aba ativa na tela, o JS encerra a sessão local em **~5–23 s** e limpa o token em memória! |
 | Timeout de inatividade Web no Host | `WebGuestHttpServer.kt:54` | **`60.000 ms` (60 s)** | Tempo sem requisições autenticadas para o servidor marcar convidado Web como inativo |
 | Ciclo de varredura de inatividade Web | `WebGuestHttpServer.kt:55` | **`15.000 ms` (15 s)** | A detecção de inatividade Web ocorre entre **60 s e 75 s**; expiração definitiva entre **78 s e 93 s** |
+| Teto da janela de drenagem HTTP `410` no encerramento voluntário *(R3)* | `WebGuestHttpServer.kt` | **`2.500 ms` (2,5 s)** | Mantém `ServerSocket` em modo estritamente terminal (`410`) até todos os convidados Web ativos receberem `HTTP 410` (encerrando imediatamente após a última entrega) ou até o teto de 2,5 s para clientes offline |
 
 > **Atenção operacional para o Cenário 7 (Reconexão Web):** Para acionar a transição `RECONNECTING` no servidor **sem** que o JavaScript da página Web apague o token após 5 falhas de rede em primeiro plano, o teste deve **enviar o navegador do Smartphone 3 para segundo plano / bloquear a tela por ~65–72 segundos** (pausando o `setInterval` do navegador) e **retornar à aba dentro dos 18 segundos seguintes**, assim que o Host exibir o status `Reconectando...`.
 

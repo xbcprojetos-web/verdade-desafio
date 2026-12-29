@@ -50,7 +50,7 @@ adb -s <SERIAL_ANDROID_2> logcat -v time \
   5. Para inspecionar `myDeviceId`, `connectionStatus` e `isReady` sem exibir o token:
      - Na aba **Network**, abrir uma resposta `200` de `GET /api/state` e conferir em **Preview/Response**: `roomState`, `devices[].id`, `devices[].connectionStatus`, `devices[].isReady`.
      - No **Cenário 9**, registrar o print da requisição `GET /api/state` (ou `POST /api/ready`) retornando status **HTTP `401`** (ocultando/borrando o header `Authorization`).
-     - No **Cenário 10**, registrar o print da requisição `GET /api/state` retornando status **HTTP `410`** com `"roomState": "ENDED"`.
+     - No **Cenário 10**, registrar o print da requisição `GET /api/state` retornando status **HTTP `410`** com `"roomState": "ENDED"` recebido dentro da janela de drenagem sincronizada (≤ 2,5 s após saída do Host), seguido de parada total do polling (sem novas requisições) e recusa de conexão ao recarregar após > 3 s.
 - **Se Smartphone 3 for iPhone (Safari):**
   1. No iPhone: **Ajustes → Safari → Avançado → Web Inspector (ATIVAR)**.
   2. Conectar via cabo a um Mac com Safari → menu **Desenvolver → [iPhone] → [aba da sala]**.
@@ -111,9 +111,9 @@ A decisão final pós-execução presencial deverá seguir rigorosamente esta re
 
 | Classificação Final | Critérios Obrigatórios |
 |---|---|
-| **HOMOLOGAÇÃO INTEGRAL APROVADA** | (a) Todos os **12/12 cenários** executados em hardware real e classificados como **`APROVADO`**; (b) **todos** os critérios reforçados dos Cenários 7, 8, 9, 10, 11 e 12 comprovados com evidência visual + log/inspetor (não apenas UI); (c) zero crashes, zero duplicações de participante e zero regressões de consentimento/prontidão; (d) SHA-256 do APK instalado rastreado ao snapshot `180c1dfaeed939bc7171424faeb3e3e99da998f1`. |
-| **HOMOLOGAÇÃO PARCIAL / PENDENTE** | Algum cenário permanece **`NÃO EXECUTADO`** ou aprovado apenas visualmente sem evidência objetiva exigida nos Cenários 7, 8 ou 9. |
-| **HOMOLOGAÇÃO REPROVADA** | Qualquer um dos 12 cenários classificado como **`FALHOU`** (especialmente vazamento de privacidade, duplicação de identidade, bypass de prontidão, falha de revogação no Cenário 9 ou espera infinita no Cenário 11). Exige abertura de correção específica antes de avançar ao Micro-Sprint 2.4-A. |
+| **HOMOLOGAÇÃO INTEGRAL APROVADA** | (a) Todos os **12/12 cenários** executados em hardware real e classificados como **`APROVADO`**; (b) **todos** os critérios reforçados dos Cenários 7, 8, 9, 10 (incluindo **`HTTP 410 Gone`** efetivo no Web + `ROOM_CLOSED` no TCP), 11 e 12 comprovados com evidência visual + log/inspetor (não apenas UI); (c) zero crashes, zero duplicações de participante e zero regressões de consentimento/prontidão; (d) SHA-256 do APK instalado rastreado ao snapshot final homologado (pós-R3). |
+| **HOMOLOGAÇÃO PARCIAL / PENDENTE** | Algum cenário permanece **`NÃO EXECUTADO`** ou aprovado apenas visualmente sem evidência objetiva exigida nos Cenários 7, 8, 9 ou 10 (incluindo ausência de prova efetiva de `HTTP 410` no Cenário 10). |
+| **HOMOLOGAÇÃO REPROVADA** | Qualquer um dos 12 cenários classificado como **`FALHOU`** (especialmente vazamento de privacidade, duplicação de identidade, bypass de prontidão, falha de revogação no Cenário 9, ausência de `HTTP 410` / servidor órfão no Cenário 10 ou espera infinita no Cenário 11). Exige abertura de correção específica antes de avançar ao Micro-Sprint 2.4-A. |
 
 ---
 
@@ -124,3 +124,4 @@ A decisão final pós-execução presencial deverá seguir rigorosamente esta re
 3. **Janela Web longa em produção (60 s + até 15 s de ciclo + 18 s de tolerância = 78–93 s):** Os Cenários 7 e 9 exigem disciplina de cronômetro em campo; não encurtar nem modificar constantes de produção para "acelerar" o teste.
 4. **Limitação de rede Wi-Fi local (HTTP/TCP sem TLS):** Em IPs privados locais (`192.168.x.x`), o servidor opera sem TLS; mitigado por tokens Bearer efêmeros em memória, CORS same-origin, rate limiting de PIN e projeção de estado por visualizador. Requer rede Wi-Fi confiável sem *AP Isolation*.
 5. **Ausência de logs detalhados de `LocalRoomSyncEngine` no `logcat` atual:** Mitigada em campo pelo uso do Inspetor Remoto no navegador (Web) e logs de `HostServer`/`GuestClient` (TCP), com proposta isolada de instrumentação pronta na Seção 2.3 caso o usuário deseje maior granularidade antes da bateria.
+6. **Janela limitada de drenagem HTTP 410 no encerramento voluntário (`DEFAULT_CLOSURE_DRAIN_WINDOW_MS = 2.500 ms` — R3):** Se o convidado Web estiver ativo na tela (polling a cada `1.000 ms`), recebe `HTTP 410 Gone` de forma determinística antes do fechamento do `ServerSocket`. Caso o navegador do Smartphone 3 esteja congelado em segundo plano ou sem Wi-Fi por mais de `2.500 ms` no exato momento em que o Host sair, o servidor encerrará a porta deterministicamente ao fim do teto de `2.500 ms` para não reter recursos/porta indefinidamente; nesse caso de cliente offline, o navegador encerrará pelo limite de `5` falhas consecutivas ao retornar.

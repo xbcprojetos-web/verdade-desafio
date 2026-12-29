@@ -54,6 +54,9 @@ object LocalRoomSyncEngine {
     internal var webCleanupIntervalMs: Long = com.example.network.WebGuestHttpServer.DEFAULT_CLEANUP_INTERVAL_MS
 
     @Volatile
+    internal var webClosureDrainWindowMs: Long = com.example.network.WebGuestHttpServer.DEFAULT_CLOSURE_DRAIN_WINDOW_MS
+
+    @Volatile
     internal var onGuestFinalDisconnectHookForTesting: ((String) -> Unit)? = null
 
     @Volatile
@@ -244,7 +247,8 @@ object LocalRoomSyncEngine {
                 handleGuestAuthenticatedActivityOnHost(guestId, roomInstId)
             },
             webStaleGuestTimeoutMs = webStaleGuestTimeoutMs,
-            webCleanupIntervalMs = webCleanupIntervalMs
+            webCleanupIntervalMs = webCleanupIntervalMs,
+            webClosureDrainWindowMs = webClosureDrainWindowMs
         )
 
         if (enableCloudRelay) {
@@ -1470,6 +1474,7 @@ object LocalRoomSyncEngine {
         }
         val closingCode = closingRoom?.roomCode
 
+        var endedRoomForHostClosure: LocalRoomSession? = null
         if (closingRoom != null) {
             val endedRoom = closingRoom.copy(
                 roomState = RoomState.ENDED,
@@ -1479,6 +1484,7 @@ object LocalRoomSyncEngine {
             activeRoomsRegistry.remove(closingRoom.roomCode)
 
             if (wasHost) {
+                endedRoomForHostClosure = endedRoom
                 runCatching { LocalNetworkEngine.broadcastRoomClosed(endedRoom) }
                 if (cloudRelayEnabledForCurrentRoom) {
                     runCatching { CloudRoomRelayEngine.publishRoomSession(endedRoom) }
@@ -1498,7 +1504,11 @@ object LocalRoomSyncEngine {
             authRegistry.revokeRoom(closingRoom.roomInstanceId)
         }
 
-        runCatching { LocalNetworkEngine.stopHostServer() }
+        if (endedRoomForHostClosure != null) {
+            runCatching { LocalNetworkEngine.stopHostServerAfterRoomClosure(endedRoomForHostClosure) }
+        } else {
+            runCatching { LocalNetworkEngine.stopHostServer(forceImmediate = false) }
+        }
         runCatching { LocalNetworkEngine.disconnectGuest() }
         runCatching { CloudRoomRelayEngine.stopAll(closingCode) }
 

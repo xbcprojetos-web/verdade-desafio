@@ -1,8 +1,8 @@
 # 04 — Matriz Consolidada de Resultados — Homologação Física LAN (2.3-C)
 
-- **Snapshot-base auditado:** `180c1dfaeed939bc7171424faeb3e3e99da998f1`
-- **APK de referência:** `br.com.verbumhub.verdadeoudesafio` — `versionName 2.2.1` (`versionCode 6`, variante `debug`)
-- **Estado atual:** **PREPARAÇÃO CONCLUÍDA — HOMOLOGAÇÃO FÍSICA PENDENTE**
+- **Snapshot-base de origem:** `180c1dfaeed939bc7171424faeb3e3e99da998f1` *(atualizado pelo Micro-Sprint 2.3-C-R3 — aguarda novo snapshot sincronizado no GitHub e auditoria independente antes da geração do APK de campo)*
+- **APK de referência:** `br.com.verbumhub.verdadeoudesafio` — `versionName 2.2.1` (`versionCode 6`, variante `debug`, regerar após R3)
+- **Estado atual:** **R3 IMPLEMENTADO E VALIDADO AUTOMATICAMENTE — AUDITORIA INDEPENDENTE PENDENTE — HOMOLOGAÇÃO FÍSICA LAN PENDENTE**
 
 ---
 
@@ -19,7 +19,7 @@
 | 7 | Desconexão transitória e reconexão Web | Android 1 + Smartphone 3 (+ Android 2) | Ficha 07 | **REFORÇADO:** mesmo `deviceId`, sem duplicação, `RECONNECTING`, cancela countdown, `CONNECTED`, `isReady=false`, sem timer residual (+40 s) | `—` | Pendente | **NÃO EXECUTADO** |
 | 8 | Desconexão transitória e reconexão TCP | Android 1 + Android 2 (+ Smartphone 3) | Ficha 08 | **REFORÇADO:** mesmo `deviceId`, sem duplicação, `RECONNECTING`, cancela countdown, `CONNECTED`, `isReady=false`, sem timer residual (+40 s) | `—` | Pendente | **NÃO EXECUTADO** |
 | 9 | Expiração definitiva da janela de tolerância | Todos (3) | Ficha 09 | **REFORÇADO:** Web HTTP `401` real, TCP rejeição tardia (`JOIN_REJECTED`), revogação efetiva na `RoomAuthRegistry`, remoção definitiva | `—` | Pendente | **NÃO EXECUTADO** |
-| 10 | Saída voluntária do anfitrião | Todos (3) | Ficha 10 | **REFORÇADO:** encerramento comunicado (`ROOM_CLOSED`/`410`), servidores parados sem job/porta órfã | `—` | Pendente | **NÃO EXECUTADO** |
+| 10 | Saída voluntária do anfitrião | Todos (3) | Ficha 10 | **REFORÇADO (R3):** TCP `ROOM_CLOSED` sem reconexão; Web **`HTTP 410 Gone`** (`roomState=ENDED`) efetivo antes do close do `ServerSocket` (drenagem máx. `2,5 s`), polling parado, credenciais revogadas, portas liberadas sem job/servidor órfão | `—` | Pendente | **NÃO EXECUTADO** |
 | 11 | Encerramento inesperado do anfitrião | Todos (3) | Ficha 11 | **REFORÇADO:** detecção da perda do Host e encerramento determinístico sem espera infinita (Web ≤ 30 s, TCP ≤ 45 s) | `—` | Pendente | **NÃO EXECUTADO** |
 | 12 | Presencial compartilhado sem sala LAN | Android 1 | Ficha 12 | **REFORÇADO:** operação offline sem criar sala LAN nem abrir `HostServer`/`WebGuestHttpServer` | `—` | Pendente | **NÃO EXECUTADO** |
 

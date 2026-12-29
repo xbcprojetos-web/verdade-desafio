@@ -173,18 +173,18 @@
 
 ---
 
-### Ficha 10 — Cenário 10: Saída voluntária do anfitrião *(REFORÇADA)*
+### Ficha 10 — Cenário 10: Saída voluntária do anfitrião *(REFORÇADA — CONTRATO R3 HTTP 410)*
 - **Número e nome do cenário:** `10 — Saída voluntária do anfitrião`
 - **Data:** `____/____/______`
-- **Horário de início e término:** `__:__:__` até `__:__:__`
-- **Versão do APK:** `2.2.1 (versionCode 6 / debug) — SHA-256: ____________`
+- **Horário de início e término:** `__:__:__` (`T0` Saída Host) | Web `410` recebido: `__:__:__` | TCP encerrado: `__:__:__`
+- **Versão do APK:** `2.2.1 (versionCode 6 / debug — pós-R3) — SHA-256: ____________`
 - **Modelo e versão do SO dos aparelhos:** Android 1: `________` | Android 2: `________` | Smartphone 3: `________`
 - **Navegador e versão do terceiro dispositivo:** `________________________`
-- **Identificação dos dispositivos:** Host + TCP + Web
-- **Resultado esperado:** Sala encerrada; convidados notificados (`ROOM_CLOSED` TCP / HTTP `410` Web); polling parado; `HostServer stopped.` e `WebGuestHttpServer stopped.` no log; sem porta/job órfão.
+- **Identificação dos dispositivos:** Host (`Android 1`) + TCP (`Android 2`) + Web (`Smartphone 3`)
+- **Resultado esperado:** Credenciais revogadas imediatamente; Android 2 recebe `ROOM_CLOSED` sem reconexão e `HostServer stopped.`; Smartphone 3 recebe **`HTTP 410 Gone`** (`roomState: ENDED`) no próximo polling (≤ 1 s, janela máx. 2,5 s) **antes** do fechamento do `ServerSocket`, interrompe imediatamente o polling, limpa sessão e exibe `"A sala foi encerrada pelo Anfitrião."`; `WebGuestHttpServer stopped.` registrado no Host; porta `8889` recusando novas conexões após > 3 s; sem job/servidor órfão.
 - **Resultado observado:** `____________________________________________________________`
-- **Evidência visual:** `cenario-10/guest-android-encerrado.png`, `cenario-10/web-encerrado-410.png`
-- **Logs pertinentes (sem tokens):** `cenario-10/host-logcat.txt`, `cenario-10/guest-android-logcat.txt`
+- **Evidência visual:** `cenario-10/guest-android-encerrado.png`, `cenario-10/web-encerrado-410.png`, `cenario-10/web-network-410-e-polling-parado.png`, `cenario-10/web-porta-fechada-apos-3s.png`
+- **Logs pertinentes (sem tokens):** `cenario-10/host-logcat.txt` (`HostServer stopped.` e `WebGuestHttpServer stopped.`), `cenario-10/guest-android-logcat.txt`, Network HTTP `410` (token redigido)
 - **Classificação:** `[ ] APROVADO   [ ] FALHOU   [X] NÃO EXECUTADO`
 - **Observações e anomalias:** `____________________________________________________________`
 
