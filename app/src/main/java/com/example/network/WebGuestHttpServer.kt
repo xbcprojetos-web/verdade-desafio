@@ -8,6 +8,7 @@ import com.example.ui.gameengine.ParticipantConnectionStatus
 import com.example.ui.gameengine.RoomAuthRegistry
 import com.example.ui.gameengine.RoomState
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CompletableJob
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -33,6 +34,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
@@ -66,22 +68,37 @@ class WebGuestHttpServer(
         const val DEFAULT_CLEANUP_INTERVAL_MS = 15_000L
         const val DEFAULT_CLOSURE_DRAIN_WINDOW_MS = 2_500L
         private const val IN_FLIGHT_FLUSH_GRACE_MS = 500L
+        private const val SYNC_STOP_AWAIT_MS = 250L
     }
 
     private val TAG = "WebGuestHttpServer"
     private var serverSocket: ServerSocket? = null
+    @Volatile
+    private var pendingClosingSocket: ServerSocket? = null
     private var acceptJob: Job? = null
     private var cleanupJob: Job? = null
     private var closureDrainJob: Job? = null
-    private var scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    @Volatile
+    private var lastTrackedAcceptJob: Job? = null
+    @Volatile
+    private var lastTrackedCleanupJob: Job? = null
+    @Volatile
+    private var lastTrackedDrainJob: Job? = null
+    @Volatile
+    private var lastTrackedScopeJob: Job? = null
+
+    private var scopeJob: CompletableJob = SupervisorJob()
+    private var scope = CoroutineScope(Dispatchers.IO + scopeJob)
 
     private val guestActivityLock = Any()
     private val lifecycleShutdownLock = Any()
+    private val socketCloseLock = Any()
     private val latestSessionRef = AtomicReference<LocalRoomSession?>(null)
     private val webGuestLastSeen = ConcurrentHashMap<String, Long>()
     private val transientDisconnectedGuests = ConcurrentHashMap.newKeySet<String>()
     private val webGuestActivitySeq = ConcurrentHashMap<String, Long>()
     private val activeWebGuestTokenHashes = ConcurrentHashMap<String, String>()
+    private val activeClientSockets = ConcurrentHashMap.newKeySet<Socket>()
 
     // Entrega determinística de HTTP 410 durante encerramento voluntário (apenas hashes SHA-256, nunca usáveis para auth)
     private val pending410DeliveryDeviceIds = ConcurrentHashMap.newKeySet<String>()
@@ -89,6 +106,8 @@ class WebGuestHttpServer(
     private val activeRequestCount = AtomicInteger(0)
     private val deliveredRoomEndedResponseCountInternal = AtomicInteger(0)
     private val onStoppedCallbacks = CopyOnWriteArrayList<() -> Unit>()
+    private val stopCompletionWired = AtomicBoolean(false)
+    private val serverWorkerThreadDepth = ThreadLocal.withInitial { 0 }
 
     @Volatile
     private var closureDrainSignal: CompletableDeferred<Unit> = CompletableDeferred()
@@ -157,8 +176,9 @@ class WebGuestHttpServer(
         if (isDrainingClosure) {
             stop()
         }
-        if (!scope.isActive) {
-            scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        if (!scopeJob.isActive) {
+            scopeJob = SupervisorJob()
+            scope = CoroutineScope(Dispatchers.IO + scopeJob)
         }
 
         synchronized(guestActivityLock) {
@@ -169,9 +189,12 @@ class WebGuestHttpServer(
             pending410DeliveryDeviceIds.clear()
             pending410DeliveryTokenToDevice.clear()
         }
+        activeClientSockets.clear()
         activeRequestCount.set(0)
         deliveredRoomEndedResponseCountInternal.set(0)
         onStoppedCallbacks.clear()
+        stopCompletionWired.set(false)
+        pendingClosingSocket = null
         closureDrainSignal = CompletableDeferred()
         inFlightDrainedSignal = CompletableDeferred()
         stoppedLatch = CountDownLatch(1)
@@ -210,8 +233,10 @@ class WebGuestHttpServer(
             isRunning = true
             Log.d(TAG, "WebGuestHttpServer started on port $activePort for room #$roomCode")
 
-            acceptJob = scope.launch { acceptLoop() }
-            cleanupJob = scope.launch { staleGuestCleanupLoop() }
+            lastTrackedScopeJob = scopeJob
+            lastTrackedDrainJob = null
+            acceptJob = scope.launch { acceptLoop() }.also { lastTrackedAcceptJob = it }
+            cleanupJob = scope.launch { staleGuestCleanupLoop() }.also { lastTrackedCleanupJob = it }
             return activePort
         } catch (e: Exception) {
             Log.e(TAG, "Failed to start WebGuestHttpServer: ${e.message}")
@@ -298,14 +323,24 @@ class WebGuestHttpServer(
     }
 
     internal fun hasActiveJobsForTesting(): Boolean {
-        return acceptJob?.isActive == true ||
-            cleanupJob?.isActive == true ||
-            closureDrainJob?.isActive == true ||
-            scope.isActive
+        return lastTrackedAcceptJob?.isCompleted == false ||
+            lastTrackedCleanupJob?.isCompleted == false ||
+            lastTrackedDrainJob?.isCompleted == false ||
+            lastTrackedScopeJob?.isCompleted == false ||
+            activeRequestCount.get() > 0 ||
+            activeClientSockets.isNotEmpty()
     }
 
+    internal fun isAcceptJobCompletedForTesting(): Boolean = lastTrackedAcceptJob?.isCompleted != false
+
+    internal fun isCleanupJobCompletedForTesting(): Boolean = lastTrackedCleanupJob?.isCompleted != false
+
+    internal fun isDrainJobCompletedForTesting(): Boolean = lastTrackedDrainJob?.isCompleted != false
+
+    internal fun getActiveClientSocketsCountForTesting(): Int = activeClientSockets.size
+
     internal fun isServerSocketClosedForTesting(): Boolean {
-        val sock = serverSocket
+        val sock = serverSocket ?: pendingClosingSocket
         return sock == null || sock.isClosed
     }
 
@@ -336,7 +371,7 @@ class WebGuestHttpServer(
         var shouldStopImmediately = false
         var shouldInvokeAlreadyStopped = false
         synchronized(lifecycleShutdownLock) {
-            if (!isRunning && serverSocket == null && !isDrainingClosure) {
+            if (!isRunning && serverSocket == null && pendingClosingSocket == null && !isDrainingClosure) {
                 shouldInvokeAlreadyStopped = true
             } else {
                 if (onStopped != null) {
@@ -361,7 +396,7 @@ class WebGuestHttpServer(
                                 finalizeStopAsync()
                             }
                         }
-                    }
+                    }.also { lastTrackedDrainJob = it }
                     checkClosureDrainCompletion()
                 }
             }
@@ -399,13 +434,16 @@ class WebGuestHttpServer(
         val currentAcceptJob: Job?
         val currentCleanupJob: Job?
         synchronized(lifecycleShutdownLock) {
-            if (!isRunning && serverSocket == null && !isDrainingClosure) {
+            if (!isRunning && serverSocket == null && pendingClosingSocket == null && !isDrainingClosure) {
                 return
             }
             isRunning = false
             isDrainingClosure = false
             isRoomEnded = true
             socketToClose = serverSocket
+            if (socketToClose != null) {
+                pendingClosingSocket = socketToClose
+            }
             serverSocket = null
             currentAcceptJob = acceptJob
             acceptJob = null
@@ -426,6 +464,9 @@ class WebGuestHttpServer(
                 inFlightDrainedSignal.await()
             }
         }
+        if (activeClientSockets.isNotEmpty()) {
+            closeActiveClientSocketsSafely()
+        }
 
         completeStopAndNotifyCallbacks()
     }
@@ -441,6 +482,9 @@ class WebGuestHttpServer(
             isRoomEnded = true
             closureDrainSignal.complete(Unit)
             socketToClose = serverSocket
+            if (socketToClose != null) {
+                pendingClosingSocket = socketToClose
+            }
             serverSocket = null
             currentAcceptJob = acceptJob
             acceptJob = null
@@ -451,30 +495,90 @@ class WebGuestHttpServer(
         }
 
         closeServerSocketSafely(socketToClose)
+        closeActiveClientSocketsSafely()
         currentAcceptJob?.cancel()
         currentCleanupJob?.cancel()
         currentDrainJob?.cancel()
 
-        completeStopAndNotifyCallbacks()
+        val latch = completeStopAndNotifyCallbacks()
+        if (!isCurrentThreadInsideServerWorker()) {
+            try {
+                latch.await(SYNC_STOP_AWAIT_MS, TimeUnit.MILLISECONDS)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+        }
+    }
+
+    private fun isCurrentThreadInsideServerWorker(): Boolean {
+        return (serverWorkerThreadDepth.get() ?: 0) > 0
+    }
+
+    private inline fun <T> withServerWorkerGuard(block: () -> T): T {
+        val current = serverWorkerThreadDepth.get() ?: 0
+        serverWorkerThreadDepth.set(current + 1)
+        return try {
+            block()
+        } finally {
+            if (current <= 0) {
+                serverWorkerThreadDepth.remove()
+            } else {
+                serverWorkerThreadDepth.set(current)
+            }
+        }
     }
 
     private fun closeServerSocketSafely(socketToClose: ServerSocket?) {
-        if (socketToClose != null) {
-            try {
-                socketToClose.close()
-            } catch (e: Exception) {
-                Log.e(TAG, "Error closing WebGuestHttpServer socket: ${e.message}")
+        synchronized(socketCloseLock) {
+            val target = socketToClose ?: pendingClosingSocket
+            if (target != null) {
+                if (pendingClosingSocket === target) {
+                    pendingClosingSocket = null
+                }
+                if (!target.isClosed) {
+                    try {
+                        target.close()
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Error closing WebGuestHttpServer socket: ${e.message}")
+                    }
+                    onServerSocketClosedForTesting?.invoke()
+                }
             }
-            onServerSocketClosedForTesting?.invoke()
         }
     }
 
-    private fun completeStopAndNotifyCallbacks() {
+    private fun closeActiveClientSocketsSafely() {
+        val sockets = activeClientSockets.toList()
+        sockets.forEach { clientSock ->
+            try {
+                if (!clientSock.isClosed) {
+                    clientSock.close()
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun completeStopAndNotifyCallbacks(): CountDownLatch {
+        val jobToComplete: CompletableJob
+        val latch: CountDownLatch
         synchronized(lifecycleShutdownLock) {
             closureDrainJob = null
+            jobToComplete = scopeJob
+            latch = stoppedLatch
         }
-        if (scope.isActive) {
-            scope.cancel()
+        if (jobToComplete.isActive) {
+            jobToComplete.cancel()
+        }
+
+        if (stopCompletionWired.compareAndSet(false, true)) {
+            if (jobToComplete.isCompleted) {
+                latch.countDown()
+            } else {
+                jobToComplete.invokeOnCompletion {
+                    latch.countDown()
+                }
+            }
         }
 
         synchronized(guestActivityLock) {
@@ -492,11 +596,13 @@ class WebGuestHttpServer(
             onStoppedCallbacks.clear()
             list
         }
-        callbacks.forEach { callback ->
-            runCatching { callback.invoke() }
+        withServerWorkerGuard {
+            callbacks.forEach { callback ->
+                runCatching { callback.invoke() }
+            }
         }
-        stoppedLatch.countDown()
         Log.d(TAG, "WebGuestHttpServer stopped.")
+        return latch
     }
 
     private suspend fun acceptLoop() {
@@ -510,12 +616,14 @@ class WebGuestHttpServer(
                     }
                     break
                 }
+                activeClientSockets.add(clientSocket)
                 activeRequestCount.incrementAndGet()
                 try {
                     scope.launch {
                         handleHttpConnection(clientSocket)
                     }
                 } catch (_: Exception) {
+                    activeClientSockets.remove(clientSocket)
                     try {
                         clientSocket.close()
                     } catch (_: Exception) {
@@ -566,30 +674,40 @@ class WebGuestHttpServer(
                     }
                 }
                 if (shouldTriggerTransient) {
-                    beforeTransientDisconnectCallbackHookForTesting?.invoke(
-                        guestId,
-                        capturedRoomInstanceId,
-                        capturedActivitySeq
-                    )
-                    val versionedCallback = onGuestTransientDisconnectVersioned
-                    if (versionedCallback != null) {
-                        versionedCallback.invoke(guestId, capturedRoomInstanceId, capturedActivitySeq)
-                    } else {
-                        onGuestTransientDisconnect?.invoke(guestId)
+                    withServerWorkerGuard {
+                        beforeTransientDisconnectCallbackHookForTesting?.invoke(
+                            guestId,
+                            capturedRoomInstanceId,
+                            capturedActivitySeq
+                        )
+                        val versionedCallback = onGuestTransientDisconnectVersioned
+                        if (versionedCallback != null) {
+                            versionedCallback.invoke(guestId, capturedRoomInstanceId, capturedActivitySeq)
+                        } else {
+                            onGuestTransientDisconnect?.invoke(guestId)
+                        }
+                        afterTransientDisconnectCallbackHookForTesting?.invoke(
+                            guestId,
+                            capturedRoomInstanceId,
+                            capturedActivitySeq
+                        )
                     }
-                    afterTransientDisconnectCallbackHookForTesting?.invoke(
-                        guestId,
-                        capturedRoomInstanceId,
-                        capturedActivitySeq
-                    )
                 } else if (shouldLegacyDisconnect) {
-                    onGuestDisconnected(guestId)
+                    withServerWorkerGuard {
+                        onGuestDisconnected(guestId)
+                    }
                 }
             }
         }
     }
 
     private fun handleHttpConnection(socket: Socket) {
+        withServerWorkerGuard {
+            handleHttpConnectionInternal(socket)
+        }
+    }
+
+    private fun handleHttpConnectionInternal(socket: Socket) {
         var delivered410TokenHash: String? = null
         try {
             socket.soTimeout = 5000
@@ -844,6 +962,7 @@ class WebGuestHttpServer(
         } catch (e: Exception) {
             Log.d(TAG, "HTTP connection handled/closed: ${e.message}")
         } finally {
+            activeClientSockets.remove(socket)
             try {
                 socket.close()
             } catch (_: Exception) {
