@@ -56,6 +56,23 @@ enum class GameEngineTarget {
 }
 
 /**
+ * MICRO-SPRINT 2.3-C — Formato explícito de participação na partida.
+ */
+enum class ParticipationFormat {
+    SHARED_DEVICE,
+    INDIVIDUAL_DEVICES
+}
+
+/**
+ * MICRO-SPRINT 2.3-C — Modo explícito de conectividade suportado nesta versão.
+ * Escopo estritamente local (nenhum modo remoto/online fictício).
+ */
+enum class ConnectivityMode {
+    NONE,
+    LOCAL_LAN
+}
+
+/**
  * MICRO-SPRINT 2.3-B — Contrato explícito de preferência de interação física.
  * Regra absoluta: ausência de preferência ([UNSPECIFIED]) NUNCA representa consentimento físico.
  */
@@ -67,6 +84,8 @@ object InteractionPreferenceContract {
     const val UNSPECIFIED = ""
 
     val ALL_EXPLICIT = setOf(ANY, WOMEN_ONLY, MEN_ONLY, NO_PHYSICAL_CONTACT)
+    val ALL_EXPLICIT_ORDERED = listOf(NO_PHYSICAL_CONTACT, WOMEN_ONLY, MEN_ONLY, ANY)
+    val ALL_GENDERS = listOf("Feminino", "Masculino", "Outro", "Não informado")
 
     fun normalize(raw: String?): String {
         val trimmed = raw?.trim().orEmpty()
@@ -81,6 +100,26 @@ object InteractionPreferenceContract {
 
     fun isExplicitlySpecified(raw: String?): Boolean = normalize(raw) in ALL_EXPLICIT
 
+    fun displayLabel(raw: String?): String {
+        return when (normalize(raw)) {
+            ANY -> "🟪 Qualquer participante"
+            WOMEN_ONLY -> "🟦 Apenas mulheres"
+            MEN_ONLY -> "🟥 Apenas homens"
+            NO_PHYSICAL_CONTACT -> "⚪ Sem contato físico"
+            else -> "Não definida (pendente)"
+        }
+    }
+
+    fun shortLabel(raw: String?): String {
+        return when (normalize(raw)) {
+            ANY -> "🟪 Qualquer"
+            WOMEN_ONLY -> "🟦 Mulheres"
+            MEN_ONLY -> "🟥 Homens"
+            NO_PHYSICAL_CONTACT -> "⚪ Sem contato"
+            else -> "⚠️ Pendente"
+        }
+    }
+
     fun normalizeGender(raw: String?): String {
         val trimmed = raw?.trim().orEmpty()
         return when (trimmed.lowercase()) {
@@ -93,7 +132,7 @@ object InteractionPreferenceContract {
 }
 
 /**
- * Perfil estruturado de participante no Lobby / Sala conectada (Micro-Sprint 2.3-B).
+ * Perfil estruturado de participante no Lobby / Sala conectada (Micro-Sprint 2.3-B / 2.3-C).
  * Preserva identidade estável ([participantId]), gênero declarado e preferência individual.
  */
 data class LobbyParticipantProfile(
@@ -105,12 +144,24 @@ data class LobbyParticipantProfile(
     val playerLevel: Int = 1,
     val isReady: Boolean = true,
     val connectionStatus: String = "CONNECTED"
-)
+) {
+    /**
+     * Perfil completo exige nome válido, avatar definido e preferência de interação explícita.
+     * Gênero "Não informado" é aceito como escolha válida; preferência UNSPECIFIED NUNCA é completa.
+     */
+    fun isProfileComplete(): Boolean {
+        return participantId.isNotBlank() &&
+            displayName.trim().isNotBlank() &&
+            avatarId.trim().isNotBlank() &&
+            InteractionPreferenceContract.isExplicitlySpecified(interactionPreference)
+    }
+}
 
 /**
  * Contrato explícito de navegação e inicialização de partida.
  * Nunca utiliza nomes de exibição como identificadores internos.
- * Mantém retrocompatibilidade integral com [participants] enquanto carrega [participantProfiles].
+ * Mantém retrocompatibilidade integral com [participants] enquanto carrega [participantProfiles],
+ * [participationFormat] e [connectivityMode].
  */
 data class MatchNavigationContract(
     val gameId: String,
@@ -126,7 +177,9 @@ data class MatchNavigationContract(
     val timerEnabled: Boolean = true,
     val groupVoting: Boolean = false,
     val randomOrder: Boolean = false,
-    val preservedPlayerOrder: List<String> = emptyList()
+    val preservedPlayerOrder: List<String> = emptyList(),
+    val participationFormat: ParticipationFormat = ParticipationFormat.SHARED_DEVICE,
+    val connectivityMode: ConnectivityMode = ConnectivityMode.NONE
 ) {
     val canonicalGameId: String
         get() = GameIdentityContract.normalizeGameId(gameId)
@@ -595,6 +648,12 @@ object GameIdentityContract {
             isPremium = isPremium
         )
 
+        val resolvedConnectivityMode = if (contract.participationFormat == ParticipationFormat.INDIVIDUAL_DEVICES) {
+            ConnectivityMode.LOCAL_LAN
+        } else {
+            ConnectivityMode.NONE
+        }
+
         val config = GameSessionConfig(
             players = players,
             playerOrder = resolvedPlayerOrder,
@@ -610,7 +669,9 @@ object GameIdentityContract {
             modeId = canonicalMode,
             sessionProfile = contract.atmosphere,
             baseIntensity = safeIntensity,
-            activePackIds = listOf(canonicalPack)
+            activePackIds = listOf(canonicalPack),
+            participationFormat = contract.participationFormat,
+            connectivityMode = resolvedConnectivityMode
         )
 
         return GameSession(
@@ -661,7 +722,9 @@ object GameIdentityContract {
             timerEnabled = session.config.timeLimitSeconds > 0,
             groupVoting = session.config.groupVoting,
             randomOrder = session.config.randomOrder,
-            preservedPlayerOrder = preservedOrder
+            preservedPlayerOrder = preservedOrder,
+            participationFormat = session.config.participationFormat,
+            connectivityMode = session.config.connectivityMode
         )
     }
 

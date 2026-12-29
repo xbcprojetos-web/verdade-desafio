@@ -61,7 +61,9 @@ data class GameSessionConfig(
     val baseIntensity: Int = 3,
     val activePackIds: List<String> = emptyList(),
     val mestre: String = "Mestre Elegante",
-    val autoEscalateAuthorized: Boolean = false // Só escala intensidade acima de baseIntensity com autorização explícita
+    val autoEscalateAuthorized: Boolean = false, // Só escala intensidade acima de baseIntensity com autorização explícita
+    val participationFormat: com.example.domain.ParticipationFormat = com.example.domain.ParticipationFormat.SHARED_DEVICE,
+    val connectivityMode: com.example.domain.ConnectivityMode = com.example.domain.ConnectivityMode.NONE
 ) {
     val isContinuous: Boolean
         get() = rounds <= 0

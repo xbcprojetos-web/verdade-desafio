@@ -9,9 +9,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -28,6 +31,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.ui.gameengine.*
 import kotlin.math.abs
 
@@ -708,20 +713,87 @@ fun NativeCameraScannerView(
 @Composable
 fun RoomJoinModal(
     onDismiss: () -> Unit,
-    onJoin: (code: String, name: String) -> Unit
+    onJoin: (code: String, name: String) -> Unit = { _, _ -> },
+    onJoinWithProfile: ((code: String, name: String, avatar: String, gender: String, physicalPreference: String) -> Unit)? = null,
+    initialTabPin: Boolean = false
 ) {
-    var codeInput by remember { mutableStateOf("") }
-    var nameInput by remember { mutableStateOf("Jogador " + (10..99).random()) }
-    var isScannerActive by remember { mutableStateOf(true) }
-    var isSimulatingScan by remember { mutableStateOf(false) }
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        RoomJoinModalCard(
+            onDismiss = onDismiss,
+            onJoin = onJoin,
+            onJoinWithProfile = onJoinWithProfile,
+            initialTabPin = initialTabPin,
+            modifier = Modifier
+                .fillMaxWidth(0.92f)
+                .widthIn(max = 520.dp)
+        )
+    }
+}
 
-    // Retrieve active Host room code from registry or current session
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun RoomJoinModalCard(
+    onDismiss: () -> Unit,
+    onJoin: (code: String, name: String) -> Unit = { _, _ -> },
+    onJoinWithProfile: ((code: String, name: String, avatar: String, gender: String, physicalPreference: String) -> Unit)? = null,
+    initialTabPin: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val savedProfile = remember { com.example.domain.profile.PlayerProfileManager.playerProfile.value }
+    val avatarOptions = remember { listOf("😎", "🔥", "👑", "😈", "💃", "🕺", "🥂", "🎯", "🦊", "💖") }
+    var codeInput by remember { mutableStateOf("") }
+    var nameInput by remember {
+        mutableStateOf(savedProfile?.displayName?.trim()?.takeIf { it.isNotBlank() } ?: "")
+    }
+    var selectedAvatar by remember {
+        mutableStateOf(savedProfile?.avatar?.trim()?.takeIf { it.isNotBlank() } ?: "😎")
+    }
+    var selectedGender by remember { mutableStateOf("Não informado") }
+    // Regra absoluta: nunca pré-preencher ANY ("🟪") — exige escolha explícita do convidado
+    var selectedPreference by remember { mutableStateOf(com.example.domain.InteractionPreferenceContract.UNSPECIFIED) }
+    var isScannerActive by remember { mutableStateOf(!initialTabPin) }
+    var validationMessage by remember { mutableStateOf<String?>(null) }
+
     val hostRoom = LocalRoomSyncEngine.getActiveHostRoom()
     val activeRoomCode = hostRoom?.roomCode.orEmpty()
+    val isPreferenceExplicit = com.example.domain.InteractionPreferenceContract.isExplicitlySpecified(selectedPreference)
+    val isNameValid = nameInput.trim().isNotBlank()
+    val isPinValid = codeInput.trim().length >= 4
+    val canJoinManually = isNameValid && isPreferenceExplicit && isPinValid
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
+    fun dispatchJoin(targetCode: String) {
+        val cleanName = nameInput.trim()
+        if (cleanName.isBlank()) {
+            validationMessage = "Digite seu apelido antes de entrar."
+            return
+        }
+        if (!com.example.domain.InteractionPreferenceContract.isExplicitlySpecified(selectedPreference)) {
+            validationMessage = "Escolha sua preferência de interação antes de entrar na sala."
+            return
+        }
+        validationMessage = null
+        if (onJoinWithProfile != null) {
+            onJoinWithProfile(targetCode, cleanName, selectedAvatar, selectedGender, selectedPreference)
+        } else {
+            onJoin(targetCode, cleanName)
+        }
+    }
+
+    Surface(
+        shape = RoundedCornerShape(24.dp),
+        color = com.example.ui.theme.VDColorPalette.DarkSlate,
+        border = BorderStroke(1.dp, com.example.ui.theme.VDColorPalette.NeonPurple.copy(alpha = 0.35f)),
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -729,147 +801,326 @@ fun RoomJoinModal(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
                     Icon(
                         imageVector = Icons.Default.QrCodeScanner,
                         contentDescription = null,
-                        tint = Color(0xFF00E5FF),
+                        tint = com.example.ui.theme.VDColorPalette.NeonPurpleGlow,
                         modifier = Modifier.size(22.dp)
                     )
                     Text(
-                        text = "Leitor de QR Code do Jogo",
+                        text = "Entrar em Sala Local",
                         fontWeight = FontWeight.Bold,
-                        color = Color.White,
-                        fontSize = 16.sp
+                        color = com.example.ui.theme.VDColorPalette.IceWhite,
+                        fontSize = 17.sp
                     )
                 }
-                IconButton(onClick = onDismiss, modifier = Modifier.size(24.dp)) {
-                    Icon(Icons.Default.Close, contentDescription = "Fechar", tint = Color.Gray)
+                IconButton(onClick = onDismiss) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Fechar",
+                        tint = com.example.ui.theme.VDColorPalette.SoftTextSlate,
+                        modifier = Modifier.size(20.dp)
+                    )
                 }
             }
-        },
-        text = {
+
             Column(
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-                modifier = Modifier.fillMaxWidth()
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState())
             ) {
-                // Name Input
                 OutlinedTextField(
                     value = nameInput,
-                    onValueChange = { nameInput = it },
-                    label = { Text("Seu Apelido no Jogo") },
+                    onValueChange = { if (it.length <= 24) nameInput = it },
+                    label = { Text("Seu Apelido") },
+                    placeholder = { Text("Como quer aparecer na sala") },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("join_modal_name_input"),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = Color(0xFF00E5FF),
-                        unfocusedBorderColor = Color.Gray,
-                        focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White
+                        focusedBorderColor = com.example.ui.theme.VDColorPalette.NeonPurple,
+                        unfocusedBorderColor = com.example.ui.theme.VDColorPalette.DarkSlateLight,
+                        focusedTextColor = com.example.ui.theme.VDColorPalette.IceWhite,
+                        unfocusedTextColor = com.example.ui.theme.VDColorPalette.IceWhite
                     )
                 )
+
+                // Avatar Picker
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Seu Avatar",
+                        color = com.example.ui.theme.VDColorPalette.IceWhiteSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        avatarOptions.forEach { emoji ->
+                            val isSelected = selectedAvatar == emoji
+                            Surface(
+                                onClick = { selectedAvatar = emoji },
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (isSelected) {
+                                    com.example.ui.theme.VDColorPalette.NeonPurple.copy(alpha = 0.28f)
+                                } else {
+                                    com.example.ui.theme.VDColorPalette.DarkSlateLight
+                                },
+                                border = BorderStroke(
+                                    width = if (isSelected) 1.5.dp else 1.dp,
+                                    color = if (isSelected) com.example.ui.theme.VDColorPalette.NeonPurpleGlow else Color.White.copy(alpha = 0.1f)
+                                ),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("join_modal_avatar_$emoji")
+                            ) {
+                                Box(
+                                    modifier = Modifier.size(48.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(text = emoji, fontSize = 20.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Gender Selector (incl. "Não informado")
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Gênero",
+                        color = com.example.ui.theme.VDColorPalette.IceWhiteSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        com.example.domain.InteractionPreferenceContract.ALL_GENDERS.forEach { gender ->
+                            val isSelected = selectedGender == gender
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = { selectedGender = gender },
+                                label = { Text(gender, fontSize = 12.sp) },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("join_modal_gender_$gender")
+                            )
+                        }
+                    }
+                }
+
+                // Mandatory Explicit Interaction Preference Selector
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Preferência de Interação Física (obrigatória)",
+                        color = if (isPreferenceExplicit) {
+                            com.example.ui.theme.VDColorPalette.IceWhiteSecondary
+                        } else {
+                            com.example.ui.theme.VDColorPalette.GoldYellowBright
+                        },
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        com.example.domain.InteractionPreferenceContract.ALL_EXPLICIT_ORDERED.forEach { pref ->
+                            val isSelected = selectedPreference == pref
+                            Surface(
+                                onClick = {
+                                    selectedPreference = pref
+                                    validationMessage = null
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (isSelected) {
+                                    com.example.ui.theme.VDColorPalette.VibrantRed.copy(alpha = 0.22f)
+                                } else {
+                                    com.example.ui.theme.VDColorPalette.DarkSlateLight
+                                },
+                                border = BorderStroke(
+                                    width = if (isSelected) 1.5.dp else 1.dp,
+                                    color = if (isSelected) com.example.ui.theme.VDColorPalette.VibrantRedGlow else Color.White.copy(alpha = 0.1f)
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("join_modal_pref_$pref")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = com.example.domain.InteractionPreferenceContract.displayLabel(pref),
+                                        color = com.example.ui.theme.VDColorPalette.IceWhite,
+                                        fontSize = 13.sp,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                    if (isSelected) {
+                                        Icon(
+                                            imageVector = Icons.Default.CheckCircle,
+                                            contentDescription = "Selecionado",
+                                            tint = com.example.ui.theme.VDColorPalette.SuccessGreen,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
 
                 // Mode Tabs: Scanner vs Manual PIN
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(12.dp))
                         .background(Color.White.copy(alpha = 0.08f))
-                        .padding(4.dp)
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Box(
+                    Surface(
+                        onClick = { isScannerActive = true },
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (isScannerActive) com.example.ui.theme.VDColorPalette.NeonPurple else Color.Transparent,
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(if (isScannerActive) Color(0xFF00E5FF) else Color.Transparent)
-                            .clickable { isScannerActive = true }
-                            .padding(vertical = 8.dp),
-                        contentAlignment = Alignment.Center
+                            .minimumInteractiveComponentSize()
+                            .testTag("join_modal_tab_scanner")
                     ) {
-                        Text(
-                            text = "📷 Câmera Scanner",
-                            color = if (isScannerActive) Color.Black else Color.White,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 12.sp
-                        )
+                        Box(
+                            modifier = Modifier.padding(vertical = 12.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "📷 Ler QR Code",
+                                color = com.example.ui.theme.VDColorPalette.IceWhite,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp
+                            )
+                        }
                     }
 
-                    Box(
+                    Surface(
+                        onClick = { isScannerActive = false },
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (!isScannerActive) com.example.ui.theme.VDColorPalette.NeonPurple else Color.Transparent,
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(if (!isScannerActive) Color(0xFF00E5FF) else Color.Transparent)
-                            .clickable { isScannerActive = false }
-                            .padding(vertical = 8.dp),
-                        contentAlignment = Alignment.Center
+                            .minimumInteractiveComponentSize()
+                            .testTag("join_modal_tab_pin")
                     ) {
-                        Text(
-                            text = "🔢 Digitar PIN",
-                            color = if (!isScannerActive) Color.Black else Color.White,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 12.sp
-                        )
+                        Box(
+                            modifier = Modifier.padding(vertical = 12.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "🔢 Digitar PIN",
+                                color = com.example.ui.theme.VDColorPalette.IceWhite,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp
+                            )
+                        }
                     }
                 }
 
                 if (isScannerActive) {
-                    NativeCameraScannerView(
-                        activeRoomCode = activeRoomCode,
-                        onDetectCode = { detectedCode ->
-                            codeInput = detectedCode
-                            if (nameInput.isNotBlank()) {
-                                onJoin(detectedCode, nameInput)
+                    if (!isNameValid || !isPreferenceExplicit) {
+                        Text(
+                            text = "Preencha seu apelido e escolha sua preferência de interação acima para liberar a leitura do QR Code.",
+                            color = com.example.ui.theme.VDColorPalette.GoldYellowBright,
+                            fontSize = 12.sp
+                        )
+                    } else {
+                        NativeCameraScannerView(
+                            activeRoomCode = activeRoomCode,
+                            onDetectCode = { detectedCode ->
+                                codeInput = detectedCode
+                                dispatchJoin(detectedCode)
                             }
-                        }
-                    )
+                        )
+                    }
                 } else {
-                    // Manual PIN Input
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         OutlinedTextField(
                             value = codeInput,
-                            onValueChange = { if (it.length <= 4) codeInput = it },
-                            label = { Text("Código de 4 Dígitos da Sala") },
-                            placeholder = { Text(activeRoomCode) },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            onValueChange = { if (it.length <= 64) codeInput = it },
+                            label = { Text("PIN da Sala ou Link Local") },
+                            placeholder = { Text(if (activeRoomCode.isNotBlank()) "Ex: $activeRoomCode" else "Ex: 4821") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
                             singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("join_modal_pin_input"),
                             colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = Color(0xFF00E5FF),
-                                unfocusedBorderColor = Color.Gray,
-                                focusedTextColor = Color.White,
-                                unfocusedTextColor = Color.White
+                                focusedBorderColor = com.example.ui.theme.VDColorPalette.NeonPurple,
+                                unfocusedBorderColor = com.example.ui.theme.VDColorPalette.DarkSlateLight,
+                                focusedTextColor = com.example.ui.theme.VDColorPalette.IceWhite,
+                                unfocusedTextColor = com.example.ui.theme.VDColorPalette.IceWhite
                             )
                         )
                         Text(
-                            text = "🌐 Funciona de qualquer lugar (Wi-Fi, 4G ou 5G)! Basta digitar o PIN de 4 dígitos (ex: $activeRoomCode).",
-                            color = Color(0xFF80D8FF),
+                            text = "📶 Conecte-se na mesma rede Wi-Fi/LAN do Anfitrião e informe o PIN de 4 dígitos exibido na sala.",
+                            color = com.example.ui.theme.VDColorPalette.SoftTextSlate,
                             fontSize = 11.sp
                         )
                     }
                 }
-            }
-        },
-        confirmButton = {
-            if (!isScannerActive) {
-                Button(
-                    onClick = {
-                        if (codeInput.length == 4 && nameInput.isNotBlank()) {
-                            onJoin(codeInput, nameInput)
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00E5FF))
-                ) {
-                    Text("Entrar na Sala", color = Color.Black, fontWeight = FontWeight.Bold)
+
+                validationMessage?.let { msg ->
+                    Text(
+                        text = msg,
+                        color = com.example.ui.theme.VDColorPalette.VibrantRedGlow,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.testTag("join_modal_validation_error")
+                    )
                 }
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancelar", color = Color.Gray)
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.minimumInteractiveComponentSize()
+                ) {
+                    Text("Cancelar", color = com.example.ui.theme.VDColorPalette.SoftTextSlate)
+                }
+                if (!isScannerActive) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Button(
+                        onClick = { dispatchJoin(codeInput.trim()) },
+                        enabled = canJoinManually,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = com.example.ui.theme.VDColorPalette.VibrantRed,
+                            contentColor = com.example.ui.theme.VDColorPalette.IceWhite
+                        ),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("join_modal_confirm_button")
+                    ) {
+                        Text("Entrar na Sala", fontWeight = FontWeight.Bold)
+                    }
+                }
             }
-        },
-        containerColor = Color(0xFF181818)
-    )
+        }
+    }
 }
 
 /**
@@ -881,7 +1132,7 @@ fun HostDiagnosticsPanelDialog(
     onDismiss: () -> Unit
 ) {
     var auditReport by remember { mutableStateOf<com.example.network.RoomHealthReport?>(null) }
-    val room = LocalRoomSyncEngine.currentRoom.value
+    val room by LocalRoomSyncEngine.currentRoomFlow.collectAsState()
 
     AlertDialog(
         onDismissRequest = onDismiss,

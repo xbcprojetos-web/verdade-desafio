@@ -4,6 +4,7 @@ import com.example.network.GuestClient
 import com.example.network.LocalNetworkEngine
 import com.example.network.RoomSyncProtocol
 import com.example.network.WebGuestHtmlPage
+import com.example.ui.gameengine.DeviceRole
 import com.example.ui.gameengine.LocalRoomSyncEngine
 import com.example.ui.gameengine.RoomState
 import kotlinx.coroutines.Dispatchers
@@ -238,15 +239,30 @@ class RoomLifecycleSprint23BTest {
 
     @Test
     fun testCountdownCancellationPreventsAutomaticStart() {
-        val room = LocalRoomSyncEngine.createRoom(hostName = "Host Countdown")
+        val room = LocalRoomSyncEngine.createRoom(
+            hostName = "Host Countdown",
+            hostPhysicalPreference = "⚪"
+        )
+        assertTrue(
+            LocalRoomSyncEngine.joinRoom(
+                code = room.roomCode,
+                guestName = "Guest Countdown",
+                gender = "Feminino",
+                physicalPreference = "⚪"
+            )
+        )
+        val guestId = LocalRoomSyncEngine.currentRoom.value!!.devices.first { it.role == DeviceRole.GUEST }.id
+        assertTrue(LocalRoomSyncEngine.toggleReadyState(guestId))
+
         val started = AtomicBoolean(false)
 
-        LocalRoomSyncEngine.startSynchronizedCountdown(
+        val countdownStarted = LocalRoomSyncEngine.startSynchronizedCountdown(
             onCountdownStep = {},
             onFinished = { started.set(true) },
             stepDelayMs = 150L,
             callbackDispatcher = Dispatchers.Default
         )
+        assertTrue("Countdown deve iniciar quando sala está pronta", countdownStarted)
         Thread.sleep(80)
         LocalRoomSyncEngine.cancelCountdown()
         Thread.sleep(600)

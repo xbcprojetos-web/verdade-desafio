@@ -246,6 +246,7 @@ object RoomSyncProtocol {
             d.put("role", dev.role.name)
             d.put("avatarEmoji", dev.avatarEmoji)
             d.put("isReady", dev.isReady)
+            d.put("isProfileComplete", dev.isProfileComplete())
             d.put("playerLevel", dev.playerLevel)
             d.put("connectionStatus", dev.connectionStatus.name)
             // Only host or self receives private preference fields when deserialized in Android clients
@@ -268,6 +269,7 @@ object RoomSyncProtocol {
             myObj.put("physicalPreference", me.physicalPreference)
             myObj.put("playerLevel", me.playerLevel)
             myObj.put("isReady", me.isReady)
+            myObj.put("isProfileComplete", me.isProfileComplete())
             myObj.put("connectionStatus", me.connectionStatus.name)
             json.put("myProfile", myObj)
         }

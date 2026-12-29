@@ -138,6 +138,7 @@ class GuestClient(
         gender: String = "Não informado",
         physicalPreference: String = "",
         playerLevel: Int = 1,
+        initialSessionToken: String = "",
         awaitTimeoutMs: Long = (connectTimeoutMs + 1_500L)
     ): Pair<Boolean, String> {
         val latch = CountDownLatch(1)
@@ -152,6 +153,7 @@ class GuestClient(
             gender = gender,
             physicalPreference = physicalPreference,
             playerLevel = playerLevel,
+            initialSessionToken = initialSessionToken,
             onHandshakeResult = { ok, message ->
                 resultRef.set(ok to message)
                 latch.countDown()

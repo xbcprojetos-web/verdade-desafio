@@ -106,7 +106,8 @@ object LocalNetworkEngine {
         authRegistry: RoomAuthRegistry = RoomAuthRegistry(),
         onClientMessage: (RoomSyncProtocol.NetMessage) -> Unit,
         onGuestConnected: (ConnectedDevice) -> Unit,
-        onGuestDisconnected: (String) -> Unit
+        onGuestDisconnected: (String) -> Unit,
+        onGuestTransientDisconnect: ((String) -> Unit)? = null
     ): String {
         stopHostServer()
 
@@ -117,7 +118,8 @@ object LocalNetworkEngine {
             authRegistry = authRegistry,
             onClientMessageReceived = onClientMessage,
             onGuestConnected = onGuestConnected,
-            onGuestDisconnected = onGuestDisconnected
+            onGuestDisconnected = onGuestDisconnected,
+            onGuestTransientDisconnect = onGuestTransientDisconnect
         )
 
         val port = server.start(roomCode, roomInstanceId)

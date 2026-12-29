@@ -242,6 +242,13 @@ object SessionSnapshotValidator {
             validatedOrder.first()
         }
 
+        val participationFormat = runCatching {
+            ParticipationFormat.valueOf(cfgObj.optString("participationFormat", ParticipationFormat.SHARED_DEVICE.name))
+        }.getOrDefault(ParticipationFormat.SHARED_DEVICE)
+        val connectivityMode = runCatching {
+            ConnectivityMode.valueOf(cfgObj.optString("connectivityMode", ConnectivityMode.NONE.name))
+        }.getOrDefault(ConnectivityMode.NONE)
+
         val config = GameSessionConfig(
             players = players,
             playerOrder = validatedOrder,
@@ -259,7 +266,9 @@ object SessionSnapshotValidator {
             baseIntensity = baseIntensity,
             activePackIds = packIds,
             mestre = cfgObj.optString("mestre", "Mestre Elegante").ifBlank { "Mestre Elegante" },
-            autoEscalateAuthorized = cfgObj.optBoolean("autoEscalateAuthorized", false)
+            autoEscalateAuthorized = cfgObj.optBoolean("autoEscalateAuthorized", false),
+            participationFormat = participationFormat,
+            connectivityMode = connectivityMode
         )
 
         fun readValidPlayerIntMap(obj: JSONObject?, allowNegative: Boolean = false): MutableMap<String, Int> {
@@ -899,6 +908,8 @@ object SessionPersistence {
         cfgObj.put("baseIntensity", cfg.baseIntensity)
         cfgObj.put("mestre", cfg.mestre)
         cfgObj.put("autoEscalateAuthorized", cfg.autoEscalateAuthorized)
+        cfgObj.put("participationFormat", cfg.participationFormat.name)
+        cfgObj.put("connectivityMode", cfg.connectivityMode.name)
 
         val orderArr = JSONArray()
         cfg.playerOrder.forEach { orderArr.put(it) }

@@ -293,7 +293,17 @@ class WebGuestHttpServer(
                 }
 
                 method == "POST" && path == "/api/ready" -> {
-                    handleAuthenticatedAction(headers, output, allowedOrigin) { cred, _ ->
+                    handleAuthenticatedAction(headers, output, allowedOrigin) { cred, session ->
+                        val callerDevice = session.devices.find { it.id == cred.deviceId }
+                        if (callerDevice != null && !callerDevice.isReady && !callerDevice.isProfileComplete()) {
+                            writeJsonError(
+                                output,
+                                400,
+                                "Complete seu perfil e escolha sua preferência de interação antes de confirmar prontidão.",
+                                allowedOrigin
+                            )
+                            return@handleAuthenticatedAction
+                        }
                         onClientMessageReceived(
                             RoomSyncProtocol.NetMessage(
                                 type = RoomSyncProtocol.MessageType.TOGGLE_READY,

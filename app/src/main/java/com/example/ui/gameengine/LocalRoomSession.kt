@@ -134,6 +134,43 @@ data class ConnectedDevice(
     val physicalPreference: String = "", // Vazio = não informado (nunca representa consentimento físico)
     val playerLevel: Int = 1,
     val connectionStatus: ParticipantConnectionStatus = ParticipantConnectionStatus.CONNECTED
+) {
+    /**
+     * Perfil completo exige identidade válida, apelido não vazio, avatar e preferência de interação explícita.
+     * Gênero "Não informado" é escolha válida; preferência vazia (UNSPECIFIED) NUNCA é completa.
+     */
+    fun isProfileComplete(): Boolean {
+        return id.isNotBlank() &&
+            name.trim().isNotBlank() &&
+            avatarEmoji.trim().isNotBlank() &&
+            com.example.domain.InteractionPreferenceContract.isExplicitlySpecified(physicalPreference)
+    }
+}
+
+enum class RoomStartBlockReason {
+    NOT_AUTHENTICATED_HOST,
+    INVALID_ROOM_STATE,
+    HOST_DISCONNECTED,
+    HOST_PROFILE_INCOMPLETE,
+    NO_GUESTS_CONNECTED,
+    INSUFFICIENT_PARTICIPANTS,
+    DUPLICATE_OR_INVALID_IDS,
+    INCOMPLETE_PARTICIPANT_PROFILES,
+    DISCONNECTED_OR_RECONNECTING_GUESTS,
+    UNREADY_GUESTS,
+    CONFLICTING_COUNTDOWN_OR_SHUTDOWN
+}
+
+data class RoomStartValidationResult(
+    val canStart: Boolean,
+    val totalParticipants: Int,
+    val isHostConnected: Boolean,
+    val isHostProfileComplete: Boolean,
+    val incompleteProfileDeviceIds: List<String> = emptyList(),
+    val disconnectedDeviceIds: List<String> = emptyList(),
+    val unreadyGuestDeviceIds: List<String> = emptyList(),
+    val blockingReasons: List<RoomStartBlockReason> = emptyList(),
+    val blockingMessages: List<String> = emptyList()
 )
 
 data class LiveReaction(
@@ -217,8 +254,116 @@ data class LocalRoomSession(
     }
 
     fun areAllGuestsReady(): Boolean {
-        val guests = devices.filter { it.role == DeviceRole.GUEST && it.connectionStatus == ParticipantConnectionStatus.CONNECTED }
-        return guests.isNotEmpty() && guests.all { it.isReady }
+        val allGuests = devices.filter { it.role == DeviceRole.GUEST }
+        if (allGuests.isEmpty()) return false
+        return allGuests.all { guest ->
+            guest.connectionStatus == ParticipantConnectionStatus.CONNECTED &&
+                guest.isProfileComplete() &&
+                guest.isReady
+        }
+    }
+
+    /**
+     * Validação autoritativa das 11 condições obrigatórias antes de iniciar uma partida conectada.
+     */
+    fun validateStartReadiness(
+        isHostAuthenticated: Boolean = true,
+        hasConflictingCountdownOrShutdown: Boolean = false
+    ): RoomStartValidationResult {
+        val reasons = mutableListOf<RoomStartBlockReason>()
+        val messages = mutableListOf<String>()
+
+        if (!isHostAuthenticated) {
+            reasons.add(RoomStartBlockReason.NOT_AUTHENTICATED_HOST)
+            messages.add("Apenas o Anfitrião autenticado pode iniciar a partida.")
+        }
+
+        val validStartStates = setOf(
+            RoomState.LOBBY_WAITING,
+            RoomState.CONFIGURING,
+            RoomState.READY_TO_START
+        )
+        if (roomState !in validStartStates || roomState.isTerminal()) {
+            reasons.add(RoomStartBlockReason.INVALID_ROOM_STATE)
+            messages.add("A sala não está em um estado válido para início (${roomState.name}).")
+        }
+
+        if (hasConflictingCountdownOrShutdown) {
+            reasons.add(RoomStartBlockReason.CONFLICTING_COUNTDOWN_OR_SHUTDOWN)
+            messages.add("Já existe uma contagem regressiva ou encerramento em andamento.")
+        }
+
+        val hostDevice = devices.find { it.id == hostDeviceId }
+        val isHostConnected = hostDevice != null &&
+            hostDevice.connectionStatus == ParticipantConnectionStatus.CONNECTED
+        if (!isHostConnected) {
+            reasons.add(RoomStartBlockReason.HOST_DISCONNECTED)
+            messages.add("O dispositivo do Anfitrião precisa estar conectado.")
+        }
+
+        val isHostProfileComplete = hostDevice?.isProfileComplete() == true
+        if (!isHostProfileComplete) {
+            reasons.add(RoomStartBlockReason.HOST_PROFILE_INCOMPLETE)
+            messages.add("Complete seu perfil de Anfitrião (nome, avatar e preferência de interação).")
+        }
+
+        val validIds = devices.map { it.id.trim() }
+        val hasInvalidOrDuplicateIds = validIds.any { it.isBlank() } || validIds.toSet().size != validIds.size
+        if (hasInvalidOrDuplicateIds) {
+            reasons.add(RoomStartBlockReason.DUPLICATE_OR_INVALID_IDS)
+            messages.add("Existem identificadores de participantes inválidos ou duplicados.")
+        }
+
+        val guests = devices.filter { it.role == DeviceRole.GUEST }
+        val connectedGuests = guests.filter { it.connectionStatus == ParticipantConnectionStatus.CONNECTED }
+        if (connectedGuests.isEmpty()) {
+            reasons.add(RoomStartBlockReason.NO_GUESTS_CONNECTED)
+            messages.add("Aguarde pelo menos 1 convidado entrar na sala.")
+        }
+
+        val validParticipantsCount = devices.count {
+            it.id.isNotBlank() && it.name.trim().isNotBlank()
+        }
+        if (validParticipantsCount < 2) {
+            reasons.add(RoomStartBlockReason.INSUFFICIENT_PARTICIPANTS)
+            messages.add("São necessários pelo menos 2 participantes válidos para começar.")
+        }
+
+        val incompleteDevices = devices.filter { !it.isProfileComplete() }
+        val incompleteIds = incompleteDevices.map { it.id }
+        if (incompleteDevices.isNotEmpty()) {
+            reasons.add(RoomStartBlockReason.INCOMPLETE_PARTICIPANT_PROFILES)
+            val names = incompleteDevices.joinToString(", ") { it.name.ifBlank { "Participante" } }
+            messages.add("Perfil incompleto (defina preferência de interação): $names.")
+        }
+
+        val disconnectedGuests = guests.filter { it.connectionStatus != ParticipantConnectionStatus.CONNECTED }
+        val disconnectedIds = disconnectedGuests.map { it.id }
+        if (disconnectedGuests.isNotEmpty()) {
+            reasons.add(RoomStartBlockReason.DISCONNECTED_OR_RECONNECTING_GUESTS)
+            val names = disconnectedGuests.joinToString(", ") { it.name.ifBlank { "Convidado" } }
+            messages.add("Aguardando reconexão ou saída de: $names.")
+        }
+
+        val unreadyGuests = connectedGuests.filter { !it.isReady }
+        val unreadyIds = unreadyGuests.map { it.id }
+        if (unreadyGuests.isNotEmpty()) {
+            reasons.add(RoomStartBlockReason.UNREADY_GUESTS)
+            val names = unreadyGuests.joinToString(", ") { it.name.ifBlank { "Convidado" } }
+            messages.add("Aguardando confirmação de prontidão: $names.")
+        }
+
+        return RoomStartValidationResult(
+            canStart = reasons.isEmpty(),
+            totalParticipants = validParticipantsCount,
+            isHostConnected = isHostConnected,
+            isHostProfileComplete = isHostProfileComplete,
+            incompleteProfileDeviceIds = incompleteIds,
+            disconnectedDeviceIds = disconnectedIds,
+            unreadyGuestDeviceIds = unreadyIds,
+            blockingReasons = reasons.distinct(),
+            blockingMessages = messages.distinct()
+        )
     }
 }
 

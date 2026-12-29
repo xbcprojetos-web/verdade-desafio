@@ -3183,8 +3183,8 @@ fun MechanicsEngine(
                     // Sprint 1.3 - Painel de Reações e Sabotagem (Mesa Interativa)
                     var showSabotageModal by remember { mutableStateOf(false) }
                     var showReactionPanel by remember { mutableStateOf(false) }
-                    val activeRoomSession = LocalRoomSyncEngine.currentRoom.value
-                    val liveStreamReactions = LocalRoomSyncEngine.recentReactions
+                    val activeRoomSession by LocalRoomSyncEngine.currentRoomFlow.collectAsState()
+                    val liveStreamReactions by LocalRoomSyncEngine.recentReactionsFlow.collectAsState()
 
                     // Sync live round, turn player, and Truth/Dare card to all connected iPhone (Safari) & Android guests
                     LaunchedEffect(activeChallengeText, activeSession.currentPlayer?.nickname, activeSession.currentRound, activeRoundState) {

@@ -215,9 +215,9 @@ object WebGuestHtmlPage {
       <option value="Outro">Outro</option>
     </select>
 
-    <label for="prefSelect">Preferência de Interação Física (privada)</label>
+    <label for="prefSelect">Preferência de Interação Física (obrigatória para ficar pronto)</label>
     <select id="prefSelect">
-      <option value="">Não informado (sem contato físico)</option>
+      <option value="">Selecione sua preferência...</option>
       <option value="⚪">⚪ Sem contato físico</option>
       <option value="🟦">🟦 Apenas mulheres</option>
       <option value="🟥">🟥 Apenas homens</option>
@@ -282,30 +282,45 @@ object WebGuestHtmlPage {
         <div class="meta-box"><div class="meta-label">Cronômetro</div><div id="metaTimer" class="meta-val">⏱️ 60s</div></div>
       </div>
 
+      <div id="waitingHostNotice" class="hidden" style="margin-top:12px;padding:10px 12px;border-radius:12px;background:rgba(0,230,118,0.12);border:1px solid rgba(0,230,118,0.4);font-size:13px;font-weight:700;color:#B9FFD9;">
+        ⏳ Perfil confirmado! Aguardando o Anfitrião iniciar a partida...
+      </div>
+
+      <div id="profileIncompleteWarn" class="hidden" style="margin-top:12px;padding:10px 12px;border-radius:12px;background:rgba(255,179,0,0.14);border:1px solid rgba(255,179,0,0.45);font-size:12px;font-weight:700;color:#FFE299;">
+        ⚠️ Escolha sua preferência de interação abaixo antes de confirmar "Estou Pronto".
+      </div>
+
       <div id="readyBtnWrap" style="margin-top:14px;">
         <button id="readyBtn" class="btn btn-cyan" onclick="toggleReady()">Confirmar: ESTOU PRONTO ✅</button>
       </div>
     </div>
 
-    <!-- PERSONAL PREFERENCES (ONLY EDITABLE BY SELF) -->
+    <!-- PERSONAL PROFILE & PREFERENCES (ONLY EDITABLE BY SELF) -->
     <div class="card">
-      <h2>🛡️ Suas Preferências (Privadas)</h2>
-      <p class="sub">Somente você pode alterar suas preferências. Mudanças valem na próxima seleção de carta.</p>
+      <h2>🛡️ Seu Perfil e Preferências (Somente Você)</h2>
+      <p class="sub">Somente você altera seus dados. Editar na sala de espera exige confirmar "Pronto" novamente; em jogo, vale na próxima carta.</p>
+      <label for="roomNameInput">Seu Apelido</label>
+      <input id="roomNameInput" type="text" maxlength="22" placeholder="Seu nome..." autocomplete="off" />
+      <label>Seu Avatar</label>
+      <div id="roomAvatarGrid" class="avatars"></div>
       <label for="roomGenderSelect">Gênero</label>
-      <select id="roomGenderSelect" onchange="updateMyProfile()">
+      <select id="roomGenderSelect">
         <option value="Não informado">Prefiro não informar</option>
         <option value="Feminino">Feminino</option>
         <option value="Masculino">Masculino</option>
         <option value="Outro">Outro</option>
       </select>
-      <label for="roomPrefSelect">Interação Física</label>
-      <select id="roomPrefSelect" onchange="updateMyProfile()">
-        <option value="">Não informado (sem contato físico)</option>
+      <label for="roomPrefSelect">Interação Física (obrigatória)</label>
+      <select id="roomPrefSelect">
+        <option value="">Selecione sua preferência...</option>
         <option value="⚪">⚪ Sem contato físico</option>
         <option value="🟦">🟦 Apenas mulheres</option>
         <option value="🟥">🟥 Apenas homens</option>
         <option value="🟪">🟪 Qualquer participante</option>
       </select>
+      <div style="margin-top:12px;">
+        <button id="saveProfileBtn" class="btn btn-ghost" onclick="updateMyProfile()">Salvar Meu Perfil</button>
+      </div>
     </div>
 
     <!-- LIVE REACTIONS -->
@@ -354,23 +369,39 @@ let consecutiveFailures = 0;
 let lastNudgeTs = 0;
 let activeSecretId = '';
 
+let myRoomAvatar = AVATARS[0];
+let myProfileComplete = false;
+let roomProfileDirty = false;
+
+function buildAvatarGrid(containerId, getSelected, onSelect) {
+  const grid = document.getElementById(containerId);
+  if (!grid) return;
+  grid.innerHTML = '';
+  AVATARS.forEach((emo) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'avatar-btn' + (emo === getSelected() ? ' selected' : '');
+    b.textContent = emo;
+    b.onclick = () => {
+      onSelect(emo);
+      grid.querySelectorAll('.avatar-btn').forEach(x => x.classList.remove('selected'));
+      b.classList.add('selected');
+    };
+    grid.appendChild(b);
+  });
+}
+
 function init() {
   const params = new URLSearchParams(window.location.search);
   const urlPin = params.get('pin');
   if (urlPin) document.getElementById('pinInput').value = urlPin.trim();
 
-  const grid = document.getElementById('avatarGrid');
-  AVATARS.forEach((emo, idx) => {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.className = 'avatar-btn' + (idx === 0 ? ' selected' : '');
-    b.textContent = emo;
-    b.onclick = () => {
-      selectedAvatar = emo;
-      document.querySelectorAll('.avatar-btn').forEach(x => x.classList.remove('selected'));
-      b.classList.add('selected');
-    };
-    grid.appendChild(b);
+  buildAvatarGrid('avatarGrid', () => selectedAvatar, (emo) => { selectedAvatar = emo; });
+  buildAvatarGrid('roomAvatarGrid', () => myRoomAvatar, (emo) => { myRoomAvatar = emo; roomProfileDirty = true; });
+  ['roomNameInput', 'roomGenderSelect', 'roomPrefSelect'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener('input', () => { roomProfileDirty = true; });
+    if (el) el.addEventListener('change', () => { roomProfileDirty = true; });
   });
 }
 
@@ -495,13 +526,18 @@ async function joinRoom() {
     myDeviceId = data.deviceId;
     mySessionToken = data.sessionToken;
     myName = name;
+    myRoomAvatar = selectedAvatar;
     myRoomPin = data.roomCode || pin;
     myGender = gender;
     myPhysicalPreference = physicalPreference;
+    myProfileComplete = !!physicalPreference;
+    roomProfileDirty = false;
     consecutiveFailures = 0;
 
+    document.getElementById('roomNameInput').value = myName;
     document.getElementById('roomGenderSelect').value = myGender;
     document.getElementById('roomPrefSelect').value = myPhysicalPreference;
+    buildAvatarGrid('roomAvatarGrid', () => myRoomAvatar, (emo) => { myRoomAvatar = emo; roomProfileDirty = true; });
 
     enterRoomView();
     showToast('✅ Conectado à sala #' + myRoomPin + '!');
@@ -588,11 +624,19 @@ function renderSession(s) {
 
   if (s.myProfile) {
     myName = s.myProfile.name || myName;
-    if (s.myProfile.gender !== undefined) {
-      document.getElementById('roomGenderSelect').value = s.myProfile.gender || 'Não informado';
-    }
-    if (s.myProfile.physicalPreference !== undefined) {
-      document.getElementById('roomPrefSelect').value = s.myProfile.physicalPreference || '';
+    myProfileComplete = !!s.myProfile.isProfileComplete;
+    if (!roomProfileDirty) {
+      document.getElementById('roomNameInput').value = s.myProfile.name || myName;
+      if (s.myProfile.avatarEmoji && s.myProfile.avatarEmoji !== myRoomAvatar) {
+        myRoomAvatar = s.myProfile.avatarEmoji;
+        buildAvatarGrid('roomAvatarGrid', () => myRoomAvatar, (emo) => { myRoomAvatar = emo; roomProfileDirty = true; });
+      }
+      if (s.myProfile.gender !== undefined) {
+        document.getElementById('roomGenderSelect').value = s.myProfile.gender || 'Não informado';
+      }
+      if (s.myProfile.physicalPreference !== undefined) {
+        document.getElementById('roomPrefSelect').value = s.myProfile.physicalPreference || '';
+      }
     }
   }
 
@@ -647,7 +691,10 @@ function renderSession(s) {
   listEl.innerHTML = '';
   let amReady = false;
   devices.forEach(d => {
-    if (d.id === myDeviceId) amReady = !!d.isReady;
+    if (d.id === myDeviceId) {
+      amReady = !!d.isReady;
+      if (d.isProfileComplete !== undefined) myProfileComplete = !!d.isProfileComplete;
+    }
     const row = document.createElement('div');
     row.className = 'player-row';
 
@@ -660,6 +707,12 @@ function renderSession(s) {
     if (d.role === 'HOST' || d.role === 'TV_DISPLAY') {
       right.className = 'badge-host';
       right.textContent = '👑 ANFITRIÃO';
+    } else if (d.connectionStatus === 'RECONNECTING') {
+      right.className = 'badge-wait';
+      right.textContent = '🟠 RECONECTANDO';
+    } else if (d.isProfileComplete === false) {
+      right.className = 'badge-wait';
+      right.textContent = '⚠️ PERFIL INCOMPLETO';
     } else if (d.isReady) {
       right.className = 'badge-ready';
       right.textContent = '🟢 PRONTO';
@@ -672,11 +725,20 @@ function renderSession(s) {
     listEl.appendChild(row);
   });
 
+  document.getElementById('profileIncompleteWarn').classList.toggle('hidden', inGame || myProfileComplete);
+  document.getElementById('waitingHostNotice').classList.toggle('hidden', inGame || !amReady);
+
   const readyBtn = document.getElementById('readyBtn');
   if (amReady) {
+    readyBtn.disabled = false;
     readyBtn.className = 'btn btn-green';
     readyBtn.textContent = '🟢 ESTOU PRONTO! (Toque para cancelar)';
+  } else if (!myProfileComplete) {
+    readyBtn.disabled = true;
+    readyBtn.className = 'btn btn-ghost';
+    readyBtn.textContent = '⚠️ Complete sua preferência para confirmar';
   } else {
+    readyBtn.disabled = false;
     readyBtn.className = 'btn btn-cyan';
     readyBtn.textContent = 'Confirmar: ESTOU PRONTO ✅';
   }
@@ -741,19 +803,32 @@ async function toggleReady() {
   try {
     await apiPost('/api/ready', {}, true);
     fetchState();
-  } catch (e) { showToast('Erro ao atualizar status.'); }
+  } catch (e) { showToast(e.message || 'Erro ao atualizar status.'); }
 }
 
 async function updateMyProfile() {
+  const name = (document.getElementById('roomNameInput').value || '').trim();
   const gender = document.getElementById('roomGenderSelect').value;
   const physicalPreference = document.getElementById('roomPrefSelect').value;
+  if (!name) {
+    showToast('Digite um apelido válido.');
+    return;
+  }
   try {
-    await apiPost('/api/profile', { gender: gender, physicalPreference: physicalPreference }, true);
+    await apiPost('/api/profile', {
+      name: name,
+      avatar: myRoomAvatar,
+      gender: gender,
+      physicalPreference: physicalPreference
+    }, true);
+    myName = name;
     myGender = gender;
     myPhysicalPreference = physicalPreference;
-    showToast('🛡️ Preferências atualizadas para a próxima rodada.');
+    myProfileComplete = !!physicalPreference;
+    roomProfileDirty = false;
+    showToast('🛡️ Perfil atualizado! Confirme "Estou Pronto" quando finalizar.');
     fetchState();
-  } catch (e) { showToast('Não foi possível atualizar suas preferências.'); }
+  } catch (e) { showToast(e.message || 'Não foi possível atualizar seu perfil.'); }
 }
 
 async function sendReaction(emoji) {

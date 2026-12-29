@@ -39,7 +39,8 @@ class HostServer(
     private val clientTimeoutMs: Long = DEFAULT_CLIENT_TIMEOUT_MS,
     private val onClientMessageReceived: (RoomSyncProtocol.NetMessage) -> Unit,
     private val onGuestConnected: (ConnectedDevice) -> Unit,
-    private val onGuestDisconnected: (String) -> Unit
+    private val onGuestDisconnected: (String) -> Unit,
+    private val onGuestTransientDisconnect: ((String) -> Unit)? = null
 ) {
 
     companion object {
@@ -298,6 +299,9 @@ class HostServer(
         private var authenticated: Boolean = false
 
         @Volatile
+        private var leftExplicitly: Boolean = false
+
+        @Volatile
         var lastPongTime: Long = System.currentTimeMillis()
 
         private val remoteSourceKey: String = socket.inetAddress?.hostAddress ?: "unknown"
@@ -331,8 +335,14 @@ class HostServer(
                 } finally {
                     val removed = if (deviceId.isNotBlank()) connectedClients.remove(deviceId, this@ClientHandler) else false
                     close()
-                    if (removed && !isRoomEnded) {
-                        onGuestDisconnected(deviceId)
+                    if (removed && !isRoomEnded && !leftExplicitly) {
+                        val transientCallback = onGuestTransientDisconnect
+                        if (transientCallback != null) {
+                            transientCallback(deviceId)
+                        } else {
+                            authRegistry.revokeDevice(deviceId)
+                            onGuestDisconnected(deviceId)
+                        }
                     }
                 }
             }
@@ -354,6 +364,7 @@ class HostServer(
 
                 RoomSyncProtocol.MessageType.LEAVE_ROOM -> {
                     if (authenticated && deviceId.isNotBlank()) {
+                        leftExplicitly = true
                         authRegistry.revokeDevice(deviceId)
                         connectedClients.remove(deviceId, this)
                         close()

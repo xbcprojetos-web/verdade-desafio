@@ -80,7 +80,10 @@ class WebGuestServerAndQrTest {
 
     @Test
     fun testEndToEndIphoneSafariWebGuestFlow() {
-        val room = LocalRoomSyncEngine.createRoom(hostName = "Anfitrião Android")
+        val room = LocalRoomSyncEngine.createRoom(
+            hostName = "Anfitrião Android",
+            hostPhysicalPreference = "⚪"
+        )
         val pin = room.roomCode
         val webPort = LocalNetworkEngine.currentWebPort
         assertTrue("Servidor HTTP Web deve iniciar em porta válida", webPort > 0)
@@ -108,6 +111,8 @@ class WebGuestServerAndQrTest {
             .put("pin", pin)
             .put("name", "Ana iPhone")
             .put("avatar", "🔥")
+            .put("gender", "Feminino")
+            .put("physicalPreference", "⚪")
             .toString()
             .toRequestBody(jsonType)
         val joinRes = client.newCall(Request.Builder().url("$baseUrl/api/join").post(joinBody).build()).execute()

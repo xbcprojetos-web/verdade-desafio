@@ -2,8 +2,6 @@ package com.example.ui.gameengine
 
 import android.util.Log
 import androidx.compose.runtime.State
-import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.mutableStateOf
 import com.example.network.CloudRoomRelayEngine
 import com.example.network.LocalNetworkEngine
 import com.example.network.RoomSyncProtocol
@@ -13,6 +11,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -20,6 +21,7 @@ import org.json.JSONObject
 import java.security.SecureRandom
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * SPRINT 11.0 / MICRO-SPRINT 2.3-B — LOCAL ROOM SYNC ENGINE (NETWORK TRANSPARENT LAYER)
@@ -34,16 +36,29 @@ object LocalRoomSyncEngine {
     private val secureRandom = SecureRandom()
     private val roomScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
     private var countdownJob: Job? = null
+    private val reconnectionGraceJobs = ConcurrentHashMap<String, Job>()
 
     private val activeRoomsRegistry = ConcurrentHashMap<String, LocalRoomSession>()
     private val closedRoomCodes = ConcurrentHashMap.newKeySet<String>()
     private val authRegistry = RoomAuthRegistry()
 
-    private val _currentRoom = mutableStateOf<LocalRoomSession?>(null)
-    val currentRoom: State<LocalRoomSession?> = _currentRoom
+    @Volatile
+    internal var reconnectionGraceWindowMs: Long = com.example.network.HostServer.DEFAULT_CLIENT_TIMEOUT_MS
 
-    private val _recentReactions = mutableStateListOf<LiveReaction>()
-    val recentReactions: List<LiveReaction> get() = _recentReactions
+    @Volatile
+    private var isShuttingDownRoom: Boolean = false
+
+    private val _currentRoom = MutableStateFlow<LocalRoomSession?>(null)
+    val currentRoomFlow: StateFlow<LocalRoomSession?> = _currentRoom.asStateFlow()
+    val currentRoom: State<LocalRoomSession?> = object : State<LocalRoomSession?> {
+        override val value: LocalRoomSession?
+            get() = _currentRoom.value
+    }
+
+    private val _recentReactions = CopyOnWriteArrayList<LiveReaction>()
+    private val _recentReactionsFlow = MutableStateFlow<List<LiveReaction>>(emptyList())
+    val recentReactionsFlow: StateFlow<List<LiveReaction>> = _recentReactionsFlow.asStateFlow()
+    val recentReactions: List<LiveReaction> get() = _recentReactions.toList()
 
     private val myDeviceId: String = "DEV_" + (1000 + secureRandom.nextInt(9000))
 
@@ -138,7 +153,8 @@ object LocalRoomSyncEngine {
         hostGender: String = "Não informado",
         hostPhysicalPreference: String = "",
         hostPlayerLevel: Int = 1,
-        enableCloudRelay: Boolean = false
+        enableCloudRelay: Boolean = false,
+        hostAvatar: String = ""
     ): LocalRoomSession {
         if (_currentRoom.value != null) {
             leaveRoom()
@@ -149,12 +165,14 @@ object LocalRoomSyncEngine {
         closedRoomCodes.remove(code)
         activeGuestDeviceId = null
         cloudRelayEnabledForCurrentRoom = enableCloudRelay
+        isShuttingDownRoom = false
 
+        val resolvedAvatar = hostAvatar.trim().take(8).ifBlank { if (isTvMode) "📺" else "👑" }
         val hostDevice = ConnectedDevice(
             id = myDeviceId,
             name = hostName.trim().ifBlank { "Anfitrião" }.take(24),
             role = if (isTvMode) DeviceRole.TV_DISPLAY else DeviceRole.HOST,
-            avatarEmoji = if (isTvMode) "📺" else "👑",
+            avatarEmoji = resolvedAvatar,
             isReady = true,
             gender = sanitizeGender(hostGender),
             physicalPreference = sanitizePhysicalPreference(hostPhysicalPreference),
@@ -181,6 +199,7 @@ object LocalRoomSyncEngine {
         _currentRoom.value = newRoom
         activeRoomsRegistry[code] = newRoom
         _recentReactions.clear()
+        _recentReactionsFlow.value = emptyList()
         connectionStatusMessage = "Sala #$code ativa"
 
         LocalNetworkEngine.startHostServer(
@@ -189,7 +208,8 @@ object LocalRoomSyncEngine {
             authRegistry = authRegistry,
             onClientMessage = { netMsg -> handleClientMessageOnHost(netMsg) },
             onGuestConnected = { guestDevice -> handleGuestConnectedOnHost(guestDevice) },
-            onGuestDisconnected = { guestId -> handleGuestDisconnectedOnHost(guestId) }
+            onGuestDisconnected = { guestId -> handleGuestDisconnectedOnHost(guestId) },
+            onGuestTransientDisconnect = { guestId -> handleGuestTransientDisconnectOnHost(guestId) }
         )
 
         if (enableCloudRelay) {
@@ -352,6 +372,7 @@ object LocalRoomSyncEngine {
         activeGuestDeviceId = null
         _currentRoom.value = null
         _recentReactions.clear()
+        _recentReactionsFlow.value = emptyList()
         runCatching { LocalNetworkEngine.disconnectGuest() }
     }
 
@@ -390,7 +411,30 @@ object LocalRoomSyncEngine {
         ) {
             return room.roomState
         }
-        return if (room.areAllGuestsReady()) RoomState.READY_TO_START else RoomState.LOBBY_WAITING
+        val hostComplete = room.devices.find { it.id == room.hostDeviceId }?.isProfileComplete() == true
+        return if (hostComplete && room.areAllGuestsReady()) RoomState.READY_TO_START else RoomState.LOBBY_WAITING
+    }
+
+    /**
+     * Validação autoritativa de prontidão e elegibilidade na camada de domínio antes de iniciar partida conectada.
+     */
+    fun validateRoomStart(ignoreActiveCountdown: Boolean = false): RoomStartValidationResult {
+        val room = _currentRoom.value
+            ?: return RoomStartValidationResult(
+                canStart = false,
+                totalParticipants = 0,
+                isHostConnected = false,
+                isHostProfileComplete = false,
+                blockingReasons = listOf(RoomStartBlockReason.INVALID_ROOM_STATE),
+                blockingMessages = listOf("Nenhuma sala ativa disponível.")
+            )
+        val isHost = isMyDeviceHost()
+        val hostCredValid = isHost && authRegistry.getCredentialForDevice(myDeviceId)
+            ?.isValidAt(System.currentTimeMillis(), room.roomInstanceId, room.roomCode) == true
+        return room.validateStartReadiness(
+            isHostAuthenticated = hostCredValid,
+            hasConflictingCountdownOrShutdown = isShuttingDownRoom || (!ignoreActiveCountdown && isCountdownActive())
+        )
     }
 
     // --- HOST & LOBBY CONFIGURATION SYNCHRONIZATION ---
@@ -429,51 +473,77 @@ object LocalRoomSyncEngine {
     fun isCountdownActive(): Boolean = countdownJob?.isActive == true
 
     /**
-     * Cancelable Coroutine-based countdown (replaces unmanaged Thread + Thread.sleep).
-     * Callbacks run safely on [callbackDispatcher] (defaults to Main.immediate).
+     * Cancelable Coroutine-based countdown with authoritative domain validation before start,
+     * during each step, and right before transitioning to GAME_IN_PROGRESS.
+     * Prevents duplicate starts and automatically aborts if any participant disconnects, un-readies, or edits profile.
      */
     fun startSynchronizedCountdown(
         onCountdownStep: (Int) -> Unit = {},
         onFinished: () -> Unit = {},
         stepDelayMs: Long = 1000L,
-        callbackDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate
-    ) {
-        if (!isMyDeviceHost()) return
-        val activeRoomCode = _currentRoom.value?.roomCode ?: return
+        callbackDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
+        onCancelled: ((RoomStartValidationResult) -> Unit)? = null
+    ): Boolean {
+        val initialValidation = validateRoomStart(ignoreActiveCountdown = false)
+        if (!initialValidation.canStart) {
+            onCancelled?.invoke(initialValidation)
+            return false
+        }
+        val activeRoomCode = _currentRoom.value?.roomCode ?: return false
 
-        countdownJob?.cancel()
         countdownJob = roomScope.launch {
-            for (sec in 3 downTo 1) {
+            try {
+                for (sec in 3 downTo 1) {
+                    if (!isActive) return@launch
+                    val current = _currentRoom.value
+                    val stepValidation = validateRoomStart(ignoreActiveCountdown = true)
+                    if (current == null || current.roomCode != activeRoomCode || !stepValidation.canStart) {
+                        if (current != null && !current.roomState.isTerminal() && current.snapshot.countdownSeconds > 0) {
+                            updateRoomState { r -> r.copy(snapshot = r.snapshot.copy(countdownSeconds = 0)) }
+                        }
+                        runCatching {
+                            withContext(callbackDispatcher) { onCancelled?.invoke(stepValidation) }
+                        }.onFailure { onCancelled?.invoke(stepValidation) }
+                        return@launch
+                    }
+                    updateRoomState { room ->
+                        room.copy(snapshot = room.snapshot.copy(countdownSeconds = sec))
+                    }
+                    runCatching {
+                        withContext(callbackDispatcher) { onCountdownStep(sec) }
+                    }.onFailure { onCountdownStep(sec) }
+                    delay(stepDelayMs.coerceAtLeast(1L))
+                }
+
                 if (!isActive) return@launch
                 val current = _currentRoom.value
-                if (current == null || current.roomCode != activeRoomCode || current.roomState.isTerminal()) {
+                val finalValidation = validateRoomStart(ignoreActiveCountdown = true)
+                if (current == null || current.roomCode != activeRoomCode || !finalValidation.canStart) {
+                    if (current != null && !current.roomState.isTerminal() && current.snapshot.countdownSeconds > 0) {
+                        updateRoomState { r -> r.copy(snapshot = r.snapshot.copy(countdownSeconds = 0)) }
+                    }
+                    runCatching {
+                        withContext(callbackDispatcher) { onCancelled?.invoke(finalValidation) }
+                    }.onFailure { onCancelled?.invoke(finalValidation) }
                     return@launch
                 }
+
                 updateRoomState { room ->
-                    room.copy(snapshot = room.snapshot.copy(countdownSeconds = sec))
+                    room.copy(
+                        roomState = RoomState.GAME_IN_PROGRESS,
+                        snapshot = room.snapshot.copy(countdownSeconds = 0)
+                    )
                 }
                 runCatching {
-                    withContext(callbackDispatcher) { onCountdownStep(sec) }
-                }.onFailure { onCountdownStep(sec) }
-                delay(stepDelayMs.coerceAtLeast(1L))
+                    withContext(callbackDispatcher) { onFinished() }
+                }.onFailure { onFinished() }
+            } finally {
+                if (countdownJob === coroutineContext[Job]) {
+                    countdownJob = null
+                }
             }
-
-            if (!isActive) return@launch
-            val current = _currentRoom.value
-            if (current == null || current.roomCode != activeRoomCode || current.roomState.isTerminal()) {
-                return@launch
-            }
-
-            updateRoomState { room ->
-                room.copy(
-                    roomState = RoomState.GAME_IN_PROGRESS,
-                    snapshot = room.snapshot.copy(countdownSeconds = 0)
-                )
-            }
-            runCatching {
-                withContext(callbackDispatcher) { onFinished() }
-            }.onFailure { onFinished() }
         }
+        return true
     }
 
     fun updateGameRound(
@@ -505,19 +575,33 @@ object LocalRoomSyncEngine {
         // NEVER allow a guest connection to overwrite the HOST or TV_DISPLAY slot!
         if (guestDevice.id == current.hostDeviceId) return
 
-        connectionStatusMessage = "${guestDevice.name} entrou na sala"
+        reconnectionGraceJobs.remove(guestDevice.id)?.cancel()
+
+        val wasExisting = current.devices.any { it.id == guestDevice.id && it.role == DeviceRole.GUEST }
+        if (!wasExisting && isCountdownActive()) {
+            cancelCountdown()
+        }
+
+        connectionStatusMessage = if (wasExisting) {
+            "${guestDevice.name} reconectou à sala"
+        } else {
+            "${guestDevice.name} entrou na sala"
+        }
+
         updateRoomState { room ->
             // Match strictly by stable device ID (never overwrite another participant by name collision!)
             val existsById = room.devices.any { it.id == guestDevice.id && it.role == DeviceRole.GUEST }
             val updatedDevices = if (existsById) {
                 room.devices.map { existing ->
                     if (existing.id == guestDevice.id) {
+                        val nextPref = guestDevice.physicalPreference.ifBlank { existing.physicalPreference }
+                        val nextGender = if (guestDevice.gender != "Não informado") guestDevice.gender else existing.gender
                         existing.copy(
-                            name = guestDevice.name,
-                            avatarEmoji = guestDevice.avatarEmoji,
-                            gender = guestDevice.gender,
-                            physicalPreference = guestDevice.physicalPreference,
-                            playerLevel = guestDevice.playerLevel,
+                            name = guestDevice.name.ifBlank { existing.name },
+                            avatarEmoji = guestDevice.avatarEmoji.ifBlank { existing.avatarEmoji },
+                            gender = nextGender,
+                            physicalPreference = nextPref,
+                            playerLevel = guestDevice.playerLevel.coerceAtLeast(1),
                             connectionStatus = ParticipantConnectionStatus.CONNECTED
                         )
                     } else {
@@ -525,16 +609,71 @@ object LocalRoomSyncEngine {
                     }
                 }
             } else {
-                room.devices + guestDevice.copy(role = DeviceRole.GUEST, connectionStatus = ParticipantConnectionStatus.CONNECTED)
+                room.devices + guestDevice.copy(
+                    role = DeviceRole.GUEST,
+                    isReady = false,
+                    connectionStatus = ParticipantConnectionStatus.CONNECTED
+                )
             }
             val next = room.copy(devices = updatedDevices)
             next.copy(roomState = computeLobbyReadinessState(next))
         }
     }
 
+    /**
+     * Queda transitória de rede de convidado TCP:
+     * - Marca RECONNECTING e isReady = false.
+     * - Cancela contagem regressiva ativa imediatamente.
+     * - Preserva credencial na RoomAuthRegistry durante a janela finita [reconnectionGraceWindowMs].
+     * - Ao expirar a janela sem reconexão, revoga a credencial e remove o convidado de forma determinística.
+     */
+    internal fun handleGuestTransientDisconnectOnHost(guestId: String) {
+        val current = _currentRoom.value ?: return
+        if (current.roomState.isTerminal() || guestId == current.hostDeviceId) return
+        val existing = current.devices.find { it.id == guestId && it.role == DeviceRole.GUEST } ?: return
+
+        if (isCountdownActive()) {
+            cancelCountdown()
+        }
+
+        val targetRoomInstanceId = current.roomInstanceId
+        connectionStatusMessage = "${existing.name} está reconectando..."
+        updateRoomState { room ->
+            val updatedDevices = room.devices.map { dev ->
+                if (dev.id == guestId) {
+                    dev.copy(
+                        isReady = false,
+                        connectionStatus = ParticipantConnectionStatus.RECONNECTING
+                    )
+                } else {
+                    dev
+                }
+            }
+            val next = room.copy(devices = updatedDevices)
+            next.copy(roomState = computeLobbyReadinessState(next))
+        }
+
+        reconnectionGraceJobs.remove(guestId)?.cancel()
+        val graceJob = roomScope.launch {
+            delay(reconnectionGraceWindowMs.coerceAtLeast(50L))
+            val latest = _currentRoom.value ?: return@launch
+            if (latest.roomInstanceId != targetRoomInstanceId || latest.roomState.isTerminal()) return@launch
+            val guestNow = latest.devices.find { it.id == guestId } ?: return@launch
+            if (guestNow.connectionStatus != ParticipantConnectionStatus.CONNECTED) {
+                reconnectionGraceJobs.remove(guestId)
+                handleGuestDisconnectedOnHost(guestId)
+            }
+        }
+        reconnectionGraceJobs[guestId] = graceJob
+    }
+
     private fun handleGuestDisconnectedOnHost(guestId: String) {
         val current = _currentRoom.value ?: return
         if (guestId == current.hostDeviceId) return
+        reconnectionGraceJobs.remove(guestId)?.cancel()
+        if (isCountdownActive()) {
+            cancelCountdown()
+        }
         authRegistry.revokeDevice(guestId)
         val disconnectedName = current.devices.find { it.id == guestId }?.name ?: "Um participante"
         connectionStatusMessage = "$disconnectedName saiu da sala"
@@ -554,6 +693,10 @@ object LocalRoomSyncEngine {
         if (targetDeviceId == current.hostDeviceId) return false
         if (current.devices.none { it.id == targetDeviceId }) return false
 
+        reconnectionGraceJobs.remove(targetDeviceId)?.cancel()
+        if (isCountdownActive()) {
+            cancelCountdown()
+        }
         LocalNetworkEngine.kickGuest(targetDeviceId, reason)
         handleGuestDisconnectedOnHost(targetDeviceId)
         return true
@@ -604,6 +747,8 @@ object LocalRoomSyncEngine {
     /**
      * Enforce strict self-only ownership of personal preferences: actorDeviceId MUST equal targetDeviceId.
      * Host CANNOT overwrite a guest's personal gender or physicalPreference.
+     * Editing relevant profile fields in the waiting room invalidates guest readiness (`isReady = false`)
+     * and cancels any active countdown so readiness must be reconfirmed explicitly.
      */
     fun applyAuthorizedProfileUpdate(
         actorDeviceId: String,
@@ -625,6 +770,19 @@ object LocalRoomSyncEngine {
         val safeGender = gender?.let { sanitizeGender(it) } ?: existing.gender
         val safePref = physicalPreference?.let { sanitizePhysicalPreference(it) } ?: existing.physicalPreference
 
+        val hasRelevantChange = safeName != existing.name ||
+            safeAvatar != existing.avatarEmoji ||
+            safeGender != existing.gender ||
+            safePref != existing.physicalPreference
+
+        val shouldInvalidateReady = existing.role == DeviceRole.GUEST &&
+            hasRelevantChange &&
+            current.roomState != RoomState.GAME_IN_PROGRESS
+
+        if (hasRelevantChange && isCountdownActive()) {
+            cancelCountdown()
+        }
+
         updateRoomState { room ->
             val updatedDevices = room.devices.map { dev ->
                 if (dev.id == targetDeviceId) {
@@ -632,13 +790,15 @@ object LocalRoomSyncEngine {
                         name = safeName,
                         avatarEmoji = safeAvatar,
                         gender = safeGender,
-                        physicalPreference = safePref
+                        physicalPreference = safePref,
+                        isReady = if (shouldInvalidateReady) false else dev.isReady
                     )
                 } else {
                     dev
                 }
             }
-            room.copy(devices = updatedDevices)
+            val next = room.copy(devices = updatedDevices)
+            next.copy(roomState = computeLobbyReadinessState(next))
         }
 
         // Propagate live preference/gender change immediately to active GameSession so NEXT selection applies it
@@ -791,11 +951,20 @@ object LocalRoomSyncEngine {
 
     // --- GAME ACTIONS ---
 
-    private fun toggleReadyStateForDeviceOnHost(targetDeviceId: String) {
+    private fun toggleReadyStateForDeviceOnHost(targetDeviceId: String): Boolean {
+        val current = _currentRoom.value ?: return false
+        val target = current.devices.find { it.id == targetDeviceId } ?: return false
+        val nextReady = !target.isReady
+        if (nextReady && !target.isProfileComplete()) {
+            return false
+        }
+        if (!nextReady && isCountdownActive()) {
+            cancelCountdown()
+        }
         updateRoomState { room ->
             val updatedDevices = room.devices.map { device ->
                 if (device.id == targetDeviceId) {
-                    device.copy(isReady = !device.isReady)
+                    device.copy(isReady = nextReady)
                 } else {
                     device
                 }
@@ -803,20 +972,25 @@ object LocalRoomSyncEngine {
             val next = room.copy(devices = updatedDevices)
             next.copy(roomState = computeLobbyReadinessState(next))
         }
+        return true
     }
 
-    fun toggleReadyState(targetDeviceId: String = getMyDeviceId()) {
+    fun toggleReadyState(targetDeviceId: String = getMyDeviceId()): Boolean {
+        val room = _currentRoom.value ?: return false
         if (!isMyDeviceHost()) {
-            val room = _currentRoom.value ?: return
+            val me = room.devices.find { it.id == getMyDeviceId() }
+            if (me != null && !me.isReady && !me.isProfileComplete()) {
+                return false
+            }
             val netMsg = RoomSyncProtocol.NetMessage(
                 type = RoomSyncProtocol.MessageType.TOGGLE_READY,
                 senderId = getMyDeviceId(),
                 roomCode = room.roomCode
             )
             LocalNetworkEngine.sendGuestAction(netMsg)
-            return
+            return true
         }
-        toggleReadyStateForDeviceOnHost(targetDeviceId)
+        return toggleReadyStateForDeviceOnHost(targetDeviceId)
     }
 
     fun nudgePlayer(targetDeviceId: String) {
@@ -836,11 +1010,21 @@ object LocalRoomSyncEngine {
         }
     }
 
-    fun startRoomMatch() {
-        if (!isMyDeviceHost()) return
-        updateRoomState { room ->
-            room.copy(roomState = RoomState.GAME_IN_PROGRESS)
+    /**
+     * Inicia a partida conectada somente se todas as 11 condições obrigatórias de validação forem satisfeitas.
+     */
+    fun startRoomMatch(): Boolean {
+        val validation = validateRoomStart(ignoreActiveCountdown = false)
+        if (!validation.canStart) {
+            return false
         }
+        updateRoomState { room ->
+            room.copy(
+                roomState = RoomState.GAME_IN_PROGRESS,
+                snapshot = room.snapshot.copy(countdownSeconds = 0)
+            )
+        }
+        return _currentRoom.value?.roomState == RoomState.GAME_IN_PROGRESS
     }
 
     fun nudgeUnreadyDevices() {
@@ -860,9 +1044,11 @@ object LocalRoomSyncEngine {
         if (_recentReactions.size > 20) {
             _recentReactions.removeAt(_recentReactions.lastIndex)
         }
+        val snapshotReactions = _recentReactions.toList()
+        _recentReactionsFlow.value = snapshotReactions
 
         updateRoomState { room ->
-            room.copy(activeReactions = _recentReactions.toList())
+            room.copy(activeReactions = snapshotReactions)
         }
     }
 
@@ -1107,8 +1293,11 @@ object LocalRoomSyncEngine {
      * - Marks room code as closed to block reconnect attempts.
      */
     fun leaveRoom() {
+        isShuttingDownRoom = true
         countdownJob?.cancel()
         countdownJob = null
+        reconnectionGraceJobs.values.forEach { it.cancel() }
+        reconnectionGraceJobs.clear()
 
         val closingRoom = _currentRoom.value
         val closingCode = closingRoom?.roomCode
@@ -1150,7 +1339,9 @@ object LocalRoomSyncEngine {
         activeGuestDeviceId = null
         _currentRoom.value = null
         _recentReactions.clear()
+        _recentReactionsFlow.value = emptyList()
         connectionStatusMessage = "Sala encerrada"
+        isShuttingDownRoom = false
     }
 
     private fun sanitizeGender(raw: String): String {
