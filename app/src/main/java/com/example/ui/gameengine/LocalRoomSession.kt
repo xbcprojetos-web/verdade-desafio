@@ -461,14 +461,37 @@ class RoomAuthRegistry(
         credentialsByDeviceId.remove(deviceId)?.revoked = true
     }
 
-    fun revokeRoom(roomInstanceId: String) {
-        val iterator = credentialsByDeviceId.entries.iterator()
-        while (iterator.hasNext()) {
-            val entry = iterator.next()
-            if (entry.value.roomInstanceId == roomInstanceId) {
-                entry.value.revoked = true
-                iterator.remove()
+    /**
+     * Revoga atomicamente a credencial de [deviceId] somente se ainda pertencer a
+     * [expectedRoomInstanceId] (e opcionalmente a [expectedRoomCode]), impedindo que
+     * callbacks tardios de uma geração encerrada revoguem credenciais de uma nova sala.
+     */
+    fun revokeDevice(
+        deviceId: String,
+        expectedRoomInstanceId: String,
+        expectedRoomCode: String? = null
+    ): Boolean {
+        if (deviceId.isBlank() || expectedRoomInstanceId.isBlank()) return false
+        var revokedTarget = false
+        credentialsByDeviceId.compute(deviceId) { _, existing ->
+            if (existing != null &&
+                existing.roomInstanceId == expectedRoomInstanceId &&
+                (expectedRoomCode.isNullOrBlank() || existing.roomCode == expectedRoomCode)
+            ) {
+                existing.revoked = true
+                revokedTarget = true
+                null
+            } else {
+                existing
             }
+        }
+        return revokedTarget
+    }
+
+    fun revokeRoom(roomInstanceId: String) {
+        if (roomInstanceId.isBlank()) return
+        credentialsByDeviceId.keys.forEach { deviceId ->
+            revokeDevice(deviceId = deviceId, expectedRoomInstanceId = roomInstanceId)
         }
     }
 

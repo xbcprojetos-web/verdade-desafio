@@ -113,6 +113,9 @@ object LocalNetworkEngine {
         onGuestTransientDisconnect: ((String) -> Unit)? = null,
         onGuestTransientDisconnectVersioned: ((String, String, Long) -> Unit)? = null,
         onGuestAuthenticatedActivity: ((String, String) -> Boolean)? = null,
+        onGuestConnectedScoped: ((ConnectedDevice, String, String) -> Unit)? = null,
+        onGuestDisconnectedScoped: ((String, String, String) -> Unit)? = null,
+        onGuestTransientDisconnectScoped: ((String, String, String) -> Unit)? = null,
         webStaleGuestTimeoutMs: Long = WebGuestHttpServer.DEFAULT_STALE_GUEST_TIMEOUT_MS,
         webCleanupIntervalMs: Long = WebGuestHttpServer.DEFAULT_CLEANUP_INTERVAL_MS,
         webClosureDrainWindowMs: Long = WebGuestHttpServer.DEFAULT_CLOSURE_DRAIN_WINDOW_MS
@@ -127,7 +130,10 @@ object LocalNetworkEngine {
             onClientMessageReceived = onClientMessage,
             onGuestConnected = onGuestConnected,
             onGuestDisconnected = onGuestDisconnected,
-            onGuestTransientDisconnect = onGuestTransientDisconnect
+            onGuestTransientDisconnect = onGuestTransientDisconnect,
+            onGuestConnectedScoped = onGuestConnectedScoped,
+            onGuestDisconnectedScoped = onGuestDisconnectedScoped,
+            onGuestTransientDisconnectScoped = onGuestTransientDisconnectScoped
         )
 
         val port = server.start(roomCode, roomInstanceId)
@@ -178,8 +184,18 @@ object LocalNetworkEngine {
     /**
      * Expulsa um convidado específico (TCP ou Web) e revoga sua credencial imediatamente.
      */
-    fun kickGuest(deviceId: String, reason: String = "Você foi removido da sala pelo anfitrião.") {
-        hostServer?.kickClient(deviceId, reason)
+    fun kickGuest(
+        deviceId: String,
+        reason: String = "Você foi removido da sala pelo anfitrião.",
+        expectedRoomInstanceId: String? = null,
+        expectedRoomCode: String? = null
+    ) {
+        hostServer?.kickClient(
+            deviceId = deviceId,
+            reason = reason,
+            expectedRoomInstanceId = expectedRoomInstanceId,
+            expectedRoomCode = expectedRoomCode
+        )
         webServer?.revokeGuest(deviceId)
     }
 
@@ -338,6 +354,10 @@ object LocalNetworkEngine {
 
     fun sendGuestAction(msg: RoomSyncProtocol.NetMessage) {
         guestClient?.sendAction(msg)
+    }
+
+    fun sendGuestActionImmediate(msg: RoomSyncProtocol.NetMessage): Boolean {
+        return guestClient?.sendActionImmediate(msg) == true
     }
 
     fun disconnectGuest() {

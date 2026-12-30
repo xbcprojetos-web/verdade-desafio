@@ -296,6 +296,18 @@ object LocalRoomSyncEngine {
             onGuestAuthenticatedActivity = { guestId, roomInstId ->
                 handleGuestAuthenticatedActivityOnHost(guestId, roomInstId)
             },
+            onGuestConnectedScoped = { guestDevice, roomInstId, _ ->
+                handleGuestConnectedOnHost(guestDevice, expectedRoomInstanceId = roomInstId)
+            },
+            onGuestDisconnectedScoped = { guestId, roomInstId, _ ->
+                handleGuestDisconnectedOnHost(guestId, expectedRoomInstanceId = roomInstId)
+            },
+            onGuestTransientDisconnectScoped = { guestId, roomInstId, _ ->
+                handleGuestTransientDisconnectOnHost(
+                    guestId = guestId,
+                    expectedRoomInstanceId = roomInstId
+                )
+            },
             webStaleGuestTimeoutMs = webStaleGuestTimeoutMs,
             webCleanupIntervalMs = webCleanupIntervalMs,
             webClosureDrainWindowMs = webClosureDrainWindowMs
@@ -444,6 +456,18 @@ object LocalRoomSyncEngine {
     }
 
     private fun handleGuestSyncedSession(updatedSession: LocalRoomSession) {
+        val current = _currentRoom.value
+        if (current != null &&
+            current.roomInstanceId.isNotBlank() &&
+            updatedSession.roomInstanceId.isNotBlank() &&
+            current.roomInstanceId != updatedSession.roomInstanceId
+        ) {
+            Log.w(
+                TAG,
+                "Ignored stale guest SYNC_SESSION for instance=${updatedSession.roomInstanceId} (active=${current.roomInstanceId})"
+            )
+            return
+        }
         if (updatedSession.roomState == RoomState.ENDED) {
             handleGuestRoomTerminated("Sala encerrada pelo anfitrião.")
             return
@@ -658,10 +682,14 @@ object LocalRoomSyncEngine {
 
     // --- HOST SOCKET NETWORK HANDLERS ---
 
-    private fun handleGuestConnectedOnHost(guestDevice: ConnectedDevice) {
+    internal fun handleGuestConnectedOnHost(
+        guestDevice: ConnectedDevice,
+        expectedRoomInstanceId: String? = null
+    ) {
         synchronized(lifecycleLock) {
             val current = _currentRoom.value ?: return
             if (isShuttingDownRoom || current.roomState.isTerminal()) return
+            if (expectedRoomInstanceId != null && current.roomInstanceId != expectedRoomInstanceId) return
             // NEVER allow a guest connection to overwrite the HOST or TV_DISPLAY slot!
             if (guestDevice.id == current.hostDeviceId) return
             // Atomic guard against concurrent expiry/revocation: never re-add a revoked guest.
@@ -863,7 +891,10 @@ object LocalRoomSyncEngine {
                         ?: return@synchronized
                     if (guestNow.connectionStatus == ParticipantConnectionStatus.RECONNECTING) {
                         reconnectionGraceJobs.remove(guestId, graceJob)
-                        handleGuestDisconnectedOnHost(guestId)
+                        handleGuestDisconnectedOnHost(
+                            guestId = guestId,
+                            expectedRoomInstanceId = targetRoomInstanceId
+                        )
                     }
                 }
             }
@@ -872,16 +903,41 @@ object LocalRoomSyncEngine {
         }
     }
 
-    private fun handleGuestDisconnectedOnHost(guestId: String) {
+    internal fun handleGuestDisconnectedOnHost(
+        guestId: String,
+        expectedRoomInstanceId: String? = null
+    ): Boolean {
         synchronized(lifecycleLock) {
             val current = _currentRoom.value
+            if (expectedRoomInstanceId != null) {
+                if (current == null || current.roomInstanceId != expectedRoomInstanceId) {
+                    // Callback tardio de geração anterior: revoga apenas credencial daquela instância,
+                    // sem tocar em graceJobs, epochs, credenciais ou participantes da sala vigente.
+                    authRegistry.revokeDevice(
+                        deviceId = guestId,
+                        expectedRoomInstanceId = expectedRoomInstanceId
+                    )
+                    return false
+                }
+            }
+
+            if (current != null && guestId == current.hostDeviceId) return false
+
             reconnectionGraceJobs.remove(guestId)?.cancel()
             deviceConnectionEpochs.remove(guestId)
-            authRegistry.revokeDevice(guestId)
+            if (current != null) {
+                authRegistry.revokeDevice(
+                    deviceId = guestId,
+                    expectedRoomInstanceId = current.roomInstanceId,
+                    expectedRoomCode = current.roomCode
+                )
+            } else {
+                authRegistry.revokeDevice(guestId)
+            }
             LocalNetworkEngine.revokeGuestSession(guestId)
 
-            if (current == null || guestId == current.hostDeviceId) return
-            val existing = current.devices.find { it.id == guestId } ?: return
+            if (current == null) return false
+            val existing = current.devices.find { it.id == guestId } ?: return false
 
             if (isCountdownActive()) {
                 cancelCountdown()
@@ -893,6 +949,7 @@ object LocalRoomSyncEngine {
                 next.copy(roomState = computeLobbyReadinessState(next))
             }
             onGuestFinalDisconnectHookForTesting?.invoke(guestId)
+            return true
         }
     }
 
@@ -912,8 +969,16 @@ object LocalRoomSyncEngine {
             if (isCountdownActive()) {
                 cancelCountdown()
             }
-            LocalNetworkEngine.kickGuest(targetDeviceId, reason)
-            handleGuestDisconnectedOnHost(targetDeviceId)
+            LocalNetworkEngine.kickGuest(
+                deviceId = targetDeviceId,
+                reason = reason,
+                expectedRoomInstanceId = current.roomInstanceId,
+                expectedRoomCode = current.roomCode
+            )
+            handleGuestDisconnectedOnHost(
+                guestId = targetDeviceId,
+                expectedRoomInstanceId = current.roomInstanceId
+            )
             return true
         }
     }
@@ -1585,9 +1650,9 @@ object LocalRoomSyncEngine {
                     runCatching { CloudRoomRelayEngine.publishRoomSession(endedRoom) }
                 }
             } else {
-                // Guest voluntarily leaving: notify host cleanly before closing socket
+                // Guest voluntarily leaving: flush LEAVE_ROOM synchronously before closing socket
                 runCatching {
-                    LocalNetworkEngine.sendGuestAction(
+                    LocalNetworkEngine.sendGuestActionImmediate(
                         RoomSyncProtocol.NetMessage(
                             type = RoomSyncProtocol.MessageType.LEAVE_ROOM,
                             senderId = getMyDeviceId(),
