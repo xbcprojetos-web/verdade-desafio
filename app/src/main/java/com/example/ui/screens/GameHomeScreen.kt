@@ -42,6 +42,7 @@ import com.example.ui.immersion.AmbientSoundEngine
 import com.example.ui.theme.*
 import com.example.ui.theme.VDAnimations.vdGlowBorder
 import com.example.ui.theme.VDAnimations.vdPulseScale
+import kotlinx.coroutines.launch
 
 /**
  * SPRINT 7.0 — Nova Home Oficial do Verdade ou Desafio
@@ -732,23 +733,75 @@ fun GameHomeScreen(
             }
 
             if (showRoomJoinModal) {
+                var isJoiningFromHome by remember { mutableStateOf(false) }
+                var joinHomeError by remember { mutableStateOf<String?>(null) }
+                val homeJoinScope = rememberCoroutineScope()
                 RoomJoinModal(
-                    onDismiss = { showRoomJoinModal = false },
-                    onJoin = { code, name ->
-                        val success = LocalRoomSyncEngine.joinRoom(code, name)
-                        if (success) {
-                            showRoomJoinModal = false
-                            vm.selectGameForLobby(
-                                gameId = com.example.domain.CanonicalGameId.TRUTH_OR_DARE,
-                                modeId = com.example.domain.TruthOrDareModeId.GRUPO
+                    onDismiss = { if (!isJoiningFromHome) showRoomJoinModal = false },
+                    isJoining = isJoiningFromHome,
+                    externalErrorMessage = joinHomeError,
+                    onJoinWithProfile = { code, name, avatar, gender, physicalPreference ->
+                        if (isJoiningFromHome) return@RoomJoinModal
+                        isJoiningFromHome = true
+                        joinHomeError = null
+                        homeJoinScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                            val success = LocalRoomSyncEngine.joinRoom(
+                                code = code,
+                                guestName = name,
+                                avatar = avatar,
+                                gender = gender,
+                                physicalPreference = physicalPreference
                             )
-                            onNavigateToTab("LOBBY")
-                        } else {
-                            android.widget.Toast.makeText(
-                                context,
-                                "❌ Sala '$code' não encontrada! Peça ao Anfitrião o código PIN de 4 dígitos da sala ativa.",
-                                android.widget.Toast.LENGTH_LONG
-                            ).show()
+                            val errMsg = LocalRoomSyncEngine.connectionStatusMessage.ifBlank {
+                                "Sala '$code' não encontrada na rede Wi-Fi."
+                            }
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                isJoiningFromHome = false
+                                if (success) {
+                                    showRoomJoinModal = false
+                                    vm.selectGameForLobby(
+                                        gameId = com.example.domain.CanonicalGameId.TRUTH_OR_DARE,
+                                        modeId = com.example.domain.TruthOrDareModeId.GRUPO
+                                    )
+                                    onNavigateToTab("LOBBY")
+                                } else {
+                                    joinHomeError = errMsg
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        errMsg,
+                                        android.widget.Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                            }
+                        }
+                    },
+                    onJoin = { code, name ->
+                        if (isJoiningFromHome) return@RoomJoinModal
+                        isJoiningFromHome = true
+                        joinHomeError = null
+                        homeJoinScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                            val success = LocalRoomSyncEngine.joinRoom(code, name)
+                            val errMsg = LocalRoomSyncEngine.connectionStatusMessage.ifBlank {
+                                "Sala '$code' não encontrada na rede Wi-Fi."
+                            }
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                isJoiningFromHome = false
+                                if (success) {
+                                    showRoomJoinModal = false
+                                    vm.selectGameForLobby(
+                                        gameId = com.example.domain.CanonicalGameId.TRUTH_OR_DARE,
+                                        modeId = com.example.domain.TruthOrDareModeId.GRUPO
+                                    )
+                                    onNavigateToTab("LOBBY")
+                                } else {
+                                    joinHomeError = errMsg
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        errMsg,
+                                        android.widget.Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                            }
                         }
                     }
                 )

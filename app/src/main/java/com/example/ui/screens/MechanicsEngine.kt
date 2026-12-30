@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
@@ -521,7 +522,8 @@ fun MechanicsEngine(
     onAdvanceGameProgressConfirmed: ((String, Int, (Boolean) -> Unit) -> Unit)? = null,
     onAddXpDurable: ((Int) -> Boolean)? = null,
     onAddXpForEventDurable: ((String, Int) -> com.example.domain.profile.XpEventApplyResult)? = null,
-    onCheckXpEventApplied: ((String) -> Boolean)? = null
+    onCheckXpEventApplied: ((String) -> Boolean)? = null,
+    onNavigateHome: (() -> Unit)? = null
 ) {
     if (game.id == "never_have_i_ever") {
         NeverHaveIEverGameScreen(
@@ -1293,9 +1295,18 @@ fun MechanicsEngine(
     // MAIN INTERACTIVE CONTAINER STYLE
     // -------------------------------------------------------------
     val isPlayingScreen = currentScreen == "play"
+
+    BackHandler(enabled = currentScreen == "setup") {
+        if (session != null) {
+            currentScreen = "play"
+        } else {
+            onNavigateHome?.invoke()
+        }
+    }
+
     Box(
         modifier = Modifier
-            .fillMaxWidth()
+            .then(if (isPlayingScreen) Modifier.fillMaxWidth() else Modifier.fillMaxSize())
             .clip(RoundedCornerShape(24.dp))
             .then(
                 if (isPlayingScreen) {
@@ -1316,7 +1327,7 @@ fun MechanicsEngine(
                         )
                 }
             )
-            .padding(if (isPlayingScreen) 0.dp else 16.dp),
+            .padding(if (isPlayingScreen) 0.dp else 14.dp),
         contentAlignment = Alignment.TopCenter
     ) {
         AnimatedContent(
@@ -1330,19 +1341,106 @@ fun MechanicsEngine(
             when (screen) {
                 "setup" -> {
                     // =========================================================
-                    // ETAPA DE CONFIGURAÇÃO DINÂMICA EM PASSOS (CONDUÇÃO ELEGANTE)
+                    // ETAPA DE CONFIGURAÇÃO DINÂMICA EM PASSOS (ROLÁVEL + RETORNO GARANTIDO)
                     // =========================================================
+                    val setupScrollState = rememberScrollState()
                     Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .widthIn(max = 600.dp)
+                            .imePadding()
+                            .navigationBarsPadding(),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        // Header com logo e título de alta fidelidade
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalAlignment = Alignment.CenterHorizontally
+                        // Barra superior fixa: permite SEMPRE voltar à partida em andamento ou ao Início
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("setup_top_nav_bar"),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Box(
-                                modifier = Modifier
+                            if (session != null) {
+                                FilledTonalButton(
+                                    onClick = { currentScreen = "play" },
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = Color(0x2800E5FF),
+                                        contentColor = Color(0xFF00E5FF)
+                                    ),
+                                    shape = RoundedCornerShape(14.dp),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("setup_return_to_match_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                        contentDescription = "Voltar para a partida",
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Voltar para a Partida",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                }
+                            } else if (onNavigateHome != null) {
+                                TextButton(
+                                    onClick = { onNavigateHome.invoke() },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("setup_back_home_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                        contentDescription = "Voltar ao Início",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Início", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                }
+                            } else {
+                                Spacer(modifier = Modifier.width(1.dp))
+                            }
+
+                            if (session != null && onNavigateHome != null) {
+                                TextButton(
+                                    onClick = { onNavigateHome.invoke() },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("setup_exit_to_home_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Home,
+                                        contentDescription = "Ir para o Início",
+                                        tint = SoftText,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Início", color = SoftText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+
+                        // Conteúdo rolável: evita qualquer corte ao salvar grupos ou abrir o teclado
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .verticalScroll(setupScrollState)
+                                .padding(bottom = 24.dp)
+                                .testTag("setup_scrollable_content"),
+                            verticalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
+                            // Header com logo e título de alta fidelidade
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Box(
+                                    modifier = Modifier
                                     .size(56.dp)
                                     .clip(CircleShape)
                                     .background(themeColor.copy(alpha = 0.15f))
@@ -3156,15 +3254,16 @@ fun MechanicsEngine(
                                                 text = "INICIAR JOGO 🚀",
                                                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Black, color = Color.White)
                                             )
-                                                          }
-                                     }
-                                 }
-                             }
-                         }
-                     }
-                 }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        }
+                    }
+                }
 
-                 "play" -> {
+                "play" -> {
                     val activeSession = session ?: return@AnimatedContent
 
                     // State for adaptive HUD visibility (Etapa 9)
@@ -3185,11 +3284,167 @@ fun MechanicsEngine(
                     var showReactionPanel by remember { mutableStateOf(false) }
                     val activeRoomSession by LocalRoomSyncEngine.currentRoomFlow.collectAsState()
                     val liveStreamReactions by LocalRoomSyncEngine.recentReactionsFlow.collectAsState()
+                    val remoteTurnCommand by LocalRoomSyncEngine.remoteTurnCommandFlow.collectAsState()
+                    val isConnectedMultiDeviceHost = activeRoomSession != null && LocalRoomSyncEngine.isMyDeviceHost()
 
-                    // Sync live round, turn player, and Truth/Dare card to all connected iPhone (Safari) & Android guests
-                    LaunchedEffect(activeChallengeText, activeSession.currentPlayer?.nickname, activeSession.currentRound, activeRoundState) {
+                    val activeTurnParticipant = selectedPlayer
+                        ?: activeSession.participants.find { it.id == activeSession.currentPlayer?.id }
+                        ?: activeSession.participants.firstOrNull()
+                    val activeTurnDevice = remember(activeRoomSession?.devices, activeTurnParticipant?.id, activeTurnParticipant?.nickname) {
+                        val devices = activeRoomSession?.devices.orEmpty()
+                        val pId = activeTurnParticipant?.id.orEmpty()
+                        val pNick = activeTurnParticipant?.nickname.orEmpty()
+                        devices.find { it.id == pId }
+                            ?: devices.find { it.name.equals(pNick, ignoreCase = true) }
+                    }
+                    val isCurrentTurnRemoteGuest = isConnectedMultiDeviceHost &&
+                        activeTurnDevice != null &&
+                        activeTurnDevice.id != activeRoomSession?.hostDeviceId
+
+                    fun triggerTruthChoiceForCurrentTurn() {
+                        val pActive = selectedPlayer ?: activeSession.participants.firstOrNull() ?: return
+                        val activePId = pActive.id
+                        val activePNickname = pActive.nickname
+                        val truthConsecutive = playerConsecutiveTruthCount[activePId] ?: 0
+                        val isCoupleSession = activeSession.config.gameplayMode == com.example.ui.gameengine.GameplayMode.CASAL || activeSession.participants.size <= 2
+                        val maxConsecutiveAllowed = if (isCoupleSession) 5 else 2
+                        if (truthConsecutive >= maxConsecutiveAllowed) return
+                        turnActionSelected = "truth"
+                        isChaosEventActive = false
+                        activeChaosName = ""
+                        playerConsecutiveTruthCount[activePId] = truthConsecutive + 1
+                        playerConsecutiveDareCount[activePId] = 0
+                        val calculatedIntensity = activeSession.baseIntensity
+                        activeChallengeText = DynamicPromptEngine.generateTruth(
+                            style = activeSession.matchStyle,
+                            intensity = calculatedIntensity,
+                            activePlayer = activePNickname,
+                            targetPlayer = targetPlayer?.nickname ?: "Parceiro",
+                            activePlayerId = activePId,
+                            targetPlayerId = targetPlayer?.id
+                        )
+                        setRoundState(RoundState.CONTENT_PRESENTATION)
+                        checkpointMechanics(activeSession, true)
+                    }
+
+                    fun triggerDareChoiceForCurrentTurn() {
+                        val pActive = selectedPlayer ?: activeSession.participants.firstOrNull() ?: return
+                        val activePId = pActive.id
+                        val activePNickname = pActive.nickname
+                        val dareConsecutive = playerConsecutiveDareCount[activePId] ?: 0
+                        val isCoupleSession = activeSession.config.gameplayMode == com.example.ui.gameengine.GameplayMode.CASAL || activeSession.participants.size <= 2
+                        val maxConsecutiveAllowed = if (isCoupleSession) 5 else 2
+                        if (dareConsecutive >= maxConsecutiveAllowed) return
+                        turnActionSelected = "dare"
+                        isChaosEventActive = false
+                        activeChaosName = ""
+                        playerConsecutiveDareCount[activePId] = dareConsecutive + 1
+                        playerConsecutiveTruthCount[activePId] = 0
+                        val calculatedIntensity = activeSession.baseIntensity
+                        activeChallengeText = DynamicPromptEngine.generateDare(
+                            style = activeSession.matchStyle,
+                            intensity = calculatedIntensity,
+                            activePlayer = activePNickname,
+                            targetPlayer = targetPlayer?.nickname ?: "Parceiro",
+                            activePlayerId = activePId,
+                            targetPlayerId = targetPlayer?.id
+                        )
+                        setRoundState(RoundState.CONTENT_PRESENTATION)
+                        checkpointMechanics(activeSession, true)
+                    }
+
+                    fun triggerChaosChoiceForCurrentTurn() {
+                        val pActive = selectedPlayer ?: activeSession.participants.firstOrNull() ?: return
+                        val activePId = pActive.id
+                        val activePNickname = pActive.nickname
+                        val chaosUsed = playerChaosUsesCount[activePId] ?: 0
+                        val chaosRemaining = (2 - chaosUsed).coerceAtLeast(0)
+                        if (chaosRemaining <= 0) return
+                        turnActionSelected = "chaos"
+                        playerChaosUsesCount[activePId] = chaosUsed + 1
+                        playerConsecutiveTruthCount[activePId] = 0
+                        playerConsecutiveDareCount[activePId] = 0
+                        isChaosEventActive = true
+                        val isCoupleMode = activeSession.config.gameplayMode == com.example.ui.gameengine.GameplayMode.CASAL || activeSession.config.players.size <= 2
+                        val event = ChaosEventSystem.triggerEvent(isCoupleMode = isCoupleMode)
+                        activeChaosName = event.name
+                        activeSession.chaosTriggers[activePId] = (activeSession.chaosTriggers[activePId] ?: 0) + 1
+                        val calculatedIntensity = activeSession.baseIntensity
+                        val randomPrompt = DynamicPromptEngine.generateChaos(
+                            style = activeSession.matchStyle,
+                            intensity = calculatedIntensity,
+                            activePlayer = activePNickname,
+                            targetPlayer = targetPlayer?.nickname ?: "Parceiro",
+                            activePlayerId = activePId,
+                            targetPlayerId = targetPlayer?.id
+                        )
+                        activeChallengeText = "${event.description}\n\n👉 $randomPrompt"
+                        setRoundState(RoundState.CONTENT_PRESENTATION)
+                        checkpointMechanics(activeSession, true)
+                    }
+
+                    // Process remote guest turn actions (Verdade/Desafio/Caos, Aceitar, Cumprido, Recusar) from their own phone
+                    LaunchedEffect(remoteTurnCommand?.commandId) {
+                        val cmd = remoteTurnCommand ?: return@LaunchedEffect
+                        if (!isConnectedMultiDeviceHost) {
+                            LocalRoomSyncEngine.consumeRemoteTurnCommand(cmd.commandId)
+                            return@LaunchedEffect
+                        }
+                        when (cmd.action) {
+                            "SELECT_TRUTH" -> if (activeRoundState == RoundState.CONTENT_SELECTION) {
+                                triggerTruthChoiceForCurrentTurn()
+                            }
+                            "SELECT_DARE" -> if (activeRoundState == RoundState.CONTENT_SELECTION) {
+                                triggerDareChoiceForCurrentTurn()
+                            }
+                            "SELECT_CHAOS" -> if (activeRoundState == RoundState.CONTENT_SELECTION) {
+                                triggerChaosChoiceForCurrentTurn()
+                            }
+                            "ACCEPT_CARD" -> if (activeRoundState == RoundState.CONTENT_PRESENTATION) {
+                                val configuredLimit = activeSession.config.timeLimitSeconds
+                                actionTimerSeconds = if (configuredLimit <= 0) {
+                                    0
+                                } else {
+                                    com.example.ui.gameengine.parseChallengeDurationSeconds(activeChallengeText, configuredLimit)
+                                }
+                                setRoundState(RoundState.PLAYER_ACTION)
+                                checkpointMechanics(activeSession, false)
+                            }
+                            "COMPLETE_TURN" -> if (activeRoundState == RoundState.PLAYER_ACTION) {
+                                isTimerRunning = false
+                                setRoundState(RoundState.RESULT_PROCESSING)
+                                checkpointMechanics(activeSession, false)
+                            }
+                            "FORFEIT_TURN" -> if (activeRoundState == RoundState.PLAYER_ACTION) {
+                                isTimerRunning = false
+                                showRefusalDialog = true
+                                checkpointMechanics(activeSession, false)
+                            }
+                        }
+                        LocalRoomSyncEngine.consumeRemoteTurnCommand(cmd.commandId)
+                    }
+
+                    // Sync live round, turn player, turn phase, and Truth/Dare card to all connected iPhone (Safari) & Android guests
+                    LaunchedEffect(
+                        activeChallengeText,
+                        activeTurnParticipant?.nickname,
+                        activeTurnParticipant?.id,
+                        activeTurnDevice?.id,
+                        targetPlayer?.nickname,
+                        activeSession.currentRound,
+                        activeRoundState,
+                        turnActionSelected
+                    ) {
                         if (LocalRoomSyncEngine.currentRoom.value != null && LocalRoomSyncEngine.isMyDeviceHost()) {
-                            val turnName = activeSession.currentPlayer?.nickname ?: "Jogador"
+                            val isSpinningRoulette = activeRoundState == RoundState.SELECTING_PLAYER
+                            val turnName = if (isSpinningRoulette) "" else (activeTurnParticipant?.nickname ?: "Jogador")
+                            val turnDevId = if (isSpinningRoulette) "" else activeTurnDevice?.id.orEmpty()
+                            val activePId = activeTurnParticipant?.id ?: "p0"
+                            val isCoupleSession = activeSession.config.gameplayMode == com.example.ui.gameengine.GameplayMode.CASAL || activeSession.participants.size <= 2
+                            val maxConsecutiveAllowed = if (isCoupleSession) 5 else 2
+                            val isTruthLocked = (playerConsecutiveTruthCount[activePId] ?: 0) >= maxConsecutiveAllowed
+                            val isDareLocked = (playerConsecutiveDareCount[activePId] ?: 0) >= maxConsecutiveAllowed
+                            val chaosRemaining = (2 - (playerChaosUsesCount[activePId] ?: 0)).coerceAtLeast(0)
                             val broadcastText = if (activeRoundState == RoundState.CONTENT_PRESENTATION || activeRoundState == RoundState.PLAYER_ACTION) {
                                 activeChallengeText
                             } else {
@@ -3199,7 +3454,14 @@ fun MechanicsEngine(
                                 roundNumber = activeSession.currentRound.coerceAtLeast(1),
                                 turnPlayerName = turnName,
                                 cardText = broadcastText,
-                                timeLimitSeconds = activeSession.config.timeLimitSeconds
+                                timeLimitSeconds = activeSession.config.timeLimitSeconds,
+                                turnDeviceId = turnDevId,
+                                turnPhase = activeRoundState.name,
+                                turnChoiceType = if (isSpinningRoulette) "" else turnActionSelected.orEmpty(),
+                                targetPlayerName = if (isSpinningRoulette) "" else targetPlayer?.nickname.orEmpty(),
+                                isTruthLocked = isTruthLocked,
+                                isDareLocked = isDareLocked,
+                                chaosRemaining = chaosRemaining
                             )
                         }
                     }
@@ -4295,11 +4557,9 @@ fun MechanicsEngine(
                                 RoundState.PLAYER_REVEAL -> {
                                     val pActive = selectedPlayer ?: activeSession.participants.firstOrNull() ?: return@AnimatedContent
 
-                                    PlayerRevealStateView(
-                                        pActive = pActive,
-                                        targetPlayer = targetPlayer,
-                                        themeColor = stateThemeColor,
-                                        onContinue = {
+                                    if (isConnectedMultiDeviceHost) {
+                                        // Multi-device mode ("cada um no seu celular"): NEVER ask to pass the phone!
+                                        LaunchedEffect(pActive.id, activeSession.currentRound) {
                                             gameSession?.let { gs ->
                                                 val playerConfig = gs.config.players.find { player ->
                                                     player.id == pActive.id || player.name.lowercase() == pActive.nickname.lowercase() || player.nickname.lowercase() == pActive.nickname.lowercase()
@@ -4308,10 +4568,61 @@ fun MechanicsEngine(
                                                     GameMasterAI.triggerTurnCall(gs, playerConfig)
                                                 }
                                             }
+                                            delay(650)
                                             setRoundState(RoundState.CONTENT_SELECTION)
                                             checkpointMechanics(activeSession, false)
                                         }
-                                    )
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 24.dp)
+                                                .testTag("multi_device_turn_reveal_banner")
+                                        ) {
+                                            Text(
+                                                text = "🎯 VEZ DE ${pActive.nickname.uppercase()}",
+                                                style = MaterialTheme.typography.headlineSmall.copy(
+                                                    fontWeight = FontWeight.Black,
+                                                    color = pActive.avatarColor
+                                                ),
+                                                textAlign = TextAlign.Center
+                                            )
+                                            Text(
+                                                text = if (isCurrentTurnRemoteGuest) {
+                                                    "📱 Enviando turno para o celular de ${pActive.nickname}..."
+                                                } else {
+                                                    "✨ É a sua vez no seu aparelho!"
+                                                },
+                                                color = Color.White.copy(alpha = 0.8f),
+                                                fontSize = 13.sp,
+                                                textAlign = TextAlign.Center
+                                            )
+                                            androidx.compose.material3.CircularProgressIndicator(
+                                                color = stateThemeColor,
+                                                modifier = Modifier.size(28.dp),
+                                                strokeWidth = 2.5.dp
+                                            )
+                                        }
+                                    } else {
+                                        PlayerRevealStateView(
+                                            pActive = pActive,
+                                            targetPlayer = targetPlayer,
+                                            themeColor = stateThemeColor,
+                                            onContinue = {
+                                                gameSession?.let { gs ->
+                                                    val playerConfig = gs.config.players.find { player ->
+                                                        player.id == pActive.id || player.name.lowercase() == pActive.nickname.lowercase() || player.nickname.lowercase() == pActive.nickname.lowercase()
+                                                    }
+                                                    if (playerConfig != null) {
+                                                        GameMasterAI.triggerTurnCall(gs, playerConfig)
+                                                    }
+                                                }
+                                                setRoundState(RoundState.CONTENT_SELECTION)
+                                                checkpointMechanics(activeSession, false)
+                                            }
+                                        )
+                                    }
                                 }
 
                                 RoundState.GAME_MASTER_INTRO -> {
@@ -4329,15 +4640,22 @@ fun MechanicsEngine(
 
                                 RoundState.PLAYER_CONFIRMATION -> {
                                     val pActive = selectedPlayer ?: activeSession.participants.firstOrNull() ?: return@AnimatedContent
-                                    PlayerRevealStateView(
-                                        pActive = pActive,
-                                        targetPlayer = targetPlayer,
-                                        themeColor = stateThemeColor,
-                                        onContinue = {
+                                    if (isConnectedMultiDeviceHost) {
+                                        LaunchedEffect(pActive.id) {
                                             setRoundState(RoundState.CONTENT_SELECTION)
                                             checkpointMechanics(activeSession, false)
                                         }
-                                    )
+                                    } else {
+                                        PlayerRevealStateView(
+                                            pActive = pActive,
+                                            targetPlayer = targetPlayer,
+                                            themeColor = stateThemeColor,
+                                            onContinue = {
+                                                setRoundState(RoundState.CONTENT_SELECTION)
+                                                checkpointMechanics(activeSession, false)
+                                            }
+                                        )
+                                    }
                                 }
 
                                 RoundState.CONTENT_SELECTION -> {
@@ -4355,76 +4673,106 @@ fun MechanicsEngine(
                                     val isDareLocked = dareConsecutive >= maxConsecutiveAllowed
                                     val chaosRemaining = (2 - chaosUsed).coerceAtLeast(0)
 
-                                    ContentSelectionStateView(
-                                        themeColor = stateThemeColor,
-                                        isTruthLocked = isTruthLocked,
-                                        isDareLocked = isDareLocked,
-                                        maxConsecutive = maxConsecutiveAllowed,
-                                        chaosRemaining = chaosRemaining,
-                                        onSelectTruth = {
-                                            turnActionSelected = "truth"
-                                            isChaosEventActive = false
-                                            activeChaosName = ""
-                                            playerConsecutiveTruthCount[activePId] = truthConsecutive + 1
-                                            playerConsecutiveDareCount[activePId] = 0
-                                            val calculatedIntensity = activeSession.baseIntensity
-                                            activeChallengeText = DynamicPromptEngine.generateTruth(
-                                                style = activeSession.matchStyle,
-                                                intensity = calculatedIntensity,
-                                                activePlayer = activePNickname,
-                                                targetPlayer = targetPlayer?.nickname ?: "Parceiro",
-                                                activePlayerId = activePId,
-                                                targetPlayerId = targetPlayer?.id
+                                    if (isCurrentTurnRemoteGuest) {
+                                        // Connected remote guest picks Truth/Dare/Chaos on their own phone; Host sees live status + moderator fallback
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 12.dp)
+                                                .testTag("host_waiting_remote_choice_view")
+                                        ) {
+                                            Surface(
+                                                shape = RoundedCornerShape(22.dp),
+                                                color = Color(0xFF1A1430),
+                                                border = BorderStroke(1.5.dp, stateThemeColor.copy(alpha = 0.65f)),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Column(
+                                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(20.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "📱 CADA UM NO SEU CELULAR",
+                                                        color = GoldAccent,
+                                                        fontSize = 11.sp,
+                                                        fontWeight = FontWeight.Black,
+                                                        letterSpacing = 1.5.sp
+                                                    )
+                                                    Text(
+                                                        text = "Aguardando $activePNickname escolher...",
+                                                        color = Color.White,
+                                                        fontSize = 20.sp,
+                                                        fontWeight = FontWeight.Black,
+                                                        textAlign = TextAlign.Center
+                                                    )
+                                                    Text(
+                                                        text = "As opções de Verdade, Desafio e Caos já apareceram no celular de $activePNickname.",
+                                                        color = SoftText,
+                                                        fontSize = 13.sp,
+                                                        textAlign = TextAlign.Center
+                                                    )
+                                                    if (targetPlayer != null) {
+                                                        Text(
+                                                            text = "🎯 Alvo da rodada: ${targetPlayer!!.nickname}",
+                                                            color = GoldAccent,
+                                                            fontSize = 12.sp,
+                                                            fontWeight = FontWeight.Bold
+                                                        )
+                                                    }
+                                                }
+                                            }
+
+                                            Text(
+                                                text = "Controle do Anfitrião (opcional, caso precise escolher na mesa):",
+                                                color = SoftText,
+                                                fontSize = 11.sp,
+                                                textAlign = TextAlign.Center
                                             )
-                                            setRoundState(RoundState.CONTENT_PRESENTATION)
-                                            checkpointMechanics(activeSession, true)
-                                        },
-                                        onSelectDare = {
-                                            turnActionSelected = "dare"
-                                            isChaosEventActive = false
-                                            activeChaosName = ""
-                                            playerConsecutiveDareCount[activePId] = dareConsecutive + 1
-                                            playerConsecutiveTruthCount[activePId] = 0
-                                            val calculatedIntensity = activeSession.baseIntensity
-                                            activeChallengeText = DynamicPromptEngine.generateDare(
-                                                style = activeSession.matchStyle,
-                                                intensity = calculatedIntensity,
-                                                activePlayer = activePNickname,
-                                                targetPlayer = targetPlayer?.nickname ?: "Parceiro",
-                                                activePlayerId = activePId,
-                                                targetPlayerId = targetPlayer?.id
-                                            )
-                                            setRoundState(RoundState.CONTENT_PRESENTATION)
-                                            checkpointMechanics(activeSession, true)
-                                        },
-                                        onSelectChaos = {
-                                            if (chaosRemaining > 0) {
-                                                turnActionSelected = "chaos"
-                                                playerChaosUsesCount[activePId] = chaosUsed + 1
-                                                playerConsecutiveTruthCount[activePId] = 0
-                                                playerConsecutiveDareCount[activePId] = 0
-                                                isChaosEventActive = true
-                                                val isCoupleMode = activeSession.config.gameplayMode == com.example.ui.gameengine.GameplayMode.CASAL || activeSession.config.players.size <= 2
-                                                val event = ChaosEventSystem.triggerEvent(isCoupleMode = isCoupleMode)
-                                                activeChaosName = event.name
-                                                
-                                                activeSession.chaosTriggers[activePId] = (activeSession.chaosTriggers[activePId] ?: 0) + 1
-                                                
-                                                val calculatedIntensity = activeSession.baseIntensity
-                                                val randomPrompt = DynamicPromptEngine.generateChaos(
-                                                    style = activeSession.matchStyle,
-                                                    intensity = calculatedIntensity,
-                                                    activePlayer = activePNickname,
-                                                    targetPlayer = targetPlayer?.nickname ?: "Parceiro",
-                                                    activePlayerId = activePId,
-                                                    targetPlayerId = targetPlayer?.id
-                                                )
-                                                activeChallengeText = "${event.description}\n\n👉 $randomPrompt"
-                                                setRoundState(RoundState.CONTENT_PRESENTATION)
-                                                checkpointMechanics(activeSession, true)
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                OutlinedButton(
+                                                    onClick = { triggerTruthChoiceForCurrentTurn() },
+                                                    enabled = !isTruthLocked,
+                                                    shape = RoundedCornerShape(14.dp),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .heightIn(min = 48.dp)
+                                                        .testTag("host_fallback_truth_button")
+                                                ) {
+                                                    Text("💭 Verdade", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                                }
+                                                OutlinedButton(
+                                                    onClick = { triggerDareChoiceForCurrentTurn() },
+                                                    enabled = !isDareLocked,
+                                                    shape = RoundedCornerShape(14.dp),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .heightIn(min = 48.dp)
+                                                        .testTag("host_fallback_dare_button")
+                                                ) {
+                                                    Text("⚡ Desafio", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                                }
                                             }
                                         }
-                                    )
+                                    } else {
+                                        ContentSelectionStateView(
+                                            themeColor = stateThemeColor,
+                                            isTruthLocked = isTruthLocked,
+                                            isDareLocked = isDareLocked,
+                                            maxConsecutive = maxConsecutiveAllowed,
+                                            chaosRemaining = chaosRemaining,
+                                            onSelectTruth = { triggerTruthChoiceForCurrentTurn() },
+                                            onSelectDare = { triggerDareChoiceForCurrentTurn() },
+                                            onSelectChaos = { triggerChaosChoiceForCurrentTurn() }
+                                        )
+                                    }
                                 }
 
                                 RoundState.CONTENT_PRESENTATION -> {
@@ -7421,10 +7769,9 @@ fun PlayerCacheQuickSelector(
                                     onClick = {
                                         com.example.data.PlayerCacheManager.clearLastSession(context)
                                         lastSession = null
-                                    },
-                                    modifier = Modifier.size(28.dp)
+                                    }
                                 ) {
-                                    Icon(Icons.Default.Delete, contentDescription = "Apagar", tint = Color.Gray, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Default.Delete, contentDescription = "Apagar", tint = Color.Gray, modifier = Modifier.size(18.dp))
                                 }
                             }
                         }
@@ -7460,10 +7807,9 @@ fun PlayerCacheQuickSelector(
                                     onClick = {
                                         com.example.data.PlayerCacheManager.clearGroup(context, 1)
                                         group1 = null
-                                    },
-                                    modifier = Modifier.size(28.dp)
+                                    }
                                 ) {
-                                    Icon(Icons.Default.Delete, contentDescription = "Apagar", tint = Color.Gray, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Default.Delete, contentDescription = "Apagar", tint = Color.Gray, modifier = Modifier.size(18.dp))
                                 }
                             }
                         }
@@ -7499,10 +7845,9 @@ fun PlayerCacheQuickSelector(
                                     onClick = {
                                         com.example.data.PlayerCacheManager.clearGroup(context, 2)
                                         group2 = null
-                                    },
-                                    modifier = Modifier.size(28.dp)
+                                    }
                                 ) {
-                                    Icon(Icons.Default.Delete, contentDescription = "Apagar", tint = Color.Gray, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Default.Delete, contentDescription = "Apagar", tint = Color.Gray, modifier = Modifier.size(18.dp))
                                 }
                             }
                         }

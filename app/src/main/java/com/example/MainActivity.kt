@@ -505,7 +505,8 @@ class MainActivity : ComponentActivity() {
                                             },
                                             onAddXpDurable = { amount -> vm.addXpDurable(amount) },
                                             onAddXpForEventDurable = { eventId, amount -> vm.addXpForEventDurable(eventId, amount) },
-                                            onCheckXpEventApplied = { eventId -> vm.isXpEventApplied(eventId) }
+                                            onCheckXpEventApplied = { eventId -> vm.isXpEventApplied(eventId) },
+                                            onNavigateHome = { vm.navigateTo("HOME") }
                                         )
                                     }
                                 }

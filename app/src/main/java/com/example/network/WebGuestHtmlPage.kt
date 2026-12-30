@@ -1,884 +1,1529 @@
 package com.example.network
 
 /**
- * Self-contained mobile-first HTML5/CSS/JS Web App served directly from the Android Host device
- * to iPhone (Safari), iPad, and any browser on the same local Wi-Fi network.
- * Micro-Sprint 2.3-B Security & Lifecycle Hardening:
- * - Holds Bearer sessionToken strictly in JS memory (never localStorage/sessionStorage).
- * - Sends Authorization: Bearer <token> on /api/state and all protected POST endpoints.
- * - Uses AbortController (3500ms timeout), single-flight polling guard, and max 5 consecutive failures.
- * - Detects HTTP 410/401/403, roomState === 'ENDED', and self-removal; stops polling and wipes private UI state.
- * - Lets each guest declare and update their own gender and physical interaction preference (default: unspecified / no implicit consent).
+ * Página Web embutida (HTML/CSS/JS responsivo) servida pelo Host para convidados
+ * em iPhone (Safari) e Android (Chrome) na mesma rede Wi-Fi.
+ *
+ * Recursos:
+ * - Tela de Entrada com apelido, avatar, gênero e preferência explícita de interação.
+ * - Modo Sala de Espera (lobby) separado da Tela de Partida Ao Vivo.
+ * - Tela dedicada de Partida Ao Vivo (oculta config do lobby e exibe carta em destaque + escolhas do turno remoto).
+ * - Reações flutuantes estilo Instagram Live (sobem com efeito temporário e desaparecem).
+ * - Autenticação estrita via Bearer Token + encerramento determinístico (HTTP 410 / 401).
  */
 object WebGuestHtmlPage {
 
+    fun renderManifest(defaultPin: String): String {
+        val safePin = defaultPin.filter { it.isDigit() }.take(4)
+        val startUrl = if (safePin.length == 4) "/?pin=$safePin" else "/"
+        return """
+{
+  "name": "Verdade ou Desafio",
+  "short_name": "Verdade ou Desafio",
+  "description": "Jogue Verdade ou Desafio ao vivo no seu celular.",
+  "start_url": "$startUrl",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#080712",
+  "theme_color": "#140B24",
+  "icons": [
+    {
+      "src": "/app-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
+        """.trimIndent()
+    }
+
+    fun renderAppIconSvg(): String {
+        return """
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#221042"/>
+      <stop offset="55%" stop-color="#110922"/>
+      <stop offset="100%" stop-color="#070610"/>
+    </linearGradient>
+    <linearGradient id="ring" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ff2e5f"/>
+      <stop offset="100%" stop-color="#9d4edd"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <circle cx="256" cy="256" r="186" fill="none" stroke="url(#ring)" stroke-width="24"/>
+  <text x="256" y="308" text-anchor="middle" font-size="188">🔥</text>
+</svg>
+        """.trimIndent()
+    }
+
     fun render(defaultPin: String): String {
-        val safePin = defaultPin.replace(Regex("[^0-9A-Za-z]"), "").take(8)
+        val safePin = defaultPin.filter { it.isDigit() }.take(4)
         return """
 <!DOCTYPE html>
 <html lang="pt-BR">
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+<meta name="theme-color" content="#140B24" />
+<meta name="mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-title" content="Verdade ou Desafio" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-<meta name="theme-color" content="#0A0614" />
-<title>Verdade ou Desafio • Sala ao Vivo</title>
+<link rel="manifest" href="/manifest.webmanifest" />
+<link rel="icon" type="image/svg+xml" href="/app-icon.svg" />
+<link rel="apple-touch-icon" href="/app-icon.svg" />
+<title>Verdade ou Desafio</title>
 <style>
   :root {
-    --bg: #0A0614;
-    --bg2: #160D2B;
-    --card: rgba(255, 255, 255, 0.06);
-    --border: rgba(255, 255, 255, 0.14);
-    --cyan: #00E5FF;
-    --crimson: #FF2D55;
-    --purple: #8B5CF6;
-    --gold: #FFD700;
-    --green: #00E676;
-    --amber: #FFB300;
-    --text: #FFFFFF;
-    --muted: #B8B2CC;
+    --bg: #080712;
+    --bg-deep: #130b24;
+    --card: #151426;
+    --card-2: #1d1c34;
+    --border: rgba(255, 255, 255, 0.11);
+    --text: #f8fafc;
+    --muted: #94a3b8;
+    --red: #ff2e5f;
+    --purple: #9d4edd;
+    --cyan: #38bdf8;
+    --gold: #facc15;
+    --green: #22c55e;
+    --orange: #f59e0b;
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body {
-    margin: 0; padding: 0; min-height: 100%;
-    background: radial-gradient(circle at top right, #261147 0%, var(--bg) 55%, #07040F 100%);
+    margin: 0; padding: 0;
+    background: radial-gradient(circle at top, #1f1238 0%, var(--bg) 62%);
     color: var(--text);
     font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, sans-serif;
-    -webkit-font-smoothing: antialiased;
+    min-height: 100vh;
+    min-height: 100dvh;
+    overflow-x: hidden;
   }
-  body {
-    padding: calc(env(safe-area-inset-top, 16px) + 12px) 16px calc(env(safe-area-inset-bottom, 20px) + 20px);
-    display: flex; flex-direction: column; align-items: center;
-  }
-  .container { width: 100%; max-width: 460px; display: flex; flex-direction: column; gap: 14px; }
-  .header {
-    display: flex; align-items: center; justify-content: space-between;
-    padding: 10px 14px; border-radius: 16px;
-    background: rgba(255,255,255,0.05); border: 1px solid var(--border);
-    backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
-  }
-  .brand { font-weight: 900; font-size: 15px; letter-spacing: 0.4px; display: flex; align-items: center; gap: 8px; }
-  .pill {
-    font-size: 11px; font-weight: 800; padding: 5px 10px; border-radius: 999px;
-    background: rgba(0,229,255,0.16); color: var(--cyan); border: 1px solid rgba(0,229,255,0.4);
-  }
-  .pill.live { background: rgba(0,230,118,0.16); color: var(--green); border-color: rgba(0,230,118,0.45); }
-  .pill.warn { background: rgba(255,179,0,0.16); color: var(--amber); border-color: rgba(255,179,0,0.45); }
-  .pill.closed { background: rgba(255,45,85,0.2); color: #FF6B8A; border-color: rgba(255,45,85,0.5); }
-  .card {
-    background: var(--card); border: 1px solid var(--border);
-    border-radius: 20px; padding: 18px;
-    backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
-  }
-  .card.glow {
-    border-color: rgba(0,229,255,0.55);
-    box-shadow: 0 10px 30px rgba(0,229,255,0.12);
-  }
-  .card.turn-you {
-    border-color: var(--gold);
-    background: linear-gradient(135deg, rgba(255,215,0,0.18), rgba(255,45,85,0.18));
-    box-shadow: 0 12px 34px rgba(255,45,85,0.25);
-  }
-  .card.secret {
-    border: 2px solid var(--gold);
-    background: linear-gradient(145deg, rgba(255,215,0,0.15), rgba(139,92,246,0.22));
-    animation: pulseGlow 2s infinite;
-  }
-  @keyframes pulseGlow {
-    0%,100% { box-shadow: 0 0 14px rgba(255,215,0,0.25); }
-    50% { box-shadow: 0 0 28px rgba(255,215,0,0.55); }
-  }
-  h1 { margin: 0 0 6px; font-size: 22px; font-weight: 900; }
-  h2 { margin: 0 0 10px; font-size: 14px; font-weight: 800; color: var(--cyan); text-transform: uppercase; letter-spacing: 0.8px; }
-  p.sub { margin: 0; font-size: 13px; color: var(--muted); line-height: 1.45; }
-  label { display: block; font-size: 12px; font-weight: 700; color: var(--muted); margin: 12px 0 6px; }
-  input, select {
-    width: 100%; padding: 13px 15px; border-radius: 14px;
-    border: 1.5px solid rgba(255,255,255,0.2); background: rgba(0,0,0,0.55);
-    color: #fff; font-size: 15px; font-weight: 600; outline: none;
-  }
-  input:focus, select:focus { border-color: var(--cyan); }
-  .avatars { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin-top: 6px; }
-  .avatar-btn {
-    height: 48px; border-radius: 14px; border: 1.5px solid rgba(255,255,255,0.12);
-    background: rgba(255,255,255,0.05); font-size: 22px; cursor: pointer;
-    display: flex; align-items: center; justify-content: center; transition: transform .15s, border-color .15s;
-  }
-  .avatar-btn.selected {
-    border-color: var(--cyan); background: rgba(0,229,255,0.22); transform: scale(1.06);
-  }
-  .btn {
-    width: 100%; min-height: 52px; border: none; border-radius: 16px;
-    font-size: 15px; font-weight: 900; letter-spacing: 0.4px; cursor: pointer;
-    display: flex; align-items: center; justify-content: center; gap: 8px;
-    transition: transform .12s, opacity .15s;
-  }
-  .btn:active { transform: scale(0.97); }
-  .btn-primary { background: linear-gradient(135deg, var(--crimson), var(--purple)); color: #fff; box-shadow: 0 8px 22px rgba(255,45,85,0.35); }
-  .btn-cyan { background: var(--cyan); color: #050814; }
-  .btn-green { background: var(--green); color: #04130A; }
-  .btn-ghost { background: rgba(255,255,255,0.08); color: #fff; border: 1px solid var(--border); min-height: 44px; font-size: 13px; }
-  .btn-danger { background: rgba(255,45,85,0.16); color: #FF6B8A; border: 1px solid rgba(255,45,85,0.45); min-height: 44px; font-size: 13px; }
-  .meta-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
-  .meta-box {
-    background: rgba(0,0,0,0.35); border: 1px solid rgba(255,255,255,0.08);
-    border-radius: 12px; padding: 10px 12px;
-  }
-  .meta-label { font-size: 10px; text-transform: uppercase; letter-spacing: 0.6px; color: var(--muted); font-weight: 700; }
-  .meta-val { font-size: 13px; font-weight: 800; color: #fff; margin-top: 3px; }
-  .player-row {
-    display: flex; align-items: center; justify-content: space-between;
-    padding: 11px 12px; border-radius: 12px; background: rgba(255,255,255,0.05); margin-bottom: 8px;
-  }
-  .player-row:last-child { margin-bottom: 0; }
-  .player-left { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 14px; }
-  .badge-ready { font-size: 11px; font-weight: 800; color: var(--green); }
-  .badge-wait { font-size: 11px; font-weight: 800; color: var(--amber); }
-  .badge-host { font-size: 11px; font-weight: 800; color: var(--gold); }
-  .challenge-text {
-    font-size: 20px; font-weight: 800; line-height: 1.42; color: #fff;
-    margin: 12px 0 4px; white-space: pre-line;
-  }
-  .turn-banner {
-    display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px;
-    border-radius: 999px; font-size: 12px; font-weight: 900;
-    background: rgba(255,215,0,0.2); color: var(--gold); border: 1px solid rgba(255,215,0,0.45);
-  }
-  .reactions-bar { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; margin-top: 8px; }
-  .react-btn {
-    height: 46px; border-radius: 14px; border: 1px solid rgba(255,255,255,0.14);
-    background: rgba(255,255,255,0.07); font-size: 21px; cursor: pointer;
-    display: flex; align-items: center; justify-content: center;
-  }
-  .react-btn:active { transform: scale(1.2); background: rgba(0,229,255,0.25); }
-  .reaction-feed { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
-  .reaction-chip {
-    font-size: 12px; font-weight: 700; padding: 5px 10px; border-radius: 999px;
-    background: rgba(0,0,0,0.45); border: 1px solid rgba(255,255,255,0.12);
-  }
-  .vote-opt {
-    width: 100%; text-align: left; padding: 13px 14px; border-radius: 14px; margin-bottom: 8px;
-    border: 1.5px solid rgba(255,255,255,0.16); background: rgba(255,255,255,0.06);
-    color: #fff; font-size: 14px; font-weight: 700; cursor: pointer;
-    display: flex; justify-content: space-between; align-items: center;
-  }
-  .vote-opt.chosen { border-color: var(--cyan); background: rgba(0,229,255,0.2); }
-  .toast {
-    position: fixed; top: calc(env(safe-area-inset-top, 12px) + 12px); left: 50%; transform: translateX(-50%);
-    background: #1B1035; color: #fff; border: 1.5px solid var(--cyan);
-    padding: 12px 18px; border-radius: 14px; font-size: 13px; font-weight: 800;
-    box-shadow: 0 12px 30px rgba(0,0,0,0.55); z-index: 999; max-width: 90vw; text-align: center;
-    display: none;
-  }
-  .countdown-overlay {
-    position: fixed; inset: 0; background: rgba(7,4,15,0.92); z-index: 900;
-    display: none; flex-direction: column; align-items: center; justify-content: center; gap: 12px;
-  }
-  .countdown-num { font-size: 108px; font-weight: 900; color: var(--cyan); text-shadow: 0 0 36px rgba(0,229,255,0.7); }
-  .error-box {
-    margin-top: 10px; padding: 10px 12px; border-radius: 12px; font-size: 13px; font-weight: 700;
-    background: rgba(255,45,85,0.2); border: 1px solid var(--crimson); color: #FFD2DC; display: none;
+  .wrap {
+    max-width: 520px;
+    margin: 0 auto;
+    padding: calc(12px + env(safe-area-inset-top)) 14px calc(24px + env(safe-area-inset-bottom));
+    min-height: 100dvh;
+    display: flex;
+    flex-direction: column;
   }
   .hidden { display: none !important; }
+  .brand-header {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    margin-bottom: 12px;
+  }
+  .brand { font-size: 17px; font-weight: 900; letter-spacing: 0.2px; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 5px 10px; border-radius: 999px; font-size: 11px; font-weight: 800;
+    background: rgba(34, 197, 94, 0.14); color: var(--green); border: 1px solid rgba(34, 197, 94, 0.35);
+    white-space: nowrap;
+  }
+  .pill.offline { background: rgba(255, 46, 95, 0.16); color: #ff6b8b; border-color: rgba(255, 46, 95, 0.4); }
+  .pill.warn { background: rgba(245, 158, 11, 0.16); color: #fbbf24; border-color: rgba(245, 158, 11, 0.45); }
+  .card {
+    background: linear-gradient(165deg, rgba(255,255,255,0.04), rgba(255,255,255,0.01)), var(--card);
+    border: 1px solid var(--border);
+    border-radius: 20px;
+    padding: 16px;
+    margin-bottom: 12px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.34);
+  }
+  .card-title { font-size: 15px; font-weight: 800; margin: 0 0 10px; display: flex; align-items: center; gap: 8px; }
+  .muted { color: var(--muted); font-size: 13px; line-height: 1.45; }
+  .label { display: block; font-size: 11px; font-weight: 800; color: var(--muted); margin: 10px 0 6px; text-transform: uppercase; letter-spacing: 0.6px; }
+  input[type="text"], input[type="tel"], select {
+    width: 100%; padding: 13px 14px; border-radius: 14px;
+    border: 1px solid rgba(255,255,255,0.16);
+    background: var(--card-2); color: var(--text); font-size: 16px; font-weight: 600;
+    outline: none;
+  }
+  input:focus, select:focus { border-color: var(--cyan); }
+  .avatar-grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; margin-top: 6px; }
+  .avatar-btn {
+    background: var(--card-2); border: 2px solid transparent; border-radius: 14px;
+    min-height: 46px; font-size: 22px; cursor: pointer;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .avatar-btn.active { border-color: var(--cyan); background: rgba(56, 189, 248, 0.16); }
+  .pref-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 6px; }
+  .pref-btn {
+    background: var(--card-2); border: 1.5px solid rgba(255,255,255,0.14); border-radius: 14px;
+    padding: 11px 10px; color: var(--text); font-size: 12px; font-weight: 800;
+    text-align: left; cursor: pointer; min-height: 48px;
+  }
+  .pref-btn.active { border-color: var(--cyan); background: rgba(56, 189, 248, 0.18); }
+  .live-table-strip {
+    display: flex; gap: 8px; overflow-x: auto; padding: 2px 2px 6px;
+    scrollbar-width: none; -webkit-overflow-scrolling: touch;
+  }
+  .live-table-strip::-webkit-scrollbar { display: none; }
+  .table-chip {
+    flex: 0 0 auto; display: inline-flex; align-items: center; gap: 7px;
+    padding: 6px 10px; border-radius: 14px;
+    background: rgba(22, 17, 41, 0.85); border: 1px solid rgba(255,255,255,0.09);
+    font-size: 11px; font-weight: 800; color: var(--text);
+  }
+  .table-chip.turn {
+    background: rgba(250, 204, 21, 0.16); border-color: rgba(250, 204, 21, 0.85);
+    color: #fde047; box-shadow: 0 0 14px rgba(250, 204, 21, 0.25);
+  }
+  .table-chip.me { border-color: rgba(157, 78, 221, 0.7); }
+  .pwa-tip {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 10px 12px; border-radius: 14px; margin-bottom: 12px;
+    background: rgba(157, 78, 221, 0.14); border: 1px solid rgba(157, 78, 221, 0.35);
+    font-size: 11px; color: #e2e8f0; line-height: 1.35;
+  }
+  .pwa-tip button {
+    background: transparent; border: none; color: #94a3b8; font-weight: 900;
+    font-size: 14px; cursor: pointer; min-width: 32px; min-height: 32px;
+  }
+  .wheel-spin { display: inline-block; animation: spinSlow 3.6s linear infinite; }
+  @keyframes spinSlow { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+  .btn {
+    width: 100%; border: none; border-radius: 16px; padding: 15px 16px; min-height: 50px;
+    font-size: 15px; font-weight: 900; cursor: pointer; color: #fff;
+    transition: transform 0.1s ease, opacity 0.15s ease;
+  }
+  .btn:active { transform: scale(0.97); }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .btn-primary { background: linear-gradient(135deg, var(--red), #b5179e); box-shadow: 0 8px 22px rgba(255, 46, 95, 0.32); }
+  .btn-truth { background: linear-gradient(135deg, #0284c7, #2563eb); box-shadow: 0 8px 20px rgba(2, 132, 199, 0.32); }
+  .btn-dare { background: linear-gradient(135deg, #ef4444, #e11d48); box-shadow: 0 8px 20px rgba(225, 29, 72, 0.32); }
+  .btn-chaos { background: linear-gradient(135deg, #7c3aed, #c026d3); box-shadow: 0 8px 20px rgba(124, 58, 237, 0.32); }
+  .btn-ready { background: linear-gradient(135deg, #16a34a, #22c55e); }
+  .btn-wait { background: linear-gradient(135deg, #475569, #334155); }
+  .btn-gold { background: linear-gradient(135deg, #f59e0b, #facc15); color: #111827; }
+  .btn-danger { background: rgba(255, 46, 95, 0.14); color: #ff6b8b; border: 1px solid rgba(255, 46, 95, 0.4); }
+  .btn-ghost { background: rgba(255, 255, 255, 0.08); color: var(--text); border: 1px solid rgba(255,255,255,0.14); }
+  .btn-sm { padding: 10px 12px; min-height: 44px; font-size: 13px; border-radius: 12px; }
+  .row { display: flex; gap: 10px; align-items: center; }
+  .row-between { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .config-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
+  .config-item { background: var(--card-2); border-radius: 12px; padding: 10px; }
+  .config-k { font-size: 10px; color: var(--muted); text-transform: uppercase; font-weight: 800; }
+  .config-v { font-size: 13px; font-weight: 800; margin-top: 3px; }
+  .player-row {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 10px 12px; background: var(--card-2); border-radius: 14px; margin-bottom: 8px;
+  }
+  .player-left { display: flex; align-items: center; gap: 10px; }
+  .player-av { font-size: 22px; }
+  .player-name { font-size: 14px; font-weight: 800; }
+  .player-role { font-size: 11px; color: var(--muted); }
+  .badge { font-size: 11px; font-weight: 800; padding: 4px 9px; border-radius: 999px; }
+  .badge-ok { background: rgba(34,197,94,0.18); color: var(--green); }
+  .badge-wait { background: rgba(250,204,21,0.15); color: var(--gold); }
+  .badge-warn { background: rgba(245,158,11,0.18); color: #fbbf24; }
+  .countdown-banner {
+    text-align: center; padding: 18px; border-radius: 18px;
+    background: linear-gradient(135deg, rgba(255,46,95,0.28), rgba(157,78,221,0.34));
+    border: 1px solid rgba(255,46,95,0.55); margin-bottom: 12px;
+  }
+  .countdown-num { font-size: 46px; font-weight: 900; color: var(--gold); line-height: 1; }
+  .nudge-banner {
+    background: rgba(250,204,21,0.16); border: 1px solid rgba(250,204,21,0.5);
+    color: var(--gold); padding: 12px 14px; border-radius: 14px; font-size: 13px; font-weight: 800;
+    margin-bottom: 12px;
+  }
+
+  /* ===== DEDICATED LIVE GAME SCREEN (GAME_IN_PROGRESS) ===== */
+  #liveGameModeView {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding-bottom: calc(82px + env(safe-area-inset-bottom));
+  }
+  .live-topbar {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    background: rgba(21, 20, 38, 0.92);
+    border: 1px solid rgba(255,255,255,0.1);
+    border-radius: 18px;
+    padding: 8px 10px;
+  }
+  .live-round-meta {
+    display: flex; align-items: center; gap: 8px; min-width: 0;
+  }
+  .live-dot-badge {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 4px 9px; border-radius: 999px;
+    background: rgba(34,197,94,0.18); color: var(--green);
+    font-size: 10px; font-weight: 900; letter-spacing: 0.6px;
+  }
+  .live-round-label {
+    font-size: 13px; font-weight: 800; color: var(--text);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .icon-pill-btn {
+    background: rgba(255,255,255,0.08);
+    border: 1px solid rgba(255,255,255,0.12);
+    color: var(--text);
+    border-radius: 12px;
+    min-width: 44px; min-height: 44px;
+    padding: 0 10px;
+    font-size: 13px; font-weight: 800;
+    cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  }
+  .live-hero-card {
+    flex: 1;
+    min-height: 310px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    text-align: center;
+    gap: 16px;
+    background: radial-gradient(circle at top center, rgba(157, 78, 221, 0.28), rgba(18, 16, 36, 0.96) 65%);
+    border: 1.5px solid rgba(157, 78, 221, 0.55);
+    border-radius: 26px;
+    padding: 24px 18px;
+    box-shadow: 0 18px 46px rgba(0, 0, 0, 0.5);
+  }
+  .live-hero-card.my-turn {
+    background: radial-gradient(circle at top center, rgba(255, 46, 95, 0.3), rgba(24, 14, 38, 0.97) 68%);
+    border-color: rgba(250, 204, 21, 0.78);
+    box-shadow: 0 0 34px rgba(255, 46, 95, 0.28), 0 18px 46px rgba(0, 0, 0, 0.55);
+  }
+  .turn-pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 8px 16px; border-radius: 999px;
+    font-size: 13px; font-weight: 900; letter-spacing: 0.6px;
+    background: rgba(157, 78, 221, 0.24);
+    border: 1px solid rgba(192, 132, 252, 0.55);
+    color: #fff;
+  }
+  .turn-pill.mine {
+    background: rgba(250, 204, 21, 0.22);
+    border-color: var(--gold);
+    color: var(--gold);
+    animation: pulseGlow 1.8s ease-in-out infinite;
+  }
+  @keyframes pulseGlow {
+    0%, 100% { transform: scale(1); box-shadow: 0 0 0 rgba(250,204,21,0); }
+    50% { transform: scale(1.04); box-shadow: 0 0 18px rgba(250,204,21,0.4); }
+  }
+  .target-pill {
+    font-size: 12px; font-weight: 800; color: var(--gold);
+    background: rgba(250, 204, 21, 0.12);
+    border: 1px solid rgba(250, 204, 21, 0.35);
+    padding: 5px 12px; border-radius: 999px;
+  }
+  .choice-tag {
+    font-size: 11px; font-weight: 900; letter-spacing: 1.4px; text-transform: uppercase;
+    padding: 5px 12px; border-radius: 10px;
+    background: rgba(56, 189, 248, 0.18); color: var(--cyan);
+  }
+  .choice-tag.dare { background: rgba(255, 46, 95, 0.2); color: #ff6b8b; }
+  .choice-tag.chaos { background: rgba(192, 38, 211, 0.24); color: #e879f9; }
+  .hero-prompt-box {
+    width: 100%;
+    background: rgba(0, 0, 0, 0.34);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 20px;
+    padding: 22px 16px;
+    font-size: 21px;
+    font-weight: 900;
+    line-height: 1.42;
+    color: #fff;
+  }
+  .hero-subtext {
+    font-size: 13px; color: var(--muted); max-width: 340px; line-height: 1.45;
+  }
+  .choice-actions-grid {
+    width: 100%; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 4px;
+  }
+  .timer-chip {
+    font-size: 12px; font-weight: 800; color: #cbd5e1;
+    background: rgba(255,255,255,0.08); padding: 6px 12px; border-radius: 999px;
+  }
+
+  /* ===== BOTTOM STICKY REACTION DOCK ===== */
+  .live-reaction-dock {
+    position: fixed;
+    left: 50%;
+    transform: translateX(-50%);
+    bottom: calc(10px + env(safe-area-inset-bottom));
+    width: calc(100% - 24px);
+    max-width: 496px;
+    background: rgba(18, 17, 34, 0.92);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 22px;
+    padding: 8px 10px;
+    display: flex;
+    justify-content: space-between;
+    gap: 6px;
+    z-index: 60;
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.55);
+  }
+  .react-btn {
+    flex: 1;
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255,255,255,0.08);
+    border-radius: 14px;
+    min-height: 46px;
+    font-size: 22px;
+    cursor: pointer;
+    display: flex; align-items: center; justify-content: center;
+    transition: transform 0.1s ease, background 0.15s ease;
+  }
+  .react-btn:active { transform: scale(1.22); background: rgba(255, 46, 95, 0.25); }
+
+  /* ===== INSTAGRAM-LIVE FLOATING REACTIONS LAYER ===== */
+  #floatingReactionsLayer {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    overflow: hidden;
+    z-index: 95;
+  }
+  .float-reaction {
+    position: fixed;
+    bottom: calc(78px + env(safe-area-inset-bottom));
+    right: 18px;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 7px 12px;
+    border-radius: 999px;
+    background: rgba(18, 15, 34, 0.88);
+    border: 1px solid rgba(255, 46, 95, 0.55);
+    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
+    color: #fff;
+    font-size: 12px;
+    font-weight: 800;
+    will-change: transform, opacity;
+    animation: liveFloatUp 2.5s cubic-bezier(0.22, 0.61, 0.36, 1) forwards;
+  }
+  .float-reaction .fr-emoji { font-size: 22px; line-height: 1; }
+  .float-reaction .fr-name { max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  @keyframes liveFloatUp {
+    0% {
+      opacity: 0;
+      transform: translate(0px, 16px) scale(0.5);
+    }
+    14% {
+      opacity: 1;
+      transform: translate(var(--sway1, -10px), -38px) scale(1.12);
+    }
+    55% {
+      opacity: 0.96;
+      transform: translate(var(--sway2, 14px), -175px) scale(1.0);
+    }
+    100% {
+      opacity: 0;
+      transform: translate(var(--sway3, -12px), -320px) scale(0.86);
+    }
+  }
+
+  /* ===== MODALS (PROFILE / ROOM ROSTER DURING LIVE GAME) ===== */
+  .modal-backdrop {
+    position: fixed; inset: 0;
+    background: rgba(4, 4, 12, 0.78);
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+    z-index: 120;
+    display: flex; align-items: flex-end; justify-content: center;
+    padding: 16px 12px calc(16px + env(safe-area-inset-bottom));
+  }
+  .modal-sheet {
+    width: 100%; max-width: 500px; max-height: 84dvh; overflow-y: auto;
+    background: var(--card); border: 1px solid rgba(255,255,255,0.14);
+    border-radius: 24px; padding: 18px;
+  }
+  .secret-card {
+    background: linear-gradient(155deg, rgba(250,204,21,0.18), rgba(255,46,95,0.18));
+    border: 1.5px solid rgba(250,204,21,0.62);
+  }
+  .vote-opt {
+    width: 100%; text-align: left; padding: 13px 14px; border-radius: 14px;
+    background: var(--card-2); border: 1.5px solid rgba(255,255,255,0.12);
+    color: var(--text); font-size: 14px; font-weight: 800; margin-bottom: 8px;
+    cursor: pointer; display: flex; justify-content: space-between; align-items: center;
+    min-height: 48px;
+  }
+  .vote-opt.selected { border-color: var(--cyan); background: rgba(56,189,248,0.18); }
+  .toast {
+    position: fixed; top: calc(14px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%);
+    background: rgba(15, 23, 42, 0.96); border: 1px solid rgba(56,189,248,0.5);
+    color: #fff; padding: 10px 16px; border-radius: 999px; font-size: 13px; font-weight: 800;
+    z-index: 150; max-width: 92vw; text-align: center;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.45);
+  }
+  .error-msg { color: #ff6b8b; font-size: 13px; font-weight: 800; margin-top: 8px; }
 </style>
 </head>
 <body>
-<div id="toast" class="toast"></div>
-<div id="countdownOverlay" class="countdown-overlay">
-  <div style="font-size:15px;font-weight:800;color:#B8B2CC;letter-spacing:1.4px;">PREPAREM-SE!</div>
-  <div id="countdownNum" class="countdown-num">3</div>
-</div>
-
-<div class="container">
-  <div class="header">
+<div class="wrap">
+  <div id="globalHeader" class="brand-header">
     <div class="brand">🔥 Verdade ou Desafio</div>
-    <div id="connPill" class="pill">Safari / Web</div>
+    <div id="connPill" class="pill offline">● Desconectado</div>
   </div>
 
-  <!-- VIEW 1: JOIN SCREEN -->
-  <div id="joinView" class="card glow">
-    <h1>Entrar na Sala</h1>
-    <p class="sub">Jogue direto pelo navegador do seu iPhone ou celular, conectado na mesma rede Wi-Fi do Anfitrião.</p>
+  <!-- JOIN VIEW -->
+  <div id="joinView" class="card">
+    <h2 class="card-title">📱 Entrar na Sala do Anfitrião</h2>
+    <p class="muted" style="margin-top:0;">Conecte-se pelo navegador (iPhone ou Android) na mesma rede Wi-Fi para jogar do seu próprio celular.</p>
 
-    <label for="pinInput">PIN da Sala (4 dígitos)</label>
-    <input id="pinInput" type="text" inputmode="numeric" maxlength="6" value="$safePin" placeholder="Ex: 4821" />
+    <label class="label" for="pinInput">PIN da Sala (4 dígitos)</label>
+    <input id="pinInput" type="tel" maxlength="4" inputmode="numeric" placeholder="Ex: 5671" value="$safePin" />
 
-    <label for="nameInput">Seu Apelido no Jogo</label>
-    <input id="nameInput" type="text" maxlength="22" placeholder="Digite seu nome..." autocomplete="off" />
+    <label class="label" for="nameInput">Seu Apelido</label>
+    <input id="nameInput" type="text" maxlength="24" placeholder="Como quer aparecer no jogo?" />
 
-    <label for="genderSelect">Seu Gênero</label>
+    <label class="label">Escolha seu Avatar</label>
+    <div id="avatarGrid" class="avatar-grid"></div>
+
+    <label class="label" for="genderSelect">Seu Gênero</label>
     <select id="genderSelect">
-      <option value="Não informado">Prefiro não informar</option>
+      <option value="Não informado">Não informado</option>
       <option value="Feminino">Feminino</option>
       <option value="Masculino">Masculino</option>
       <option value="Outro">Outro</option>
     </select>
 
-    <label for="prefSelect">Preferência de Interação Física (obrigatória para ficar pronto)</label>
-    <select id="prefSelect">
-      <option value="">Selecione sua preferência...</option>
-      <option value="⚪">⚪ Sem contato físico</option>
-      <option value="🟦">🟦 Apenas mulheres</option>
-      <option value="🟥">🟥 Apenas homens</option>
-      <option value="🟪">🟪 Qualquer participante</option>
-    </select>
+    <label class="label">Preferência de Interação Física (Obrigatória)</label>
+    <div id="joinPrefGrid" class="pref-grid">
+      <button type="button" class="pref-btn" data-pref="🟪" onclick="selectJoinPref('🟪')">🟪 Qualquer pessoa</button>
+      <button type="button" class="pref-btn" data-pref="🟦" onclick="selectJoinPref('🟦')">🟦 Somente homens</button>
+      <button type="button" class="pref-btn" data-pref="🟥" onclick="selectJoinPref('🟥')">🟥 Somente mulheres</button>
+      <button type="button" class="pref-btn" data-pref="⚪" onclick="selectJoinPref('⚪')">⚪ Sem contato físico</button>
+    </div>
 
-    <label>Escolha seu Avatar</label>
-    <div id="avatarGrid" class="avatars"></div>
-
-    <div id="joinError" class="error-box"></div>
-
+    <div id="joinError" class="error-msg hidden"></div>
     <div style="margin-top:16px;">
       <button id="joinBtn" class="btn btn-primary" onclick="joinRoom()">Entrar na Sala 🚀</button>
     </div>
   </div>
 
-  <!-- VIEW 2: CONNECTED ROOM (LOBBY + LIVE MATCH) -->
-  <div id="roomView" class="hidden" style="display:flex;flex-direction:column;gap:14px;">
+  <!-- ROOM VIEW (SWITCHES CLEANLY BETWEEN LOBBY MODE AND LIVE GAME MODE) -->
+  <div id="roomView" class="hidden" style="flex:1; display:flex; flex-direction:column;">
+    <div id="countdownBanner" class="countdown-banner hidden">
+      <div style="font-size:13px;font-weight:900;letter-spacing:1px;">PARTIDA INICIANDO EM</div>
+      <div id="countdownNum" class="countdown-num">3</div>
+    </div>
 
-    <!-- SECRET CARD ALERT -->
-    <div id="secretCardBox" class="card secret hidden">
-      <h2 style="color:var(--gold);">🤫 Carta Secreta para Você!</h2>
-      <div id="secretTitle" style="font-weight:900;font-size:16px;margin-bottom:6px;"></div>
-      <div id="secretBody" style="font-size:15px;line-height:1.45;margin-bottom:14px;"></div>
-      <div style="display:flex;gap:8px;">
-        <button class="btn btn-green" style="min-height:44px;font-size:13px;" onclick="completeSecret()">Cumprida ✅</button>
-        <button class="btn btn-ghost" style="min-height:44px;font-size:13px;" onclick="revealSecret()">Revelar 📢</button>
+    <div id="nudgeBanner" class="nudge-banner hidden">
+      🔔 O Anfitrião chamou você para confirmar "Estou Pronto"!
+    </div>
+
+    <div id="unstableBanner" class="nudge-banner hidden">
+      ⚠️ Conexão instável com o Anfitrião. Tentando sincronizar...
+    </div>
+
+    <!-- ===================== 1. LOBBY MODE (PRE-GAME ONLY) ===================== -->
+    <div id="lobbyModeView">
+      <div class="card">
+        <div class="row-between">
+          <div>
+            <div style="font-size:12px;color:var(--muted);font-weight:800;">SALA LOCAL</div>
+            <div id="roomTitle" style="font-size:20px;font-weight:900;">Sala #----</div>
+          </div>
+          <div id="roomStateBadge" class="badge badge-wait">Aguardando</div>
+        </div>
+        <div class="config-grid">
+          <div class="config-item"><div class="config-k">Pacote</div><div id="cfgPack" class="config-v">-</div></div>
+          <div class="config-item"><div class="config-k">Intensidade</div><div id="cfgIntensity" class="config-v">-</div></div>
+          <div class="config-item"><div class="config-k">Atmosfera</div><div id="cfgAtmos" class="config-v">-</div></div>
+          <div class="config-item"><div class="config-k">Cronômetro</div><div id="cfgTimer" class="config-v">-</div></div>
+        </div>
+        <div style="margin-top:14px;">
+          <button id="readyBtn" class="btn btn-ready" onclick="toggleReady()">✅ Estou Pronto!</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="row-between" style="margin-bottom:8px;">
+          <h3 class="card-title" style="margin:0;">🛡️ Seu Perfil e Preferências</h3>
+          <span id="profileStatusBadge" class="badge badge-ok">Completo</span>
+        </div>
+        <p class="muted" style="margin-top:0;font-size:12px;">Apenas você controla suas preferências pessoais.</p>
+        <div class="row" style="gap:8px;margin-bottom:8px;">
+          <input id="editNameInput" type="text" maxlength="24" placeholder="Seu apelido" />
+          <select id="editGenderSelect" style="max-width:155px;">
+            <option value="Não informado">Não informado</option>
+            <option value="Feminino">Feminino</option>
+            <option value="Masculino">Masculino</option>
+            <option value="Outro">Outro</option>
+          </select>
+        </div>
+        <div id="editPrefGrid" class="pref-grid">
+          <button type="button" class="pref-btn" data-pref="🟪" onclick="selectEditPref('🟪')">🟪 Qualquer pessoa</button>
+          <button type="button" class="pref-btn" data-pref="🟦" onclick="selectEditPref('🟦')">🟦 Somente homens</button>
+          <button type="button" class="pref-btn" data-pref="🟥" onclick="selectEditPref('🟥')">🟥 Somente mulheres</button>
+          <button type="button" class="pref-btn" data-pref="⚪" onclick="selectEditPref('⚪')">⚪ Sem contato físico</button>
+        </div>
+        <div style="margin-top:10px;">
+          <button class="btn btn-wait btn-sm" onclick="saveProfile()">💾 Salvar Meu Perfil</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3 class="card-title">👥 Participantes na Sala (<span id="playersCount">0</span>)</h3>
+        <div id="playersList"></div>
+        <button class="btn btn-danger btn-sm" style="margin-top:8px;" onclick="leaveRoom()">Sair da Sala</button>
       </div>
     </div>
 
-    <!-- LIVE MATCH CARD (WHEN GAME IN PROGRESS) -->
-    <div id="gameCardBox" class="card glow hidden">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-        <span id="roundBadge" class="pill live">Rodada 1</span>
-        <span id="turnBadge" class="turn-banner">🎯 Aguardando sorteio...</span>
+    <!-- ===================== 2. DEDICATED LIVE GAME SCREEN ===================== -->
+    <div id="liveGameModeView" class="hidden">
+      <div class="live-topbar">
+        <div class="live-round-meta">
+          <span id="liveConnDot" class="live-dot-badge">● AO VIVO</span>
+          <span id="liveRoundTitle" class="live-round-label">Rodada 1</span>
+        </div>
+        <div class="row" style="gap:6px;">
+          <button type="button" class="icon-pill-btn" onclick="openSheet('roster')" aria-label="Participantes">
+            👥 <span id="livePlayersBadge">0</span>
+          </button>
+          <button type="button" class="icon-pill-btn" onclick="openSheet('profile')" aria-label="Perfil">
+            👤
+          </button>
+        </div>
       </div>
-      <div id="yourTurnNotice" class="hidden" style="margin-top:10px;font-size:13px;font-weight:900;color:var(--gold);">
-        ✨ É A SUA VEZ! Acompanhe o desafio abaixo:
+
+      <!-- LIVE TABLE PLAYERS STRIP -->
+      <div id="liveTableStrip" class="live-table-strip" aria-label="Participantes na mesa"></div>
+
+      <!-- HERO GAME CARD -->
+      <div id="liveHeroCard" class="live-hero-card">
+        <div id="liveTurnBadge" class="turn-pill">🎡 SORTEIO AO VIVO</div>
+        <div id="liveTargetBadge" class="target-pill hidden">🎯 Alvo: ...</div>
+
+        <!-- PHASE: SELECTING PLAYER -->
+        <div id="phaseSelectingBox" class="hidden" style="width:100%;">
+          <div style="font-size:46px;margin-bottom:10px;"><span class="wheel-spin">🎡</span></div>
+          <div style="font-size:20px;font-weight:900;margin-bottom:6px;">Girando a roleta na mesa...</div>
+          <div class="hero-subtext" style="margin:0 auto;">Aguarde o sorteio do próximo jogador. A rodada aparece aqui ao vivo!</div>
+        </div>
+
+        <!-- PHASE: CONTENT SELECTION (MY TURN) -->
+        <div id="phaseMyChoiceBox" class="hidden" style="width:100%;">
+          <div style="font-size:21px;font-weight:900;margin-bottom:6px;">Escolha no seu celular!</div>
+          <div class="hero-subtext" style="margin:0 auto 14px;">Sua escolha sincroniza instantaneamente com o Anfitrião e toda a sala.</div>
+          <div class="choice-actions-grid">
+            <button id="chooseTruthBtn" type="button" class="btn btn-truth" onclick="sendTurnAction('SELECT_TRUTH')">💭 VERDADE</button>
+            <button id="chooseDareBtn" type="button" class="btn btn-dare" onclick="sendTurnAction('SELECT_DARE')">⚡ DESAFIO</button>
+          </div>
+          <div style="margin-top:10px;">
+            <button id="chooseChaosBtn" type="button" class="btn btn-chaos btn-sm" onclick="sendTurnAction('SELECT_CHAOS')">🌪️ MODO CAOS</button>
+          </div>
+        </div>
+
+        <!-- PHASE: CONTENT SELECTION (OTHER PLAYER'S TURN) -->
+        <div id="phaseWaitingChoiceBox" class="hidden" style="width:100%;">
+          <div style="font-size:40px;margin-bottom:8px;">🃏</div>
+          <div id="waitingChoiceText" style="font-size:18px;font-weight:900;margin-bottom:6px;">Escolhendo carta...</div>
+          <div class="hero-subtext" style="margin:0 auto;">Mande reações ao vivo enquanto o jogador escolhe Verdade ou Desafio!</div>
+        </div>
+
+        <!-- PHASE: ACTIVE CARD (PRESENTATION / PLAYER_ACTION) -->
+        <div id="phaseActiveCardBox" class="hidden" style="width:100%; display:flex; flex-direction:column; align-items:center; gap:12px;">
+          <div id="liveChoiceTag" class="choice-tag">🔥 CARTA DA RODADA</div>
+          <div id="liveCardText" class="hero-prompt-box"></div>
+          <div id="liveTimerChip" class="timer-chip hidden">⏱️ 60s</div>
+
+          <!-- My turn: Accept card -->
+          <div id="myAcceptActionBox" class="hidden" style="width:100%;">
+            <button type="button" class="btn btn-primary" onclick="sendTurnAction('ACCEPT_CARD')">⚡ ACEITAR E EXECUTAR</button>
+          </div>
+
+          <!-- My turn: Complete / Forfeit -->
+          <div id="myExecuteActionsBox" class="hidden choice-actions-grid">
+            <button type="button" class="btn btn-ready" onclick="sendTurnAction('COMPLETE_TURN')">✅ CUMPRIDO</button>
+            <button type="button" class="btn btn-danger" onclick="sendTurnAction('FORFEIT_TURN')">🚫 RECUSAR</button>
+          </div>
+        </div>
       </div>
-      <div id="liveCardText" class="challenge-text">Aguardando o Anfitrião puxar a próxima carta...</div>
+
+      <!-- SECRET CARD (STRICTLY AUTHORIZED) -->
+      <div id="secretBox" class="card secret-card hidden">
+        <div style="font-size:12px;font-weight:900;color:var(--gold);letter-spacing:1px;">🤫 CARTA SECRETA PRIVADA</div>
+        <div id="secretTitle" style="font-size:18px;font-weight:900;margin:6px 0;"></div>
+        <div id="secretText" style="font-size:15px;line-height:1.45;margin-bottom:14px;"></div>
+        <div class="row">
+          <button class="btn btn-gold btn-sm" onclick="completeSecret()">✅ Cumprir Missão</button>
+          <button class="btn btn-wait btn-sm" onclick="revealSecret()">🔓 Revelar à Sala</button>
+        </div>
+      </div>
+
+      <!-- LIVE VOTING -->
+      <div id="votingBox" class="card hidden">
+        <h3 class="card-title">🗳️ Votação ao Vivo</h3>
+        <div id="voteQuestion" style="font-size:15px;font-weight:800;margin-bottom:10px;"></div>
+        <div id="voteOptions"></div>
+        <div id="voteStatus" class="muted"></div>
+      </div>
+
+      <!-- STICKY BOTTOM REACTION DOCK -->
+      <div class="live-reaction-dock" role="toolbar" aria-label="Reações ao vivo">
+        <button type="button" class="react-btn" onclick="sendReaction('🔥')" aria-label="Fogo">🔥</button>
+        <button type="button" class="react-btn" onclick="sendReaction('😂')" aria-label="Risada">😂</button>
+        <button type="button" class="react-btn" onclick="sendReaction('😱')" aria-label="Choque">😱</button>
+        <button type="button" class="react-btn" onclick="sendReaction('👏')" aria-label="Aplausos">👏</button>
+        <button type="button" class="react-btn" onclick="sendReaction('❤️')" aria-label="Coração">❤️</button>
+        <button type="button" class="react-btn" onclick="sendReaction('🍺')" aria-label="Brinde">🍺</button>
+        <button type="button" class="react-btn" onclick="sendReaction('🤫')" aria-label="Segredo">🤫</button>
+      </div>
     </div>
-
-    <!-- VOTING SESSION -->
-    <div id="votingBox" class="card glow hidden">
-      <h2>🗳️ Votação da Galera</h2>
-      <div id="voteQuestion" style="font-size:16px;font-weight:800;margin-bottom:12px;"></div>
-      <div id="voteOptions"></div>
-      <div id="voteResult" style="font-size:13px;font-weight:800;color:var(--gold);margin-top:6px;"></div>
-    </div>
-
-    <!-- LOBBY STATUS & READY TOGGLE -->
-    <div id="lobbyBox" class="card glow">
-      <div style="display:flex;justify-content:space-between;align-items:center;">
-        <h2 style="margin:0;">Sala <span id="roomPinLabel">#----</span></h2>
-        <span id="roomStateLabel" class="pill">Sala de Espera</span>
-      </div>
-
-      <div class="meta-grid">
-        <div class="meta-box"><div class="meta-label">Pack</div><div id="metaPack" class="meta-val">🎲 Clássico</div></div>
-        <div class="meta-box"><div class="meta-label">Intensidade</div><div id="metaIntensity" class="meta-val">⭐ Nível 3</div></div>
-        <div class="meta-box"><div class="meta-label">Atmosfera</div><div id="metaAtmos" class="meta-val">🎉 Festa</div></div>
-        <div class="meta-box"><div class="meta-label">Cronômetro</div><div id="metaTimer" class="meta-val">⏱️ 60s</div></div>
-      </div>
-
-      <div id="waitingHostNotice" class="hidden" style="margin-top:12px;padding:10px 12px;border-radius:12px;background:rgba(0,230,118,0.12);border:1px solid rgba(0,230,118,0.4);font-size:13px;font-weight:700;color:#B9FFD9;">
-        ⏳ Perfil confirmado! Aguardando o Anfitrião iniciar a partida...
-      </div>
-
-      <div id="profileIncompleteWarn" class="hidden" style="margin-top:12px;padding:10px 12px;border-radius:12px;background:rgba(255,179,0,0.14);border:1px solid rgba(255,179,0,0.45);font-size:12px;font-weight:700;color:#FFE299;">
-        ⚠️ Escolha sua preferência de interação abaixo antes de confirmar "Estou Pronto".
-      </div>
-
-      <div id="readyBtnWrap" style="margin-top:14px;">
-        <button id="readyBtn" class="btn btn-cyan" onclick="toggleReady()">Confirmar: ESTOU PRONTO ✅</button>
-      </div>
-    </div>
-
-    <!-- PERSONAL PROFILE & PREFERENCES (ONLY EDITABLE BY SELF) -->
-    <div class="card">
-      <h2>🛡️ Seu Perfil e Preferências (Somente Você)</h2>
-      <p class="sub">Somente você altera seus dados. Editar na sala de espera exige confirmar "Pronto" novamente; em jogo, vale na próxima carta.</p>
-      <label for="roomNameInput">Seu Apelido</label>
-      <input id="roomNameInput" type="text" maxlength="22" placeholder="Seu nome..." autocomplete="off" />
-      <label>Seu Avatar</label>
-      <div id="roomAvatarGrid" class="avatars"></div>
-      <label for="roomGenderSelect">Gênero</label>
-      <select id="roomGenderSelect">
-        <option value="Não informado">Prefiro não informar</option>
-        <option value="Feminino">Feminino</option>
-        <option value="Masculino">Masculino</option>
-        <option value="Outro">Outro</option>
-      </select>
-      <label for="roomPrefSelect">Interação Física (obrigatória)</label>
-      <select id="roomPrefSelect">
-        <option value="">Selecione sua preferência...</option>
-        <option value="⚪">⚪ Sem contato físico</option>
-        <option value="🟦">🟦 Apenas mulheres</option>
-        <option value="🟥">🟥 Apenas homens</option>
-        <option value="🟪">🟪 Qualquer participante</option>
-      </select>
-      <div style="margin-top:12px;">
-        <button id="saveProfileBtn" class="btn btn-ghost" onclick="updateMyProfile()">Salvar Meu Perfil</button>
-      </div>
-    </div>
-
-    <!-- LIVE REACTIONS -->
-    <div class="card">
-      <h2>⚡ Reações ao Vivo na Tela do Jogo</h2>
-      <div class="reactions-bar">
-        <button class="react-btn" onclick="sendReaction('🔥')">🔥</button>
-        <button class="react-btn" onclick="sendReaction('😂')">😂</button>
-        <button class="react-btn" onclick="sendReaction('😱')">😱</button>
-        <button class="react-btn" onclick="sendReaction('👏')">👏</button>
-        <button class="react-btn" onclick="sendReaction('❤️')">❤️</button>
-        <button class="react-btn" onclick="sendReaction('🍺')">🍺</button>
-        <button class="react-btn" onclick="sendReaction('🤫')">🤫</button>
-      </div>
-      <div id="reactionFeed" class="reaction-feed"></div>
-    </div>
-
-    <!-- PLAYERS LIST -->
-    <div class="card">
-      <h2>👥 Participantes (<span id="playerCount">0</span>)</h2>
-      <div id="playersList"></div>
-    </div>
-
-    <button class="btn btn-danger" onclick="leaveRoom()">Sair da Sala</button>
   </div>
 </div>
 
+<!-- INSTAGRAM-LIVE FLOATING REACTIONS LAYER -->
+<div id="floatingReactionsLayer" aria-hidden="true"></div>
+
+<!-- LIVE GAME MODAL SHEET (ROSTER / PROFILE) -->
+<div id="sheetBackdrop" class="modal-backdrop hidden" onclick="if(event.target===this) closeSheet()">
+  <div class="modal-sheet">
+    <div class="row-between" style="margin-bottom:12px;">
+      <h3 id="sheetTitle" class="card-title" style="margin:0;">Sala</h3>
+      <button type="button" class="icon-pill-btn" onclick="closeSheet()" aria-label="Fechar">✕</button>
+    </div>
+    <div id="sheetRosterBody" class="hidden">
+      <div id="sheetPlayersList"></div>
+      <button type="button" class="btn btn-danger btn-sm" style="margin-top:10px;" onclick="closeSheet(); leaveRoom();">Sair da Sala</button>
+    </div>
+    <div id="sheetProfileBody" class="hidden">
+      <p class="muted" style="margin-top:0;font-size:12px;">Atualize seu apelido ou preferência pessoal.</p>
+      <div class="row" style="gap:8px;margin-bottom:8px;">
+        <input id="sheetNameInput" type="text" maxlength="24" placeholder="Seu apelido" />
+        <select id="sheetGenderSelect" style="max-width:155px;">
+          <option value="Não informado">Não informado</option>
+          <option value="Feminino">Feminino</option>
+          <option value="Masculino">Masculino</option>
+          <option value="Outro">Outro</option>
+        </select>
+      </div>
+      <div id="sheetPrefGrid" class="pref-grid">
+        <button type="button" class="pref-btn" data-pref="🟪" onclick="selectSheetPref('🟪')">🟪 Qualquer pessoa</button>
+        <button type="button" class="pref-btn" data-pref="🟦" onclick="selectSheetPref('🟦')">🟦 Somente homens</button>
+        <button type="button" class="pref-btn" data-pref="🟥" onclick="selectSheetPref('🟥')">🟥 Somente mulheres</button>
+        <button type="button" class="pref-btn" data-pref="⚪" onclick="selectSheetPref('⚪')">⚪ Sem contato físico</button>
+      </div>
+      <div style="margin-top:12px;">
+        <button type="button" class="btn btn-primary btn-sm" onclick="saveProfileFromSheet()">💾 Salvar Perfil</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast hidden"></div>
+
 <script>
-const AVATARS = ['😎','🔥','👑','😈','💃','🕺','🥂','🎯','🦊','💖'];
-const MAX_CONSECUTIVE_FAILURES = 5;
-const FETCH_TIMEOUT_MS = 3500;
+const AVATARS = ['😎','🔥','😈','💖','🥂','👑','🦊','🎯','💃','🕺','⚡','🌶️'];
+const EXPLICIT_PREFS = ['🟪','🟦','🟥','⚪'];
+const POLL_INTERVAL_MS = 850;
+const REQUEST_TIMEOUT_MS = 4000;
+const MAX_CONSECUTIVE_FAILURES = 8;
 
 let selectedAvatar = AVATARS[0];
-// Session credentials stay strictly in ephemeral JS memory variables only
-let myDeviceId = '';
+let joinPhysicalPreference = '';
+let editPhysicalPreference = '';
+let deviceId = '';
 let mySessionToken = '';
-let myName = '';
-let myRoomPin = '';
-let myGender = 'Não informado';
-let myPhysicalPreference = '';
-
+let activeRoomPin = '';
+let activeRoomInstanceId = '';
+let myDisplayName = '';
 let pollTimer = null;
-let isFetchingState = false;
-let activeFetchController = null;
+let activePollController = null;
+let lastState = null;
+let currentSecretCardId = null;
 let consecutiveFailures = 0;
-let lastNudgeTs = 0;
-let activeSecretId = '';
+let profileHydrated = false;
+let isSendingTurnAction = false;
 
-let myRoomAvatar = AVATARS[0];
-let myProfileComplete = false;
-let roomProfileDirty = false;
+// Floating reactions deduplication state
+const seenReactionIds = new Set();
+let hasSeededInitialReactions = false;
+let localPendingEchoes = [];
 
-function buildAvatarGrid(containerId, getSelected, onSelect) {
-  const grid = document.getElementById(containerId);
-  if (!grid) return;
-  grid.innerHTML = '';
-  AVATARS.forEach((emo) => {
+(function init() {
+  const params = new URLSearchParams(window.location.search);
+  const pinParam = params.get('pin');
+  if (pinParam && /^\d{4}$/.test(pinParam)) {
+    document.getElementById('pinInput').value = pinParam;
+  }
+
+  const grid = document.getElementById('avatarGrid');
+  AVATARS.forEach((av) => {
     const b = document.createElement('button');
     b.type = 'button';
-    b.className = 'avatar-btn' + (emo === getSelected() ? ' selected' : '');
-    b.textContent = emo;
+    b.className = 'avatar-btn' + (av === selectedAvatar ? ' active' : '');
+    b.textContent = av;
     b.onclick = () => {
-      onSelect(emo);
-      grid.querySelectorAll('.avatar-btn').forEach(x => x.classList.remove('selected'));
-      b.classList.add('selected');
+      selectedAvatar = av;
+      document.querySelectorAll('.avatar-btn').forEach(x => x.classList.remove('active'));
+      b.classList.add('active');
     };
     grid.appendChild(b);
   });
+})();
+
+function selectJoinPref(pref) {
+  joinPhysicalPreference = pref;
+  document.querySelectorAll('#joinPrefGrid .pref-btn').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.pref === pref);
+  });
 }
 
-function init() {
-  const params = new URLSearchParams(window.location.search);
-  const urlPin = params.get('pin');
-  if (urlPin) document.getElementById('pinInput').value = urlPin.trim();
-
-  buildAvatarGrid('avatarGrid', () => selectedAvatar, (emo) => { selectedAvatar = emo; });
-  buildAvatarGrid('roomAvatarGrid', () => myRoomAvatar, (emo) => { myRoomAvatar = emo; roomProfileDirty = true; });
-  ['roomNameInput', 'roomGenderSelect', 'roomPrefSelect'].forEach(id => {
-    const el = document.getElementById(id);
-    if (el) el.addEventListener('input', () => { roomProfileDirty = true; });
-    if (el) el.addEventListener('change', () => { roomProfileDirty = true; });
+function selectEditPref(pref) {
+  editPhysicalPreference = pref;
+  document.querySelectorAll('#editPrefGrid .pref-btn').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.pref === pref);
   });
+  document.querySelectorAll('#sheetPrefGrid .pref-btn').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.pref === pref);
+  });
+}
+
+function selectSheetPref(pref) {
+  selectEditPref(pref);
 }
 
 function showToast(msg) {
   const el = document.getElementById('toast');
   el.textContent = msg;
-  el.style.display = 'block';
-  clearTimeout(el._t);
-  el._t = setTimeout(() => { el.style.display = 'none'; }, 3500);
+  el.classList.remove('hidden');
+  clearTimeout(window.__toastTimer);
+  window.__toastTimer = setTimeout(() => el.classList.add('hidden'), 2400);
 }
 
 function showJoinError(msg) {
   const el = document.getElementById('joinError');
+  if (!msg) { el.classList.add('hidden'); return; }
   el.textContent = msg;
-  el.style.display = 'block';
+  el.classList.remove('hidden');
 }
 
 function authHeaders() {
   const h = { 'Content-Type': 'application/json' };
-  if (mySessionToken) {
-    h['Authorization'] = 'Bearer ' + mySessionToken;
-  }
+  if (mySessionToken) h['Authorization'] = 'Bearer ' + mySessionToken;
   return h;
 }
 
-async function apiPost(path, body, requireAuth) {
-  if (requireAuth && !mySessionToken) {
-    throw new Error('Sessão encerrada ou expirada.');
+function setConnStatus(state, text) {
+  const pill = document.getElementById('connPill');
+  pill.className = 'pill' + (state === 'ok' ? '' : state === 'warn' ? ' warn' : ' offline');
+  pill.textContent = text;
+  const liveDot = document.getElementById('liveConnDot');
+  if (liveDot) {
+    liveDot.textContent = state === 'ok' ? '● AO VIVO' : state === 'warn' ? '● RECONECTANDO' : '● OFFLINE';
+    liveDot.style.color = state === 'ok' ? 'var(--green)' : state === 'warn' ? '#fbbf24' : '#ff6b8b';
   }
+}
+
+async function fetchWithTimeout(url, options) {
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   try {
-    const res = await fetch(path, {
-      method: 'POST',
-      headers: authHeaders(),
-      body: JSON.stringify(body),
-      signal: controller.signal
-    });
-    const data = await res.json().catch(() => ({}));
-    if (res.status === 410 || data.roomState === 'ENDED') {
-      terminateLocalSession('Sala encerrada pelo Anfitrião.');
-      throw new Error(data.error || 'Sala encerrada.');
-    }
-    if (res.status === 401 && requireAuth) {
-      terminateLocalSession('Sua sessão expirou ou foi desconectada.');
-      throw new Error(data.error || 'Sessão expirada.');
-    }
-    if (!res.ok) throw new Error(data.error || ('Erro HTTP ' + res.status));
-    return data;
+    return await fetch(url, Object.assign({}, options, { signal: controller.signal }));
   } finally {
     clearTimeout(timeoutId);
   }
 }
 
+async function apiPost(path, payload) {
+  if (!mySessionToken) {
+    return { ok: false, terminal: true };
+  }
+  const res = await fetchWithTimeout(path, {
+    method: 'POST',
+    headers: authHeaders(),
+    body: JSON.stringify(payload || {})
+  });
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 410 || data.roomState === 'ENDED') {
+    terminateLocalSession('A sala foi encerrada pelo Anfitrião.');
+    return { ok: false, terminal: true, data };
+  }
+  if (res.status === 401) {
+    terminateLocalSession('Sua sessão expirou ou foi removida pelo Anfitrião.');
+    return { ok: false, terminal: true, data };
+  }
+  return { ok: res.ok, data };
+}
+
 function stopPolling() {
-  if (pollTimer) {
+  if (pollTimer !== null) {
     clearInterval(pollTimer);
     pollTimer = null;
   }
-  if (activeFetchController) {
-    try { activeFetchController.abort(); } catch (e) {}
-    activeFetchController = null;
+  if (activePollController) {
+    try { activePollController.abort(); } catch (e) {}
+    activePollController = null;
   }
-  isFetchingState = false;
 }
 
 function wipePrivateUiState() {
-  activeSecretId = '';
-  document.getElementById('secretTitle').textContent = '';
-  document.getElementById('secretBody').textContent = '';
-  document.getElementById('secretCardBox').classList.add('hidden');
-  document.getElementById('liveCardText').textContent = '';
-  document.getElementById('gameCardBox').classList.add('hidden');
-  document.getElementById('voteOptions').innerHTML = '';
+  currentSecretCardId = null;
+  lastState = null;
+  profileHydrated = false;
+  hasSeededInitialReactions = false;
+  seenReactionIds.clear();
+  localPendingEchoes = [];
+  closeSheet();
+  document.getElementById('secretBox').classList.add('hidden');
+  document.getElementById('secretTitle').textContent = 'Missão Secreta';
+  document.getElementById('secretText').textContent = '';
   document.getElementById('votingBox').classList.add('hidden');
+  document.getElementById('voteOptions').innerHTML = '';
+  document.getElementById('liveCardText').textContent = '';
   document.getElementById('playersList').innerHTML = '';
-  document.getElementById('reactionFeed').innerHTML = '';
-  document.getElementById('countdownOverlay').style.display = 'none';
+  document.getElementById('sheetPlayersList').innerHTML = '';
+  const layer = document.getElementById('floatingReactionsLayer');
+  if (layer) layer.innerHTML = '';
+  document.getElementById('countdownBanner').classList.add('hidden');
+  document.getElementById('nudgeBanner').classList.add('hidden');
+  document.getElementById('unstableBanner').classList.add('hidden');
 }
 
 function terminateLocalSession(reason) {
   stopPolling();
+  deviceId = '';
   mySessionToken = '';
-  myDeviceId = '';
-  myRoomPin = '';
+  activeRoomPin = '';
+  activeRoomInstanceId = '';
   consecutiveFailures = 0;
   wipePrivateUiState();
-
-  const pill = document.getElementById('connPill');
-  pill.textContent = 'Desconectado';
-  pill.className = 'pill closed';
-
+  document.getElementById('globalHeader').classList.remove('hidden');
+  document.getElementById('liveGameModeView').classList.add('hidden');
+  document.getElementById('lobbyModeView').classList.remove('hidden');
   document.getElementById('roomView').classList.add('hidden');
   document.getElementById('joinView').classList.remove('hidden');
+  setConnStatus('offline', '● Desconectado');
   if (reason) {
     showJoinError(reason);
+    showToast(reason);
   }
 }
 
 async function joinRoom() {
-  const pin = document.getElementById('pinInput').value.trim();
-  const name = document.getElementById('nameInput').value.trim();
-  const gender = document.getElementById('genderSelect').value;
-  const physicalPreference = document.getElementById('prefSelect').value;
-  document.getElementById('joinError').style.display = 'none';
-
-  if (!pin || pin.length < 4) { showJoinError('Informe o PIN de 4 dígitos exibido na tela do Anfitrião.'); return; }
+  const pin = (document.getElementById('pinInput').value || '').trim();
+  const name = (document.getElementById('nameInput').value || '').trim();
+  const gender = document.getElementById('genderSelect').value || 'Não informado';
+  if (!/^\d{4}$/.test(pin)) { showJoinError('Digite um PIN válido de 4 dígitos.'); return; }
   if (!name) { showJoinError('Digite seu apelido para entrar na sala.'); return; }
+  if (!EXPLICIT_PREFS.includes(joinPhysicalPreference)) {
+    showJoinError('Escolha sua preferência de interação física para continuar.');
+    return;
+  }
 
+  showJoinError('');
   const btn = document.getElementById('joinBtn');
   btn.disabled = true;
   btn.textContent = 'Conectando...';
 
   try {
-    const data = await apiPost('/api/join', {
-      pin: pin,
-      name: name,
-      avatar: selectedAvatar,
-      gender: gender,
-      physicalPreference: physicalPreference
-    }, false);
-    myDeviceId = data.deviceId;
+    const res = await fetchWithTimeout('/api/join', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        pin,
+        name,
+        avatar: selectedAvatar,
+        gender,
+        physicalPreference: joinPhysicalPreference
+      })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) {
+      showJoinError(data.error || 'Não foi possível entrar na sala.');
+      return;
+    }
+    deviceId = data.deviceId;
     mySessionToken = data.sessionToken;
-    myName = name;
-    myRoomAvatar = selectedAvatar;
-    myRoomPin = data.roomCode || pin;
-    myGender = gender;
-    myPhysicalPreference = physicalPreference;
-    myProfileComplete = !!physicalPreference;
-    roomProfileDirty = false;
+    activeRoomPin = data.roomCode || pin;
+    activeRoomInstanceId = data.roomInstanceId || '';
+    myDisplayName = name;
     consecutiveFailures = 0;
-
-    document.getElementById('roomNameInput').value = myName;
-    document.getElementById('roomGenderSelect').value = myGender;
-    document.getElementById('roomPrefSelect').value = myPhysicalPreference;
-    buildAvatarGrid('roomAvatarGrid', () => myRoomAvatar, (emo) => { myRoomAvatar = emo; roomProfileDirty = true; });
-
-    enterRoomView();
-    showToast('✅ Conectado à sala #' + myRoomPin + '!');
+    profileHydrated = false;
+    hasSeededInitialReactions = false;
+    seenReactionIds.clear();
+    enterRoomUi();
+    startPolling();
+    showToast('Conectado à Sala #' + activeRoomPin + '!');
   } catch (e) {
-    showJoinError(e.message || 'Não foi possível conectar. Verifique o PIN e o Wi-Fi.');
+    showJoinError('Falha de rede. Confirme se está no mesmo Wi-Fi do Anfitrião.');
   } finally {
     btn.disabled = false;
     btn.textContent = 'Entrar na Sala 🚀';
   }
 }
 
-function enterRoomView() {
+function enterRoomUi() {
   document.getElementById('joinView').classList.add('hidden');
   document.getElementById('roomView').classList.remove('hidden');
+  setConnStatus('ok', '● Conectado');
+}
+
+function startPolling() {
   stopPolling();
   fetchState();
-  pollTimer = setInterval(fetchState, 1000);
+  pollTimer = setInterval(fetchState, POLL_INTERVAL_MS);
 }
 
 async function fetchState() {
-  if (!mySessionToken || isFetchingState) return;
-  isFetchingState = true;
+  if (!mySessionToken) {
+    stopPolling();
+    return;
+  }
+  if (activePollController) {
+    try { activePollController.abort(); } catch (e) {}
+  }
   const controller = new AbortController();
-  activeFetchController = controller;
-  const timeoutId = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  activePollController = controller;
+  const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
 
   try {
     const res = await fetch('/api/state', {
+      headers: authHeaders(),
       cache: 'no-store',
-      headers: { 'Authorization': 'Bearer ' + mySessionToken },
       signal: controller.signal
     });
-
     if (res.status === 410) {
       terminateLocalSession('A sala foi encerrada pelo Anfitrião.');
       return;
     }
     if (res.status === 401 || res.status === 403) {
-      terminateLocalSession('Sessão encerrada ou você foi removido da sala.');
+      terminateLocalSession('Sua sessão foi desconectada ou removida pelo Anfitrião.');
       return;
     }
     if (!res.ok) throw new Error('HTTP ' + res.status);
-
     const session = await res.json();
-    const recoveredFromInstability = consecutiveFailures > 0;
+    const recoveredFromInstability = consecutiveFailures >= 2;
     consecutiveFailures = 0;
+    document.getElementById('unstableBanner').classList.add('hidden');
+    setConnStatus('ok', '● Conectado');
 
-    if (!session || session.roomState === 'ENDED' || session.roomState === 'HOST_TIMEOUT') {
+    if (session.roomState === 'ENDED' || session.roomState === 'HOST_TIMEOUT') {
       terminateLocalSession('A sala foi encerrada pelo Anfitrião.');
       return;
     }
-
-    const devices = session.devices || [];
-    const me = devices.find(d => d.id === myDeviceId);
-    if (!me) {
-      terminateLocalSession('Você foi desconectado da sala.');
+    if (activeRoomInstanceId && session.roomInstanceId && session.roomInstanceId !== activeRoomInstanceId) {
+      terminateLocalSession('Esta sala foi reiniciada pelo Anfitrião.');
       return;
     }
-
-    const pill = document.getElementById('connPill');
-    pill.textContent = '● Conectado';
-    pill.className = 'pill live';
-    renderSession(session);
-    if (recoveredFromInstability && session.roomState !== 'GAME_IN_PROGRESS' && !me.isReady) {
-      showToast('🔄 Conexão restabelecida! Confirme "Estou Pronto" novamente.');
+    const me = session.myProfile || (session.devices || []).find(d => d.id === deviceId);
+    if (!me) {
+      terminateLocalSession('Você não está mais conectado a esta sala.');
+      return;
     }
+    if (recoveredFromInstability && session.roomState !== 'GAME_IN_PROGRESS' && !me.isReady) {
+      showToast('Conexão restabelecida. Confirme "Estou Pronto" novamente.');
+    }
+    lastState = session;
+    renderSession(session, me);
   } catch (e) {
     if (!mySessionToken) return;
     consecutiveFailures++;
-    const pill = document.getElementById('connPill');
     if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
-      terminateLocalSession('Conexão perdida com o Anfitrião. A sala foi encerrada ou o sinal caiu.');
+      terminateLocalSession('Conexão perdida com o Anfitrião. Entre novamente na sala.');
       return;
     }
-    pill.textContent = 'Conexão instável (' + consecutiveFailures + '/' + MAX_CONSECUTIVE_FAILURES + ')...';
-    pill.className = 'pill warn';
+    if (consecutiveFailures >= 2) {
+      document.getElementById('unstableBanner').classList.remove('hidden');
+      setConnStatus('warn', '● Reconectando...');
+    }
   } finally {
     clearTimeout(timeoutId);
-    if (activeFetchController === controller) {
-      activeFetchController = null;
+    if (activePollController === controller) {
+      activePollController = null;
     }
-    isFetchingState = false;
   }
 }
 
-function renderSession(s) {
-  if (!s || !s.roomCode) return;
-  document.getElementById('roomPinLabel').textContent = '#' + s.roomCode;
-
-  if (s.myProfile) {
-    myName = s.myProfile.name || myName;
-    myProfileComplete = !!s.myProfile.isProfileComplete;
-    if (!roomProfileDirty) {
-      document.getElementById('roomNameInput').value = s.myProfile.name || myName;
-      if (s.myProfile.avatarEmoji && s.myProfile.avatarEmoji !== myRoomAvatar) {
-        myRoomAvatar = s.myProfile.avatarEmoji;
-        buildAvatarGrid('roomAvatarGrid', () => myRoomAvatar, (emo) => { myRoomAvatar = emo; roomProfileDirty = true; });
-      }
-      if (s.myProfile.gender !== undefined) {
-        document.getElementById('roomGenderSelect').value = s.myProfile.gender || 'Não informado';
-      }
-      if (s.myProfile.physicalPreference !== undefined) {
-        document.getElementById('roomPrefSelect').value = s.myProfile.physicalPreference || '';
-      }
-    }
-  }
-
+function renderSession(s, me) {
   const snap = s.snapshot || {};
-  document.getElementById('metaPack').textContent = snap.selectedPack || '🎲 Clássico';
-  document.getElementById('metaIntensity').textContent = '⭐ Nível ' + (snap.intensityLevel || 3);
-  document.getElementById('metaAtmos').textContent = snap.atmosphereTheme || '🎉 Festa';
-  document.getElementById('metaTimer').textContent = (snap.timeLimitSeconds > 0 ? ('⏱️ ' + snap.timeLimitSeconds + 's') : '♾️ Livre');
-
-  const cd = snap.countdownSeconds || 0;
-  const cdEl = document.getElementById('countdownOverlay');
-  if (cd > 0) {
-    document.getElementById('countdownNum').textContent = cd;
-    cdEl.style.display = 'flex';
-  } else {
-    cdEl.style.display = 'none';
-  }
-
-  if (s.latestNudgeTimestamp && s.latestNudgeTimestamp > lastNudgeTs) {
-    if (lastNudgeTs !== 0 && (!s.latestNudgeDeviceId || s.latestNudgeDeviceId === myDeviceId)) {
-      showToast('🔔 O Anfitrião pediu para você confirmar PRONTO!');
-      if (navigator.vibrate) navigator.vibrate([120, 60, 120]);
-    }
-    lastNudgeTs = s.latestNudgeTimestamp;
-  }
-
   const inGame = s.roomState === 'GAME_IN_PROGRESS';
-  const readyToStart = s.roomState === 'READY_TO_START';
-  document.getElementById('roomStateLabel').textContent = inGame
-    ? 'Partida ao Vivo 🔥'
-    : (readyToStart ? 'Todos Prontos ✅' : 'Sala de Espera');
-  document.getElementById('readyBtnWrap').classList.toggle('hidden', inGame);
-  const gameBox = document.getElementById('gameCardBox');
-  gameBox.classList.toggle('hidden', !inGame);
 
-  if (inGame) {
-    document.getElementById('roundBadge').textContent = 'Rodada ' + (snap.currentRoundNumber || 1);
-    const turnName = s.currentTurnPlayerName || '';
-    const isMyTurn = turnName && myName && turnName.toLowerCase() === myName.toLowerCase();
-    document.getElementById('turnBadge').textContent = turnName ? ('🎯 Vez de ' + turnName) : '🎯 Aguardando sorteio...';
-    document.getElementById('yourTurnNotice').classList.toggle('hidden', !isMyTurn);
-    gameBox.classList.toggle('turn-you', !!isMyTurn);
-    document.getElementById('liveCardText').textContent =
-      (s.currentCardText && s.currentCardText.trim())
-        ? s.currentCardText
-        : 'Aguardando o Anfitrião sortear a próxima carta de Verdade ou Desafio...';
+  // Switch cleanly between Lobby Mode and Dedicated Live Game Mode
+  document.getElementById('globalHeader').classList.toggle('hidden', inGame);
+  document.getElementById('lobbyModeView').classList.toggle('hidden', inGame);
+  document.getElementById('liveGameModeView').classList.toggle('hidden', !inGame);
+
+  // Hydrate own profile fields once
+  if (!profileHydrated) {
+    document.getElementById('editNameInput').value = me.name || '';
+    document.getElementById('editGenderSelect').value = me.gender || 'Não informado';
+    document.getElementById('sheetNameInput').value = me.name || '';
+    document.getElementById('sheetGenderSelect').value = me.gender || 'Não informado';
+    selectEditPref(me.physicalPreference || '');
+    profileHydrated = true;
+  }
+
+  // Countdown Banner
+  const cd = snap.countdownSeconds || 0;
+  const cdBanner = document.getElementById('countdownBanner');
+  if (cd > 0 && !inGame) {
+    cdBanner.classList.remove('hidden');
+    document.getElementById('countdownNum').textContent = String(cd);
+  } else {
+    cdBanner.classList.add('hidden');
+  }
+
+  // Nudge Banner
+  const nudgeBanner = document.getElementById('nudgeBanner');
+  if (!inGame && s.latestNudgeTimestamp > 0 && (!s.latestNudgeDeviceId || s.latestNudgeDeviceId === deviceId) && !me.isReady) {
+    nudgeBanner.classList.remove('hidden');
+  } else {
+    nudgeBanner.classList.add('hidden');
   }
 
   const devices = s.devices || [];
-  document.getElementById('playerCount').textContent = devices.length;
-  const listEl = document.getElementById('playersList');
-  listEl.innerHTML = '';
-  let amReady = false;
-  devices.forEach(d => {
-    if (d.id === myDeviceId) {
-      amReady = !!d.isReady;
-      if (d.isProfileComplete !== undefined) myProfileComplete = !!d.isProfileComplete;
+  document.getElementById('playersCount').textContent = String(devices.length);
+  document.getElementById('livePlayersBadge').textContent = String(devices.length);
+
+  if (!inGame) {
+    renderLobbyMode(s, me, snap, devices);
+  } else {
+    renderLiveGameMode(s, me, snap, devices);
+  }
+
+  // Floating Reactions (Instagram-Live style, works in both Lobby & Live Game!)
+  processIncomingReactions(s.activeReactions || []);
+}
+
+function renderLobbyMode(s, me, snap, devices) {
+  document.getElementById('roomTitle').textContent = 'Sala #' + (s.roomCode || activeRoomPin);
+  document.getElementById('cfgPack').textContent = snap.selectedPack || '-';
+  document.getElementById('cfgIntensity').textContent = 'Nível ' + (snap.intensityLevel || 3);
+  document.getElementById('cfgAtmos').textContent = snap.atmosphereTheme || '-';
+  document.getElementById('cfgTimer').textContent = (snap.timeLimitSeconds || 0) > 0 ? (snap.timeLimitSeconds + 's') : 'Sem limite';
+
+  const stateBadge = document.getElementById('roomStateBadge');
+  if (s.roomState === 'READY_TO_START') {
+    stateBadge.className = 'badge badge-ok';
+    stateBadge.textContent = 'Todos Prontos';
+  } else {
+    stateBadge.className = 'badge badge-wait';
+    stateBadge.textContent = 'Aguardando';
+  }
+
+  const profBadge = document.getElementById('profileStatusBadge');
+  const isComplete = Boolean(me.isProfileComplete);
+  profBadge.className = isComplete ? 'badge badge-ok' : 'badge badge-warn';
+  profBadge.textContent = isComplete ? 'Completo' : 'Incompleto';
+
+  const readyBtn = document.getElementById('readyBtn');
+  if (me.isReady) {
+    readyBtn.className = 'btn btn-wait';
+    readyBtn.textContent = '🟢 Você está Pronto! (Toque para cancelar)';
+    readyBtn.disabled = false;
+  } else if (!isComplete) {
+    readyBtn.className = 'btn btn-wait';
+    readyBtn.textContent = '⚠️ Escolha sua preferência para ficar pronto';
+    readyBtn.disabled = true;
+  } else {
+    readyBtn.className = 'btn btn-ready';
+    readyBtn.textContent = '✅ Estou Pronto!';
+    readyBtn.disabled = false;
+  }
+
+  renderRosterInto(document.getElementById('playersList'), devices, false);
+}
+
+function renderLiveGameMode(s, me, snap, devices) {
+  const roundNum = snap.currentRoundNumber || 1;
+  document.getElementById('liveRoundTitle').textContent = 'Rodada ' + roundNum + ' · #' + (s.roomCode || activeRoomPin);
+
+  const phase = (s.currentTurnPhase || '').toUpperCase();
+  const cardText = (s.currentCardText || '').trim();
+  const turnName = (s.currentTurnPlayerName || '').trim();
+  const turnDevId = (s.currentTurnDeviceId || '').trim();
+  const isSpinningRoulette = phase === 'SELECTING_PLAYER' || (!turnName && !cardText);
+  const isMyTurn = !isSpinningRoulette && (
+    (turnDevId && turnDevId === deviceId) ||
+    (!turnDevId && turnName && me.name && turnName.toLowerCase() === me.name.toLowerCase())
+  );
+
+  // Render live table roster strip
+  const tableStrip = document.getElementById('liveTableStrip');
+  if (tableStrip) {
+    tableStrip.innerHTML = '';
+    devices.forEach(d => {
+      const chip = document.createElement('div');
+      const isTurn = !isSpinningRoulette && (
+        (turnDevId && d.id === turnDevId) ||
+        (!turnDevId && turnName && d.name && d.name.toLowerCase() === turnName.toLowerCase())
+      );
+      chip.className = 'table-chip' + (isTurn ? ' turn' : '') + (d.id === deviceId ? ' me' : '');
+      const av = document.createElement('span');
+      av.textContent = d.avatarEmoji || '😎';
+      const label = document.createElement('span');
+      label.textContent = (d.name || 'Jogador').split(' ')[0] + (isTurn ? ' 🎯' : '');
+      chip.appendChild(av);
+      chip.appendChild(label);
+      tableStrip.appendChild(chip);
+    });
+  }
+
+  const heroCard = document.getElementById('liveHeroCard');
+  heroCard.classList.toggle('my-turn', Boolean(isMyTurn));
+
+  const turnBadge = document.getElementById('liveTurnBadge');
+  turnBadge.className = isMyTurn ? 'turn-pill mine' : 'turn-pill';
+  turnBadge.textContent = isSpinningRoulette
+    ? '🎡 SORTEIO AO VIVO'
+    : (isMyTurn ? '✨ É A SUA VEZ!' : (turnName ? ('🎯 Vez de ' + turnName) : '🎡 Preparando rodada...'));
+
+  const targetBadge = document.getElementById('liveTargetBadge');
+  if (!isSpinningRoulette && s.currentTargetPlayerName) {
+    targetBadge.textContent = '🎯 Alvo da rodada: ' + s.currentTargetPlayerName;
+    targetBadge.classList.remove('hidden');
+  } else {
+    targetBadge.classList.add('hidden');
+  }
+
+  const choiceType = (s.currentTurnChoiceType || '').toLowerCase();
+
+  const phaseSelecting = document.getElementById('phaseSelectingBox');
+  const phaseMyChoice = document.getElementById('phaseMyChoiceBox');
+  const phaseWaitingChoice = document.getElementById('phaseWaitingChoiceBox');
+  const phaseActiveCard = document.getElementById('phaseActiveCardBox');
+
+  phaseSelecting.classList.add('hidden');
+  phaseMyChoice.classList.add('hidden');
+  phaseWaitingChoice.classList.add('hidden');
+  phaseActiveCard.classList.add('hidden');
+
+  if (phase === 'CONTENT_SELECTION' && isMyTurn) {
+    phaseMyChoice.classList.remove('hidden');
+    const truthBtn = document.getElementById('chooseTruthBtn');
+    const dareBtn = document.getElementById('chooseDareBtn');
+    const chaosBtn = document.getElementById('chooseChaosBtn');
+    truthBtn.disabled = Boolean(s.isTruthLockedForTurn) || isSendingTurnAction;
+    truthBtn.textContent = s.isTruthLockedForTurn ? '🔒 Verdade' : '💭 VERDADE';
+    dareBtn.disabled = Boolean(s.isDareLockedForTurn) || isSendingTurnAction;
+    dareBtn.textContent = s.isDareLockedForTurn ? '🔒 Desafio' : '⚡ DESAFIO';
+    const chaosRem = typeof s.chaosRemainingForTurn === 'number' ? s.chaosRemainingForTurn : 2;
+    chaosBtn.classList.toggle('hidden', chaosRem <= 0);
+    chaosBtn.disabled = isSendingTurnAction;
+    chaosBtn.textContent = '🌪️ MODO CAOS (' + chaosRem + ' restante' + (chaosRem > 1 ? 's' : '') + ')';
+  } else if (cardText) {
+    phaseActiveCard.classList.remove('hidden');
+    const tagEl = document.getElementById('liveChoiceTag');
+    if (choiceType === 'dare') {
+      tagEl.className = 'choice-tag dare';
+      tagEl.textContent = '⚡ DESAFIO';
+    } else if (choiceType === 'chaos') {
+      tagEl.className = 'choice-tag chaos';
+      tagEl.textContent = '🌪️ MODO CAOS';
+    } else if (choiceType === 'truth') {
+      tagEl.className = 'choice-tag';
+      tagEl.textContent = '💭 VERDADE';
+    } else {
+      tagEl.className = 'choice-tag';
+      tagEl.textContent = '🔥 CARTA DA RODADA';
     }
+    document.getElementById('liveCardText').textContent = cardText;
+
+    const timerChip = document.getElementById('liveTimerChip');
+    if ((snap.timeLimitSeconds || 0) > 0) {
+      timerChip.textContent = '⏱️ Tempo: ' + snap.timeLimitSeconds + 's';
+      timerChip.classList.remove('hidden');
+    } else {
+      timerChip.classList.add('hidden');
+    }
+
+    document.getElementById('myAcceptActionBox').classList.toggle('hidden', !(isMyTurn && phase === 'CONTENT_PRESENTATION'));
+    document.getElementById('myExecuteActionsBox').classList.toggle('hidden', !(isMyTurn && phase === 'PLAYER_ACTION'));
+  } else if (phase === 'CONTENT_SELECTION') {
+    phaseWaitingChoice.classList.remove('hidden');
+    document.getElementById('waitingChoiceText').textContent = (turnName || 'O jogador') + ' está escolhendo...';
+  } else {
+    phaseSelecting.classList.remove('hidden');
+  }
+
+  // Secret Card (strictly authorized)
+  const secret = s.secretPayload;
+  const secretBox = document.getElementById('secretBox');
+  if (secret && !secret.isCompleted && (secret.targetPlayerId === deviceId || secret.isRevealed)) {
+    currentSecretCardId = secret.cardId;
+    secretBox.classList.remove('hidden');
+    document.getElementById('secretTitle').textContent = secret.title || 'Missão Secreta';
+    document.getElementById('secretText').textContent = secret.challengeText || '';
+  } else {
+    currentSecretCardId = null;
+    secretBox.classList.add('hidden');
+  }
+
+  // Live Voting
+  const voting = s.activeVotingSession;
+  const votingBox = document.getElementById('votingBox');
+  if (voting) {
+    votingBox.classList.remove('hidden');
+    document.getElementById('voteQuestion').textContent = voting.question || '';
+    const optsEl = document.getElementById('voteOptions');
+    optsEl.innerHTML = '';
+    const myVote = voting.myVote || (voting.votes && voting.votes[deviceId]) || '';
+    const tally = voting.optionTally || {};
+    (voting.options || []).forEach(opt => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'vote-opt' + (myVote === opt ? ' selected' : '');
+      const left = document.createElement('span');
+      left.textContent = opt;
+      const right = document.createElement('span');
+      if (voting.isClosed) {
+        right.textContent = (tally[opt] || 0) + ' voto(s)';
+      } else {
+        right.textContent = myVote === opt ? '✓ Seu voto' : 'Votar';
+      }
+      btn.appendChild(left);
+      btn.appendChild(right);
+      if (!voting.isClosed) btn.onclick = () => castVote(opt);
+      optsEl.appendChild(btn);
+    });
+    document.getElementById('voteStatus').textContent = voting.isClosed
+      ? ('🏆 Resultado: ' + (voting.winningOption || 'Empate') + ' (' + (voting.totalVotes || 0) + ' votos)')
+      : (myVote ? 'Voto registrado! Aguardando encerramento.' : 'Toque em uma opção para votar.');
+  } else {
+    votingBox.classList.add('hidden');
+  }
+
+  // Keep modal roster updated if open
+  if (!document.getElementById('sheetRosterBody').classList.contains('hidden')) {
+    renderRosterInto(document.getElementById('sheetPlayersList'), devices, true);
+  }
+}
+
+function renderRosterInto(container, devices, compact) {
+  container.innerHTML = '';
+  devices.forEach(d => {
     const row = document.createElement('div');
     row.className = 'player-row';
 
     const left = document.createElement('div');
     left.className = 'player-left';
-    const isMe = d.id === myDeviceId;
-    left.textContent = (d.avatarEmoji || '😃') + ' ' + d.name + (isMe ? ' (Você)' : '');
+    const av = document.createElement('div');
+    av.className = 'player-av';
+    av.textContent = d.avatarEmoji || '👤';
+    const info = document.createElement('div');
+    const nameEl = document.createElement('div');
+    nameEl.className = 'player-name';
+    nameEl.textContent = (d.name || 'Jogador') + (d.id === deviceId ? ' (Você)' : '');
+    const roleEl = document.createElement('div');
+    roleEl.className = 'player-role';
+    roleEl.textContent = d.role === 'HOST' ? '👑 Anfitrião' : (d.role === 'TV_DISPLAY' ? '📺 TV' : '📱 Convidado');
+    info.appendChild(nameEl);
+    info.appendChild(roleEl);
+    left.appendChild(av);
+    left.appendChild(info);
 
-    const right = document.createElement('div');
-    if (d.role === 'HOST' || d.role === 'TV_DISPLAY') {
-      right.className = 'badge-host';
-      right.textContent = '👑 ANFITRIÃO';
-    } else if (d.connectionStatus === 'RECONNECTING') {
-      right.className = 'badge-wait';
-      right.textContent = '🟠 RECONECTANDO';
-    } else if (d.isProfileComplete === false) {
-      right.className = 'badge-wait';
-      right.textContent = '⚠️ PERFIL INCOMPLETO';
-    } else if (d.isReady) {
-      right.className = 'badge-ready';
-      right.textContent = '🟢 PRONTO';
+    const badge = document.createElement('div');
+    if (d.connectionStatus === 'RECONNECTING') {
+      badge.className = 'badge badge-warn';
+      badge.textContent = '🟠 Reconectando';
+    } else if (d.connectionStatus === 'DISCONNECTED') {
+      badge.className = 'badge badge-warn';
+      badge.textContent = '🔴 Offline';
+    } else if (compact) {
+      badge.className = 'badge badge-ok';
+      badge.textContent = '🟢 Online';
+    } else if (d.role === 'HOST' || d.isReady) {
+      badge.className = 'badge badge-ok';
+      badge.textContent = '🟢 Pronto';
     } else {
-      right.className = 'badge-wait';
-      right.textContent = '🟡 AGUARDANDO';
+      badge.className = 'badge badge-wait';
+      badge.textContent = '⏳ Aguardando';
     }
+
     row.appendChild(left);
-    row.appendChild(right);
-    listEl.appendChild(row);
+    row.appendChild(badge);
+    container.appendChild(row);
   });
+}
 
-  document.getElementById('profileIncompleteWarn').classList.toggle('hidden', inGame || myProfileComplete);
-  document.getElementById('waitingHostNotice').classList.toggle('hidden', inGame || !amReady);
+function processIncomingReactions(reactions) {
+  const now = Date.now();
+  localPendingEchoes = localPendingEchoes.filter(e => now - e.ts < 4000);
 
-  const readyBtn = document.getElementById('readyBtn');
-  if (amReady) {
-    readyBtn.disabled = false;
-    readyBtn.className = 'btn btn-green';
-    readyBtn.textContent = '🟢 ESTOU PRONTO! (Toque para cancelar)';
-  } else if (!myProfileComplete) {
-    readyBtn.disabled = true;
-    readyBtn.className = 'btn btn-ghost';
-    readyBtn.textContent = '⚠️ Complete sua preferência para confirmar';
-  } else {
-    readyBtn.disabled = false;
-    readyBtn.className = 'btn btn-cyan';
-    readyBtn.textContent = 'Confirmar: ESTOU PRONTO ✅';
+  if (!hasSeededInitialReactions) {
+    reactions.forEach(r => { if (r && r.id) seenReactionIds.add(String(r.id)); });
+    hasSeededInitialReactions = true;
+    return;
   }
 
-  const feed = document.getElementById('reactionFeed');
-  feed.innerHTML = '';
-  (s.activeReactions || []).slice(0, 6).forEach(r => {
-    const chip = document.createElement('span');
-    chip.className = 'reaction-chip';
-    chip.textContent = r.senderName + ' ' + r.emoji;
-    feed.appendChild(chip);
+  const ordered = reactions.slice().reverse();
+  ordered.forEach(r => {
+    if (!r || !r.id) return;
+    const rid = String(r.id);
+    if (seenReactionIds.has(rid)) return;
+    seenReactionIds.add(rid);
+
+    const echoIdx = localPendingEchoes.findIndex(e => e.emoji === r.emoji && (now - e.ts) < 3500);
+    if (echoIdx >= 0) {
+      localPendingEchoes.splice(echoIdx, 1);
+      return;
+    }
+    spawnFloatingReaction(r.emoji || '🔥', r.senderName || 'Jogador');
   });
+}
 
-  // Voting session (respects server-side hidden open votes)
-  const vBox = document.getElementById('votingBox');
-  const vs = s.activeVotingSession;
-  if (vs && vs.question) {
-    vBox.classList.remove('hidden');
-    document.getElementById('voteQuestion').textContent = vs.question;
-    const optsEl = document.getElementById('voteOptions');
-    optsEl.innerHTML = '';
-    const myVote = vs.myVote || ((vs.votes || {})[myDeviceId] || '');
-    const tally = vs.isClosed ? (vs.optionTally || {}) : {};
+function spawnFloatingReaction(emoji, senderName) {
+  const layer = document.getElementById('floatingReactionsLayer');
+  if (!layer) return;
 
-    (vs.options || []).forEach(opt => {
-      const b = document.createElement('button');
-      b.className = 'vote-opt' + (myVote === opt ? ' chosen' : '');
-      b.disabled = !!vs.isClosed;
-      const lbl = document.createElement('span');
-      lbl.textContent = opt;
-      const cnt = document.createElement('span');
-      cnt.textContent = vs.isClosed ? ((tally[opt] || 0) + ' voto(s)') : (myVote === opt ? 'Seu voto' : '');
-      cnt.style.fontSize = '12px';
-      cnt.style.color = '#00E5FF';
-      b.appendChild(lbl);
-      b.appendChild(cnt);
-      b.onclick = () => castVote(opt);
-      optsEl.appendChild(b);
-    });
-    document.getElementById('voteResult').textContent = vs.isClosed && vs.winningOption
-      ? ('🏆 Vencedor: ' + vs.winningOption)
-      : (myVote ? ('✅ Seu voto: ' + myVote + ' • ' + (vs.totalVotes || 1) + ' voto(s) no total') : 'Toque em uma opção para votar');
+  const bubble = document.createElement('div');
+  bubble.className = 'float-reaction';
+  const rightOffset = 14 + Math.floor(Math.random() * 58);
+  const sway1 = (Math.random() * 28 - 14).toFixed(1) + 'px';
+  const sway2 = (Math.random() * 36 - 18).toFixed(1) + 'px';
+  const sway3 = (Math.random() * 30 - 15).toFixed(1) + 'px';
+  bubble.style.right = rightOffset + 'px';
+  bubble.style.setProperty('--sway1', sway1);
+  bubble.style.setProperty('--sway2', sway2);
+  bubble.style.setProperty('--sway3', sway3);
+
+  const emEl = document.createElement('span');
+  emEl.className = 'fr-emoji';
+  emEl.textContent = emoji;
+  const nmEl = document.createElement('span');
+  nmEl.className = 'fr-name';
+  nmEl.textContent = senderName;
+
+  bubble.appendChild(emEl);
+  bubble.appendChild(nmEl);
+  layer.appendChild(bubble);
+
+  const cleanup = () => {
+    if (bubble.parentNode) bubble.parentNode.removeChild(bubble);
+  };
+  bubble.addEventListener('animationend', cleanup, { once: true });
+  setTimeout(cleanup, 2900);
+}
+
+function openSheet(mode) {
+  const backdrop = document.getElementById('sheetBackdrop');
+  const title = document.getElementById('sheetTitle');
+  const roster = document.getElementById('sheetRosterBody');
+  const profile = document.getElementById('sheetProfileBody');
+  roster.classList.add('hidden');
+  profile.classList.add('hidden');
+  if (mode === 'roster') {
+    title.textContent = '👥 Participantes da Sala';
+    roster.classList.remove('hidden');
+    if (lastState) renderRosterInto(document.getElementById('sheetPlayersList'), lastState.devices || [], true);
   } else {
-    vBox.classList.add('hidden');
+    title.textContent = '🛡️ Meu Perfil';
+    profile.classList.remove('hidden');
   }
+  backdrop.classList.remove('hidden');
+}
 
-  // Secret card: already filtered server-side for the authenticated viewer
-  const secretBox = document.getElementById('secretCardBox');
-  const sp = s.secretPayload;
-  if (sp && !sp.isCompleted && (sp.targetPlayerId === myDeviceId || sp.isRevealed)) {
-    activeSecretId = sp.cardId;
-    document.getElementById('secretTitle').textContent = sp.title || 'Missão Secreta';
-    document.getElementById('secretBody').textContent = sp.challengeText || '';
-    secretBox.classList.remove('hidden');
-  } else {
-    activeSecretId = '';
-    secretBox.classList.add('hidden');
-  }
+function closeSheet() {
+  document.getElementById('sheetBackdrop').classList.add('hidden');
 }
 
 async function toggleReady() {
-  try {
-    await apiPost('/api/ready', {}, true);
-    fetchState();
-  } catch (e) { showToast(e.message || 'Erro ao atualizar status.'); }
+  const result = await apiPost('/api/ready', {});
+  if (result.terminal) return;
+  if (!result.ok) {
+    showToast((result.data && result.data.error) || 'Complete seu perfil antes de confirmar.');
+  }
+  fetchState();
 }
 
-async function updateMyProfile() {
-  const name = (document.getElementById('roomNameInput').value || '').trim();
-  const gender = document.getElementById('roomGenderSelect').value;
-  const physicalPreference = document.getElementById('roomPrefSelect').value;
-  if (!name) {
-    showToast('Digite um apelido válido.');
+async function saveProfile() {
+  const name = (document.getElementById('editNameInput').value || '').trim();
+  const gender = document.getElementById('editGenderSelect').value || 'Não informado';
+  if (!name) { showToast('Informe um apelido válido.'); return; }
+  if (!EXPLICIT_PREFS.includes(editPhysicalPreference)) {
+    showToast('Selecione sua preferência de interação física.');
     return;
   }
-  try {
-    await apiPost('/api/profile', {
-      name: name,
-      avatar: myRoomAvatar,
-      gender: gender,
-      physicalPreference: physicalPreference
-    }, true);
-    myName = name;
-    myGender = gender;
-    myPhysicalPreference = physicalPreference;
-    myProfileComplete = !!physicalPreference;
-    roomProfileDirty = false;
-    showToast('🛡️ Perfil atualizado! Confirme "Estou Pronto" quando finalizar.');
+  const result = await apiPost('/api/profile', {
+    name,
+    gender,
+    physicalPreference: editPhysicalPreference
+  });
+  if (result.terminal) return;
+  if (result.ok) {
+    myDisplayName = name;
+    document.getElementById('sheetNameInput').value = name;
+    document.getElementById('sheetGenderSelect').value = gender;
+    showToast('Perfil atualizado!');
     fetchState();
-  } catch (e) { showToast(e.message || 'Não foi possível atualizar seu perfil.'); }
+  } else {
+    showToast((result.data && result.data.error) || 'Erro ao atualizar perfil.');
+  }
+}
+
+async function saveProfileFromSheet() {
+  document.getElementById('editNameInput').value = document.getElementById('sheetNameInput').value;
+  document.getElementById('editGenderSelect').value = document.getElementById('sheetGenderSelect').value;
+  await saveProfile();
+  closeSheet();
+}
+
+async function sendTurnAction(action) {
+  if (isSendingTurnAction) return;
+  isSendingTurnAction = true;
+  try {
+    const result = await apiPost('/api/turn-action', { action });
+    if (result.terminal) return;
+    if (!result.ok) {
+      showToast((result.data && result.data.error) || 'Não foi possível enviar sua escolha.');
+    }
+    await fetchState();
+  } finally {
+    isSendingTurnAction = false;
+  }
 }
 
 async function sendReaction(emoji) {
-  try {
-    await apiPost('/api/reaction', { emoji: emoji }, true);
-    showToast('Reação enviada ' + emoji);
-    fetchState();
-  } catch (e) { showToast('Sem conexão com o Anfitrião.'); }
+  const myName = (lastState && lastState.myProfile && lastState.myProfile.name)
+    || myDisplayName
+    || 'Você';
+  localPendingEchoes.push({ emoji, ts: Date.now() });
+  spawnFloatingReaction(emoji, myName);
+  const result = await apiPost('/api/reaction', { emoji });
+  if (result.terminal) return;
 }
 
-async function castVote(opt) {
-  try {
-    await apiPost('/api/vote', { chosenOption: opt }, true);
-    showToast('🗳️ Voto registrado!');
+async function castVote(chosenOption) {
+  const result = await apiPost('/api/vote', { chosenOption });
+  if (result.terminal) return;
+  if (result.ok) {
+    showToast('Voto enviado!');
     fetchState();
-  } catch (e) { showToast('Erro ao votar.'); }
+  }
 }
 
 async function completeSecret() {
-  if (!activeSecretId) return;
-  try {
-    await apiPost('/api/secret/complete', { cardId: activeSecretId }, true);
-    showToast('✅ Missão secreta concluída!');
+  if (!currentSecretCardId) return;
+  const result = await apiPost('/api/secret/complete', { cardId: currentSecretCardId });
+  if (result.terminal) return;
+  if (result.ok) {
+    showToast('Missão secreta concluída! 🤫');
     fetchState();
-  } catch (e) { showToast('Operação não autorizada.'); }
+  }
 }
 
 async function revealSecret() {
-  if (!activeSecretId) return;
-  try {
-    await apiPost('/api/secret/reveal', { cardId: activeSecretId }, true);
-    showToast('📢 Carta secreta revelada para a sala!');
+  if (!currentSecretCardId) return;
+  const result = await apiPost('/api/secret/reveal', { cardId: currentSecretCardId });
+  if (result.terminal) return;
+  if (result.ok) {
+    showToast('Carta secreta revelada à sala!');
     fetchState();
-  } catch (e) { showToast('Operação não autorizada.'); }
+  }
 }
 
 async function leaveRoom() {
-  try { await apiPost('/api/leave', {}, true); } catch (e) {}
-  terminateLocalSession('');
+  try { await apiPost('/api/leave', {}); } catch (e) {}
+  terminateLocalSession('Você saiu da sala.');
 }
-
-init();
 </script>
 </body>
 </html>
-""".trimIndent()
+        """.trimIndent()
     }
 }

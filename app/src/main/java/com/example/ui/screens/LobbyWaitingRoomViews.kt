@@ -4,6 +4,7 @@ import android.content.Intent
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -14,12 +15,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -63,8 +66,9 @@ internal fun HostWaitingLobbyView(
     val webGuestUrl = remember(roomSession.roomCode) {
         LocalRoomSyncEngine.getWebGuestUrl().ifBlank { "http://127.0.0.1:8889/?pin=${roomSession.roomCode}" }
     }
-    val qrPayload = remember(roomSession.roomCode) {
-        LocalRoomSyncEngine.getHostRoomQrPayload().ifBlank { webGuestUrl }
+    // Universal HTTP URL works with Android Camera, iPhone Safari Camera, AND in-app QR Scanner (parses IP, tcpPort, PIN)
+    val qrPayload = remember(roomSession.roomCode, webGuestUrl) {
+        webGuestUrl.ifBlank { LocalRoomSyncEngine.getHostRoomQrPayload() }
     }
 
     var pendingKickDevice by remember { mutableStateOf<ConnectedDevice?>(null) }
@@ -80,19 +84,28 @@ internal fun HostWaitingLobbyView(
             .testTag("host_waiting_room_view"),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // 1. Room PIN, QR Code & Invite Actions
+        // 1. Room PIN, QR Code & Invite Actions (App-like party invite pass)
         Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = VDColorPalette.DarkSlate,
-            border = BorderStroke(1.dp, VDColorPalette.NeonPurple.copy(alpha = 0.4f)),
+            shape = RoundedCornerShape(24.dp),
+            color = Color(0xFF17112B),
+            border = BorderStroke(1.2.dp, VDColorPalette.NeonPurpleGlow.copy(alpha = 0.45f)),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(16.dp),
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                VDColorPalette.NeonPurple.copy(alpha = 0.18f),
+                                Color(0xFF151026),
+                                Color(0xFF100C1E)
+                            )
+                        )
+                    )
+                    .padding(18.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -101,15 +114,16 @@ internal fun HostWaitingLobbyView(
                 ) {
                     Column {
                         Text(
-                            text = "SALA LOCAL ATIVA (WI-FI)",
+                            text = "CONVITE DA MESA · MESMO WI-FI",
                             color = VDColorPalette.NeonPurpleGlow,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.ExtraBold
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Black,
+                            letterSpacing = 1.sp
                         )
                         Text(
                             text = "PIN #${roomSession.roomCode}",
                             color = VDColorPalette.IceWhite,
-                            fontSize = 26.sp,
+                            fontSize = 28.sp,
                             fontWeight = FontWeight.Black,
                             modifier = Modifier.testTag("host_room_pin_text")
                         )
@@ -120,14 +134,18 @@ internal fun HostWaitingLobbyView(
                             VDColorPalette.SuccessGreen.copy(alpha = 0.2f)
                         } else {
                             VDColorPalette.GoldYellow.copy(alpha = 0.16f)
-                        }
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (validationResult.canStart) VDColorPalette.SuccessGreen.copy(alpha = 0.5f) else VDColorPalette.GoldYellow.copy(alpha = 0.45f)
+                        )
                     ) {
                         Text(
-                            text = if (validationResult.canStart) "Pronto para iniciar" else "Aguardando",
+                            text = if (validationResult.canStart) "● Pronto" else "● Aguardando",
                             color = if (validationResult.canStart) VDColorPalette.SuccessGreen else VDColorPalette.GoldYellowBright,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
                         )
                     }
                 }
@@ -135,62 +153,25 @@ internal fun HostWaitingLobbyView(
                 LocalRoomQRCodeView(
                     roomCode = qrPayload,
                     modifier = Modifier
-                        .size(164.dp)
+                        .size(204.dp)
                         .testTag("host_room_qr_code"),
                     accentColor = VDColorPalette.NeonPurpleGlow
                 )
 
                 Text(
-                    text = "Convidados na mesma rede Wi-Fi podem escanear o QR Code ou abrir o link no navegador (iPhone/Android):",
-                    color = VDColorPalette.SoftTextSlate,
-                    fontSize = 11.sp
+                    text = "Aponte a câmera do celular ou envie o convite para jogar cada um no seu aparelho.",
+                    color = VDColorPalette.IceWhiteSecondary,
+                    fontSize = 12.sp,
+                    textAlign = TextAlign.Center
                 )
-
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = VDColorPalette.CarbonBlackSecondary,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = webGuestUrl,
-                        color = VDColorPalette.IceWhiteSecondary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .padding(horizontal = 12.dp, vertical = 10.dp)
-                            .testTag("host_web_guest_url")
-                    )
-                }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    OutlinedButton(
+                    Button(
                         onClick = {
-                            if (onCopyLink != null) {
-                                onCopyLink(webGuestUrl)
-                            } else {
-                                clipboardManager.setText(AnnotatedString(webGuestUrl))
-                                Toast.makeText(context, "Link copiado!", Toast.LENGTH_SHORT).show()
-                            }
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .testTag("host_copy_link_button")
-                    ) {
-                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Copiar Link", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    }
-
-                    OutlinedButton(
-                        onClick = {
-                            val shareText = "Entre na minha sala de Verdade ou Desafio (mesmo Wi-Fi)!\nPIN: ${roomSession.roomCode}\nLink: $webGuestUrl"
+                            val shareText = "🔥 Verdade ou Desafio — Entre na minha sala (mesmo Wi-Fi)!\nPIN: ${roomSession.roomCode}\nAcesso rápido: $webGuestUrl"
                             if (onShareInvite != null) {
                                 onShareInvite(shareText)
                             } else {
@@ -203,15 +184,74 @@ internal fun HostWaitingLobbyView(
                                 }
                             }
                         },
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = VDColorPalette.NeonPurple,
+                            contentColor = Color.White
+                        ),
                         modifier = Modifier
-                            .weight(1f)
+                            .weight(1.2f)
                             .heightIn(min = 48.dp)
                             .testTag("host_share_invite_button")
                     ) {
                         Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Compartilhar", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text("Convidar", fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            if (onCopyLink != null) {
+                                onCopyLink(webGuestUrl)
+                            } else {
+                                clipboardManager.setText(AnnotatedString(webGuestUrl))
+                                Toast.makeText(context, "Link de acesso copiado!", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("host_copy_link_button")
+                    ) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Copiar Link", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+
+                // Subtle local Wi-Fi address chip (kept unobtrusive so the UI feels like a native app)
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color.Black.copy(alpha = 0.28f),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.06f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Wifi,
+                            contentDescription = null,
+                            tint = VDColorPalette.SoftTextSlate,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = webGuestUrl,
+                            color = VDColorPalette.SoftTextSlate,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("host_web_guest_url")
+                        )
                     }
                 }
             }
@@ -731,78 +771,113 @@ internal fun GuestWaitingLobbyView(
 
         val isProfileComplete = myDevice.isProfileComplete()
 
-        // 1. Room Header & Waiting Host Status
+        // 1. Room Lounge Hero Header (App-native polish)
         Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = VDColorPalette.DarkSlate,
-            border = BorderStroke(1.dp, VDColorPalette.NeonPurple.copy(alpha = 0.4f)),
+            shape = RoundedCornerShape(24.dp),
+            color = Color(0xFF17112B),
+            border = BorderStroke(
+                1.3.dp,
+                if (myDevice.isReady) VDColorPalette.SuccessGreen.copy(alpha = 0.55f) else VDColorPalette.NeonPurpleGlow.copy(alpha = 0.55f)
+            ),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                (if (myDevice.isReady) VDColorPalette.SuccessGreen else VDColorPalette.NeonPurple).copy(alpha = 0.16f),
+                                Color(0xFF151027),
+                                Color(0xFF100C1E)
+                            )
+                        )
+                    )
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.Top
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
-                            text = "SALA CONECTADA #${roomSession.roomCode}",
+                            text = "SALA CONECTADA · #${roomSession.roomCode}",
                             color = VDColorPalette.NeonPurpleGlow,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.ExtraBold
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Black,
+                            letterSpacing = 1.sp
                         )
                         Text(
                             text = if (myDevice.isReady) {
-                                "Aguardando o Anfitrião iniciar"
+                                "Tudo pronto! Aguardando o Anfitrião"
                             } else if (!isProfileComplete) {
-                                "Complete seu perfil para confirmar"
+                                "Complete seu perfil para jogar"
                             } else {
                                 "Confirme quando estiver pronto"
                             },
                             color = VDColorPalette.IceWhite,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold
+                            fontSize = 18.sp,
+                            lineHeight = 23.sp,
+                            fontWeight = FontWeight.Black
                         )
                     }
+                    Spacer(modifier = Modifier.width(8.dp))
                     Surface(
                         shape = RoundedCornerShape(999.dp),
                         color = if (myDevice.isReady) {
                             VDColorPalette.SuccessGreen.copy(alpha = 0.18f)
                         } else {
                             VDColorPalette.GoldYellow.copy(alpha = 0.16f)
-                        }
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (myDevice.isReady) VDColorPalette.SuccessGreen.copy(alpha = 0.5f) else VDColorPalette.GoldYellow.copy(alpha = 0.45f)
+                        )
                     ) {
                         Text(
                             text = if (myDevice.isReady) "🟢 Pronto" else "🟡 Pendente",
                             color = if (myDevice.isReady) VDColorPalette.SuccessGreen else VDColorPalette.GoldYellowBright,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
                         )
                     }
                 }
 
-                // Config summary synced from host
-                Text(
-                    text = "${roomSession.snapshot.selectedPack} · Nível ${roomSession.snapshot.intensityLevel} · ${roomSession.snapshot.atmosphereTheme}",
-                    color = VDColorPalette.SoftTextSlate,
-                    fontSize = 12.sp
-                )
+                // Visual Config Chips synced from Host
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    LobbyInfoChip(
+                        label = "🎴 ${roomSession.snapshot.selectedPack}",
+                        modifier = Modifier.weight(1.2f)
+                    )
+                    LobbyInfoChip(
+                        label = "🔥 Nível ${roomSession.snapshot.intensityLevel}",
+                        modifier = Modifier.weight(0.9f)
+                    )
+                    LobbyInfoChip(
+                        label = "✨ ${roomSession.snapshot.atmosphereTheme}",
+                        modifier = Modifier.weight(1f)
+                    )
+                }
 
                 if (roomSession.snapshot.countdownSeconds > 0) {
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = VDColorPalette.NeonPurple.copy(alpha = 0.25f),
+                        shape = RoundedCornerShape(14.dp),
+                        color = VDColorPalette.NeonPurple.copy(alpha = 0.28f),
+                        border = BorderStroke(1.dp, VDColorPalette.NeonPurpleGlow),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
                             text = "🚀 A partida começa em ${roomSession.snapshot.countdownSeconds}...",
                             color = VDColorPalette.IceWhite,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Black,
+                            textAlign = TextAlign.Center,
                             modifier = Modifier.padding(12.dp)
                         )
                     }
@@ -813,8 +888,9 @@ internal fun GuestWaitingLobbyView(
                     !myDevice.isReady
                 ) {
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = VDColorPalette.GoldYellow.copy(alpha = 0.15f),
+                        shape = RoundedCornerShape(14.dp),
+                        color = VDColorPalette.GoldYellow.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, VDColorPalette.GoldYellowBright.copy(alpha = 0.55f)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
@@ -822,20 +898,20 @@ internal fun GuestWaitingLobbyView(
                             color = VDColorPalette.GoldYellowBright,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(10.dp)
+                            modifier = Modifier.padding(12.dp)
                         )
                     }
                 }
             }
         }
 
-        // 2. Own Profile Card (self-only edit!)
+        // 2. Own Profile Card (self-only edit with glowing avatar ring)
         Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = VDColorPalette.DarkSlate,
+            shape = RoundedCornerShape(22.dp),
+            color = Color(0xFF151126),
             border = BorderStroke(
-                width = 1.dp,
-                color = if (isProfileComplete) Color.White.copy(alpha = 0.08f) else VDColorPalette.GoldYellowBright
+                width = 1.2.dp,
+                color = if (isProfileComplete) Color.White.copy(alpha = 0.10f) else VDColorPalette.GoldYellowBright
             ),
             modifier = Modifier
                 .fillMaxWidth()
@@ -843,7 +919,7 @@ internal fun GuestWaitingLobbyView(
         ) {
             Column(
                 modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -851,20 +927,21 @@ internal fun GuestWaitingLobbyView(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(50.dp)
                             .clip(CircleShape)
-                            .background(VDColorPalette.DarkSlateLight),
+                            .background(VDColorPalette.NeonPurple.copy(alpha = 0.22f))
+                            .border(1.5.dp, VDColorPalette.NeonPurpleGlow.copy(alpha = 0.7f), CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(text = myDevice.avatarEmoji.ifBlank { "😎" }, fontSize = 22.sp)
+                        Text(text = myDevice.avatarEmoji.ifBlank { "😎" }, fontSize = 24.sp)
                     }
                     Spacer(modifier = Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
                             text = "${myDevice.name} (Você)",
                             color = VDColorPalette.IceWhite,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Black
                         )
                         Text(
                             text = "Gênero: ${myDevice.gender}",
@@ -882,7 +959,8 @@ internal fun GuestWaitingLobbyView(
 
                 OutlinedButton(
                     onClick = { showProfileEditor = true },
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, VDColorPalette.NeonPurpleGlow.copy(alpha = 0.45f)),
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
@@ -899,16 +977,16 @@ internal fun GuestWaitingLobbyView(
         Button(
             onClick = onToggleReady,
             enabled = isProfileComplete || myDevice.isReady,
-            shape = RoundedCornerShape(16.dp),
+            shape = RoundedCornerShape(18.dp),
             colors = ButtonDefaults.buttonColors(
                 containerColor = if (myDevice.isReady) VDColorPalette.SuccessGreen else VDColorPalette.VibrantRed,
-                contentColor = VDColorPalette.IceWhite,
+                contentColor = if (myDevice.isReady) Color.Black else VDColorPalette.IceWhite,
                 disabledContainerColor = VDColorPalette.DarkSlateLight,
                 disabledContentColor = VDColorPalette.SoftTextSlate
             ),
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 54.dp)
+                .heightIn(min = 56.dp)
                 .testTag("guest_ready_toggle_button")
         ) {
             Text(
@@ -917,8 +995,8 @@ internal fun GuestWaitingLobbyView(
                     !isProfileComplete -> "⚠️ Defina sua preferência antes de confirmar"
                     else -> "Confirmar: Estou Pronto ✅"
                 },
-                fontSize = 14.sp,
-                fontWeight = FontWeight.ExtraBold
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Black
             )
         }
 
@@ -1001,6 +1079,32 @@ internal fun GuestWaitingLobbyView(
                 onUpdateOwnProfile(updated)
                 showProfileEditor = false
             }
+        )
+    }
+}
+
+@Composable
+private fun LobbyInfoChip(
+    label: String,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = Color.White.copy(alpha = 0.06f),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)),
+        modifier = modifier
+    ) {
+        Text(
+            text = label,
+            color = VDColorPalette.IceWhiteSecondary,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 7.dp)
         )
     }
 }

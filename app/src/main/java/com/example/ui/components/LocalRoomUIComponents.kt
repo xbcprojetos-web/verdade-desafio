@@ -26,6 +26,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -58,24 +59,24 @@ fun LocalRoomQRCodeView(
 
     Box(
         modifier = modifier
-            .size(160.dp)
-            .clip(RoundedCornerShape(16.dp))
+            .size(204.dp)
+            .clip(RoundedCornerShape(18.dp))
             .background(Color.White)
-            .border(2.dp, accentColor, RoundedCornerShape(16.dp))
-            .padding(10.dp)
+            .border(2.dp, accentColor, RoundedCornerShape(18.dp))
+            .padding(8.dp)
             .testTag("local_room_qr_code"),
         contentAlignment = Alignment.Center
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val moduleCount = qrMatrix.size
             if (moduleCount <= 0) return@Canvas
-            val quietZone = 2
+            // ISO/IEC 18004 requires a 4-module white quiet zone around the QR symbol for reliable phone camera scanning
+            val quietZone = 4
             val totalGrid = moduleCount + quietZone * 2
             val cellSize = minOf(size.width, size.height) / totalGrid
             val offsetX = (size.width - cellSize * totalGrid) / 2f
             val offsetY = (size.height - cellSize * totalGrid) / 2f
 
-            // Pure white background quiet zone for fast iOS Camera & Android scanning
             drawRect(color = Color.White, size = size)
 
             for (row in 0 until moduleCount) {
@@ -88,7 +89,7 @@ fun LocalRoomQRCodeView(
                                 x = offsetX + (col + quietZone) * cellSize,
                                 y = offsetY + (row + quietZone) * cellSize
                             ),
-                            size = Size(cellSize + 0.5f, cellSize + 0.5f)
+                            size = Size(cellSize + 0.4f, cellSize + 0.4f)
                         )
                     }
                 }
@@ -97,49 +98,135 @@ fun LocalRoomQRCodeView(
     }
 }
 
+private data class ActiveFloatingReaction(
+    val reaction: LiveReaction,
+    val laneOffsetDp: Float,
+    val swayAmplitudeDp: Float,
+    val swayDirection: Float
+)
+
 @Composable
 fun FloatingReactionStreamOverlay(
     reactions: List<LiveReaction>,
     modifier: Modifier = Modifier
 ) {
+    val activeBubbles = remember { mutableStateListOf<ActiveFloatingReaction>() }
+    val seenReactionIds = remember { mutableSetOf<String>() }
+    val initialMountTimeMs = remember { System.currentTimeMillis() }
+
+    LaunchedEffect(reactions) {
+        val now = System.currentTimeMillis()
+        // Process oldest-to-newest so burst taps launch smoothly in order
+        reactions.asReversed().forEach { reaction ->
+            if (seenReactionIds.add(reaction.id)) {
+                val ageMs = now - reaction.timestamp
+                // Ignore stale pre-existing history older than 4 seconds when first mounting
+                if (ageMs <= 4_000L || reaction.timestamp >= initialMountTimeMs - 500L) {
+                    val hash = abs(reaction.id.hashCode())
+                    val laneOffset = ((hash % 5) - 2) * 16f
+                    val swayAmp = 10f + (hash % 14).toFloat()
+                    val swayDir = if (hash % 2 == 0) 1f else -1f
+                    activeBubbles.add(
+                        ActiveFloatingReaction(
+                            reaction = reaction,
+                            laneOffsetDp = laneOffset,
+                            swayAmplitudeDp = swayAmp,
+                            swayDirection = swayDir
+                        )
+                    )
+                    if (activeBubbles.size > 18) {
+                        activeBubbles.removeAt(0)
+                    }
+                }
+            }
+        }
+        if (seenReactionIds.size > 200) {
+            val activeIds = reactions.mapTo(mutableSetOf()) { it.id }
+            seenReactionIds.retainAll(activeIds)
+        }
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
             .testTag("floating_reactions_overlay"),
         contentAlignment = Alignment.BottomEnd
     ) {
-        Column(
-            horizontalAlignment = Alignment.End,
-            modifier = Modifier
-                .padding(bottom = 80.dp, end = 16.dp)
-                .width(160.dp)
-        ) {
-            reactions.take(6).forEach { reaction ->
-                key(reaction.id) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier
-                            .padding(vertical = 4.dp)
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(Color.Black.copy(alpha = 0.7f))
-                            .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(20.dp))
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
-                    ) {
-                        Text(
-                            text = reaction.senderName,
-                            color = Color.White.copy(alpha = 0.8f),
-                            fontSize = 10.sp,
-                            maxLines = 1
-                        )
-                        Text(
-                            text = reaction.emoji,
-                            fontSize = 18.sp
-                        )
+        activeBubbles.forEach { item ->
+            key(item.reaction.id) {
+                InstagramStyleFloatingBubble(
+                    item = item,
+                    onFinished = { finishedId ->
+                        activeBubbles.removeAll { it.reaction.id == finishedId }
                     }
-                }
+                )
             }
         }
+    }
+}
+
+@Composable
+private fun InstagramStyleFloatingBubble(
+    item: ActiveFloatingReaction,
+    onFinished: (String) -> Unit
+) {
+    val progress = remember(item.reaction.id) {
+        androidx.compose.animation.core.Animatable(0f)
+    }
+
+    LaunchedEffect(item.reaction.id) {
+        progress.animateTo(
+            targetValue = 1f,
+            animationSpec = androidx.compose.animation.core.tween(
+                durationMillis = 2_400,
+                easing = androidx.compose.animation.core.FastOutSlowInEasing
+            )
+        )
+        onFinished(item.reaction.id)
+    }
+
+    val p = progress.value
+    val travelY = -280f * p
+    val swayX = item.laneOffsetDp +
+        (kotlin.math.sin(p * Math.PI * 2.0).toFloat() * item.swayAmplitudeDp * item.swayDirection)
+    val scale = when {
+        p < 0.14f -> 0.5f + (p / 0.14f) * 0.65f
+        p < 0.28f -> 1.15f - ((p - 0.14f) / 0.14f) * 0.15f
+        else -> 1.0f - ((p - 0.28f) / 0.72f) * 0.14f
+    }
+    val alpha = when {
+        p < 0.12f -> (p / 0.12f).coerceIn(0f, 1f)
+        p < 0.68f -> 1f
+        else -> (1f - (p - 0.68f) / 0.32f).coerceIn(0f, 1f)
+    }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier
+            .padding(bottom = 86.dp, end = 18.dp)
+            .offset(x = swayX.dp, y = travelY.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                this.alpha = alpha
+            }
+            .clip(RoundedCornerShape(999.dp))
+            .background(Color(0xFF141122).copy(alpha = 0.86f))
+            .border(1.dp, Color(0xFFFF4D79).copy(alpha = 0.55f), RoundedCornerShape(999.dp))
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+    ) {
+        Text(
+            text = item.reaction.emoji,
+            fontSize = 22.sp
+        )
+        Text(
+            text = item.reaction.senderName,
+            color = Color.White,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1
+        )
     }
 }
 
@@ -565,6 +652,66 @@ fun SecretActionDispatcherModal(
     )
 }
 
+private fun decodeQrFromImageProxy(
+    imageProxy: androidx.camera.core.ImageProxy,
+    reader: com.google.zxing.MultiFormatReader
+): String? {
+    val plane = imageProxy.planes.firstOrNull() ?: return null
+    val buffer = plane.buffer
+    val width = imageProxy.width
+    val height = imageProxy.height
+    val rowStride = plane.rowStride
+    if (width <= 0 || height <= 0 || rowStride < width) return null
+
+    val yBytes = ByteArray(width * height)
+    buffer.rewind()
+    if (rowStride == width) {
+        buffer.get(yBytes, 0, minOf(yBytes.size, buffer.remaining()))
+    } else {
+        val rowBuf = ByteArray(rowStride)
+        for (row in 0 until height) {
+            val remaining = buffer.remaining()
+            if (remaining <= 0) break
+            val toRead = minOf(rowStride, remaining)
+            buffer.get(rowBuf, 0, toRead)
+            System.arraycopy(rowBuf, 0, yBytes, row * width, minOf(width, toRead))
+        }
+    }
+
+    fun tryDecode(data: ByteArray, w: Int, h: Int): String? {
+        return try {
+            val source = com.google.zxing.PlanarYUVLuminanceSource(
+                data,
+                w,
+                h,
+                0,
+                0,
+                w,
+                h,
+                false
+            )
+            val bitmap = com.google.zxing.BinaryBitmap(
+                com.google.zxing.common.HybridBinarizer(source)
+            )
+            reader.decodeWithState(bitmap).text
+        } catch (_: Exception) {
+            null
+        } finally {
+            reader.reset()
+        }
+    }
+
+    // Attempt standard orientation first, then rotated 90° for portrait camera sensors
+    tryDecode(yBytes, width, height)?.let { return it }
+    val rotated = ByteArray(width * height)
+    for (y in 0 until height) {
+        for (x in 0 until width) {
+            rotated[x * height + (height - 1 - y)] = yBytes[y * width + x]
+        }
+    }
+    return tryDecode(rotated, height, width)
+}
+
 @Composable
 fun NativeCameraScannerView(
     activeRoomCode: String,
@@ -573,6 +720,15 @@ fun NativeCameraScannerView(
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    val latestOnDetectCode by rememberUpdatedState(onDetectCode)
+    val mainExecutor = remember(context) {
+        androidx.core.content.ContextCompat.getMainExecutor(context)
+    }
+    val analysisExecutor = remember {
+        java.util.concurrent.Executors.newSingleThreadExecutor()
+    }
+    val hasDetectedQr = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
+    var detectedStatusText by remember { mutableStateOf<String?>(null) }
 
     var hasCameraPermission by remember {
         mutableStateOf(
@@ -600,19 +756,24 @@ fun NativeCameraScannerView(
             try {
                 val cameraProvider = androidx.camera.lifecycle.ProcessCameraProvider.getInstance(context).get()
                 cameraProvider.unbindAll()
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 // Ignore lifecycle unbind exceptions on exit
             }
+            runCatching { analysisExecutor.shutdown() }
         }
     }
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(200.dp)
+            .height(220.dp)
             .clip(RoundedCornerShape(16.dp))
             .background(Color.Black)
-            .border(2.dp, Color(0xFF00E5FF), RoundedCornerShape(16.dp)),
+            .border(
+                width = 2.dp,
+                color = if (detectedStatusText != null) Color(0xFF22C55E) else Color(0xFF00E5FF),
+                shape = RoundedCornerShape(16.dp)
+            ),
         contentAlignment = Alignment.Center
     ) {
         if (hasCameraPermission) {
@@ -622,6 +783,16 @@ fun NativeCameraScannerView(
                         implementationMode = androidx.camera.view.PreviewView.ImplementationMode.COMPATIBLE
                         scaleType = androidx.camera.view.PreviewView.ScaleType.FILL_CENTER
                     }
+                    val qrReader = com.google.zxing.MultiFormatReader().apply {
+                        setHints(
+                            mapOf(
+                                com.google.zxing.DecodeHintType.POSSIBLE_FORMATS to listOf(
+                                    com.google.zxing.BarcodeFormat.QR_CODE
+                                ),
+                                com.google.zxing.DecodeHintType.TRY_HARDER to true
+                            )
+                        )
+                    }
                     val cameraProviderFuture = androidx.camera.lifecycle.ProcessCameraProvider.getInstance(ctx)
                     cameraProviderFuture.addListener({
                         try {
@@ -629,20 +800,52 @@ fun NativeCameraScannerView(
                             val preview = androidx.camera.core.Preview.Builder().build().also {
                                 it.setSurfaceProvider(previewView.surfaceProvider)
                             }
+                            val imageAnalysis = androidx.camera.core.ImageAnalysis.Builder()
+                                .setBackpressureStrategy(androidx.camera.core.ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                                .build()
+                                .also { analysis ->
+                                    analysis.setAnalyzer(analysisExecutor) { imageProxy ->
+                                        try {
+                                            if (!hasDetectedQr.get()) {
+                                                val raw = decodeQrFromImageProxy(imageProxy, qrReader)
+                                                if (!raw.isNullOrBlank()) {
+                                                    val parsed = com.example.network.RoomSyncProtocol.parseRoomAddress(raw)
+                                                    if (parsed.pin.length == 4 && parsed.pin.all { it.isDigit() }) {
+                                                        if (hasDetectedQr.compareAndSet(false, true)) {
+                                                            mainExecutor.execute {
+                                                                detectedStatusText = "QR detectado: Sala #${parsed.pin}"
+                                                                latestOnDetectCode(raw)
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        } catch (_: Exception) {
+                                            // Ignore transient frame decode exceptions
+                                        } finally {
+                                            imageProxy.close()
+                                        }
+                                    }
+                                }
                             val cameraSelector = androidx.camera.core.CameraSelector.DEFAULT_BACK_CAMERA
                             cameraProvider.unbindAll()
-                            cameraProvider.bindToLifecycle(lifecycleOwner, cameraSelector, preview)
+                            cameraProvider.bindToLifecycle(
+                                lifecycleOwner,
+                                cameraSelector,
+                                preview,
+                                imageAnalysis
+                            )
                         } catch (e: Exception) {
                             e.printStackTrace()
                         }
-                    }, androidx.core.content.ContextCompat.getMainExecutor(ctx))
+                    }, mainExecutor)
                     previewView
                 },
                 onRelease = {
                     try {
                         val cameraProvider = androidx.camera.lifecycle.ProcessCameraProvider.getInstance(context).get()
                         cameraProvider.unbindAll()
-                    } catch (e: Exception) {
+                    } catch (_: Exception) {
                         // Ignore cleanup error
                     }
                 },
@@ -652,41 +855,55 @@ fun NativeCameraScannerView(
             // Scanning reticle overlay
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
+                verticalArrangement = Arrangement.Center,
+                modifier = Modifier.padding(12.dp)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(110.dp)
-                        .border(2.dp, Color(0xFF00E5FF), RoundedCornerShape(12.dp))
-                        .background(Color.Black.copy(alpha = 0.25f)),
+                        .size(132.dp)
+                        .border(
+                            width = 2.5.dp,
+                            color = if (detectedStatusText != null) Color(0xFF22C55E) else Color(0xFF00E5FF),
+                            shape = RoundedCornerShape(14.dp)
+                        )
+                        .background(Color.Black.copy(alpha = 0.14f)),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.Default.QrCodeScanner,
+                        imageVector = if (detectedStatusText != null) Icons.Default.CheckCircle else Icons.Default.QrCodeScanner,
                         contentDescription = null,
-                        tint = Color(0xFF00E5FF),
-                        modifier = Modifier.size(42.dp)
+                        tint = if (detectedStatusText != null) Color(0xFF22C55E) else Color(0xFF00E5FF).copy(alpha = 0.85f),
+                        modifier = Modifier.size(38.dp)
                     )
                 }
-                Spacer(modifier = Modifier.height(8.dp))
-                Button(
-                    onClick = {
-                        val payload = if (activeRoomCode.isNotBlank()) {
-                            LocalRoomSyncEngine.getQrPayloadForPin(activeRoomCode)
-                        } else {
-                            LocalRoomSyncEngine.getHostRoomQrPayload()
-                        }
-                        if (payload.isNotBlank()) {
-                            onDetectCode(payload)
-                        }
-                    },
-                    enabled = activeRoomCode.isNotBlank(),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00E5FF)),
-                    modifier = Modifier.height(32.dp),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp)
+                Spacer(modifier = Modifier.height(10.dp))
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = Color.Black.copy(alpha = 0.72f)
                 ) {
-                    val displayPin = if (activeRoomCode.isNotBlank()) "#$activeRoomCode" else "Nenhuma sala ativa"
-                    Text("📷 Capturar $displayPin", color = Color.Black, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = detectedStatusText ?: "Aponte a câmera para o QR Code do Anfitrião",
+                        color = if (detectedStatusText != null) Color(0xFF4ADE80) else Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
+                }
+                if (activeRoomCode.isNotBlank() && detectedStatusText == null) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Button(
+                        onClick = {
+                            val payload = LocalRoomSyncEngine.getQrPayloadForPin(activeRoomCode)
+                            if (payload.isNotBlank()) {
+                                onDetectCode(payload)
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00E5FF)),
+                        modifier = Modifier.minimumInteractiveComponentSize(),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp)
+                    ) {
+                        Text("📷 Capturar #$activeRoomCode", color = Color.Black, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
                 }
             }
         } else {
@@ -701,7 +918,8 @@ fun NativeCameraScannerView(
                 Spacer(modifier = Modifier.height(6.dp))
                 Button(
                     onClick = { permissionLauncher.launch(android.Manifest.permission.CAMERA) },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00E5FF))
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00E5FF)),
+                    modifier = Modifier.minimumInteractiveComponentSize()
                 ) {
                     Text("Abrir Câmera Nativa 📷", color = Color.Black, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
@@ -715,7 +933,9 @@ fun RoomJoinModal(
     onDismiss: () -> Unit,
     onJoin: (code: String, name: String) -> Unit = { _, _ -> },
     onJoinWithProfile: ((code: String, name: String, avatar: String, gender: String, physicalPreference: String) -> Unit)? = null,
-    initialTabPin: Boolean = false
+    initialTabPin: Boolean = false,
+    isJoining: Boolean = false,
+    externalErrorMessage: String? = null
 ) {
     Dialog(
         onDismissRequest = onDismiss,
@@ -726,6 +946,8 @@ fun RoomJoinModal(
             onJoin = onJoin,
             onJoinWithProfile = onJoinWithProfile,
             initialTabPin = initialTabPin,
+            isJoining = isJoining,
+            externalErrorMessage = externalErrorMessage,
             modifier = Modifier
                 .fillMaxWidth(0.92f)
                 .widthIn(max = 520.dp)
@@ -740,6 +962,8 @@ internal fun RoomJoinModalCard(
     onJoin: (code: String, name: String) -> Unit = { _, _ -> },
     onJoinWithProfile: ((code: String, name: String, avatar: String, gender: String, physicalPreference: String) -> Unit)? = null,
     initialTabPin: Boolean = false,
+    isJoining: Boolean = false,
+    externalErrorMessage: String? = null,
     modifier: Modifier = Modifier
 ) {
     val savedProfile = remember { com.example.domain.profile.PlayerProfileManager.playerProfile.value }
@@ -1057,9 +1281,9 @@ internal fun RoomJoinModalCard(
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         OutlinedTextField(
                             value = codeInput,
-                            onValueChange = { if (it.length <= 64) codeInput = it },
+                            onValueChange = { if (it.length <= 240) codeInput = it },
                             label = { Text("PIN da Sala ou Link Local") },
-                            placeholder = { Text(if (activeRoomCode.isNotBlank()) "Ex: $activeRoomCode" else "Ex: 4821") },
+                            placeholder = { Text(if (activeRoomCode.isNotBlank()) "Ex: $activeRoomCode" else "Ex: 4821 ou cole o link do convite") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
                             singleLine = true,
                             modifier = Modifier
@@ -1073,14 +1297,34 @@ internal fun RoomJoinModalCard(
                             )
                         )
                         Text(
-                            text = "📶 Conecte-se na mesma rede Wi-Fi/LAN do Anfitrião e informe o PIN de 4 dígitos exibido na sala.",
+                            text = "📶 No mesmo Wi-Fi do Anfitrião, digite o PIN de 4 dígitos (busca automática) ou cole o link do convite.",
                             color = com.example.ui.theme.VDColorPalette.SoftTextSlate,
                             fontSize = 11.sp
                         )
                     }
                 }
 
-                validationMessage?.let { msg ->
+                if (isJoining) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = com.example.ui.theme.VDColorPalette.NeonPurpleGlow
+                        )
+                        Text(
+                            text = "Procurando e conectando à sala no Wi-Fi...",
+                            color = com.example.ui.theme.VDColorPalette.IceWhiteSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+
+                (validationMessage ?: externalErrorMessage)?.let { msg ->
                     Text(
                         text = msg,
                         color = com.example.ui.theme.VDColorPalette.VibrantRedGlow,
@@ -1098,6 +1342,7 @@ internal fun RoomJoinModalCard(
             ) {
                 TextButton(
                     onClick = onDismiss,
+                    enabled = !isJoining,
                     modifier = Modifier.minimumInteractiveComponentSize()
                 ) {
                     Text("Cancelar", color = com.example.ui.theme.VDColorPalette.SoftTextSlate)
@@ -1106,7 +1351,7 @@ internal fun RoomJoinModalCard(
                     Spacer(modifier = Modifier.width(8.dp))
                     Button(
                         onClick = { dispatchJoin(codeInput.trim()) },
-                        enabled = canJoinManually,
+                        enabled = canJoinManually && !isJoining,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = com.example.ui.theme.VDColorPalette.VibrantRed,
                             contentColor = com.example.ui.theme.VDColorPalette.IceWhite
@@ -1115,7 +1360,10 @@ internal fun RoomJoinModalCard(
                             .minimumInteractiveComponentSize()
                             .testTag("join_modal_confirm_button")
                     ) {
-                        Text("Entrar na Sala", fontWeight = FontWeight.Bold)
+                        Text(
+                            text = if (isJoining) "Conectando..." else "Entrar na Sala",
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
             }

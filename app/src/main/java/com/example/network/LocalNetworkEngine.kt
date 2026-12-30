@@ -161,6 +161,13 @@ object LocalNetworkEngine {
             currentWebPort = webPort
         }
 
+        LocalLanDiscovery.startResponder(
+            pin = roomCode,
+            hostIpProvider = { getLocalIpAddress() },
+            tcpPortProvider = { hostServer?.activePort ?: currentPort },
+            webPortProvider = { webServer?.activePort ?: currentWebPort }
+        )
+
         Log.d(TAG, "Host Server active at $ip:$currentPort (Web Guest: http://$ip:$currentWebPort/?pin=$roomCode)")
         return RoomSyncProtocol.buildQrPayload(ip, currentPort, roomCode)
     }
@@ -228,6 +235,7 @@ object LocalNetworkEngine {
      * (ou encerramento imediato em 0 ms quando não há convidados Web pendentes).
      */
     fun stopHostServerAfterRoomClosure(endedSession: LocalRoomSession) {
+        LocalLanDiscovery.stopResponder()
         hostServer?.stop()
         hostServer = null
 
@@ -247,6 +255,7 @@ object LocalNetworkEngine {
      * immediately so ports are released before creating a new room.
      */
     fun stopHostServer(forceImmediate: Boolean = true) {
+        LocalLanDiscovery.stopResponder()
         hostServer?.stop()
         hostServer = null
         webServer?.stop()

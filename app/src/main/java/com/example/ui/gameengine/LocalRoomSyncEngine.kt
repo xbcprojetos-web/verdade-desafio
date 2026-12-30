@@ -3,6 +3,7 @@ package com.example.ui.gameengine
 import android.util.Log
 import androidx.compose.runtime.State
 import com.example.network.CloudRoomRelayEngine
+import com.example.network.LocalLanDiscovery
 import com.example.network.LocalNetworkEngine
 import com.example.network.RoomSyncProtocol
 import kotlinx.coroutines.CoroutineDispatcher
@@ -22,6 +23,7 @@ import java.security.SecureRandom
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * SPRINT 11.0 / MICRO-SPRINT 2.3-B — LOCAL ROOM SYNC ENGINE (NETWORK TRANSPARENT LAYER)
@@ -72,10 +74,34 @@ object LocalRoomSyncEngine {
             get() = _currentRoom.value
     }
 
+    data class RemoteTurnCommand(
+        val commandId: String,
+        val senderDeviceId: String,
+        val senderName: String,
+        val action: String,
+        val timestamp: Long = System.currentTimeMillis()
+    )
+
+    private val reactionSeq = AtomicLong(0L)
+    private val turnCommandSeq = AtomicLong(0L)
+
+    @Volatile
+    internal var lanDiscoveryTimeoutMs: Long = 1_200L
+
     private val _recentReactions = CopyOnWriteArrayList<LiveReaction>()
     private val _recentReactionsFlow = MutableStateFlow<List<LiveReaction>>(emptyList())
     val recentReactionsFlow: StateFlow<List<LiveReaction>> = _recentReactionsFlow.asStateFlow()
     val recentReactions: List<LiveReaction> get() = _recentReactions.toList()
+
+    private val _remoteTurnCommand = MutableStateFlow<RemoteTurnCommand?>(null)
+    val remoteTurnCommandFlow: StateFlow<RemoteTurnCommand?> = _remoteTurnCommand.asStateFlow()
+
+    fun consumeRemoteTurnCommand(commandId: String) {
+        val current = _remoteTurnCommand.value
+        if (current != null && current.commandId == commandId) {
+            _remoteTurnCommand.value = null
+        }
+    }
 
     private val myDeviceId: String = "DEV_" + (1000 + secureRandom.nextInt(9000))
 
@@ -367,10 +393,28 @@ object LocalRoomSyncEngine {
             return false
         }
 
+        val resolvedTargetIp: String?
+        val resolvedTargetPort: Int
         if (targetIp != null) {
+            resolvedTargetIp = targetIp
+            resolvedTargetPort = parsed.port
+        } else if (activeRoomsRegistry[targetPin]?.takeIf { !it.roomState.isTerminal() } == null) {
+            // No IP provided and room not in local RAM -> probe Wi-Fi LAN via UDP discovery for this PIN
+            val discovered = LocalLanDiscovery.discoverRoomByPin(
+                pin = targetPin,
+                timeoutMs = lanDiscoveryTimeoutMs
+            )
+            resolvedTargetIp = discovered?.hostIp
+            resolvedTargetPort = discovered?.tcpPort ?: parsed.port
+        } else {
+            resolvedTargetIp = null
+            resolvedTargetPort = parsed.port
+        }
+
+        if (resolvedTargetIp != null) {
             val (connected, statusMsg) = LocalNetworkEngine.connectAsGuestBlocking(
-                hostIp = targetIp,
-                port = parsed.port,
+                hostIp = resolvedTargetIp,
+                port = resolvedTargetPort,
                 pin = targetPin,
                 guestDeviceId = myDeviceId,
                 guestName = safeName,
@@ -426,10 +470,10 @@ object LocalRoomSyncEngine {
             return true
         }
 
-        // No IP provided: only allow joining a genuinely active local registry room (no fictitious fallback!)
+        // No IP provided & LAN discovery didn't find a remote host: check local in-memory registry (same device)
         val localRoom = activeRoomsRegistry[targetPin]?.takeIf { !it.roomState.isTerminal() }
         if (localRoom == null) {
-            connectionStatusMessage = "Sala #$targetPin não encontrada ou encerrada."
+            connectionStatusMessage = "Sala #$targetPin não encontrada na rede Wi-Fi. Verifique o PIN ou escaneie o QR Code."
             return false
         }
 
@@ -473,6 +517,7 @@ object LocalRoomSyncEngine {
             return
         }
         _currentRoom.value = updatedSession
+        _recentReactionsFlow.value = updatedSession.activeReactions
     }
 
     private fun handleGuestRoomTerminated(reason: String) {
@@ -663,10 +708,20 @@ object LocalRoomSyncEngine {
         roundNumber: Int,
         turnPlayerName: String,
         cardText: String,
-        timeLimitSeconds: Int = 60
+        timeLimitSeconds: Int = 60,
+        turnDeviceId: String = "",
+        turnPhase: String = "",
+        turnChoiceType: String = "",
+        targetPlayerName: String = "",
+        isTruthLocked: Boolean = false,
+        isDareLocked: Boolean = false,
+        chaosRemaining: Int = 2
     ) {
         if (!isMyDeviceHost()) return
         updateRoomState { room ->
+            val resolvedTurnDeviceId = turnDeviceId.ifBlank {
+                room.devices.find { it.name.equals(turnPlayerName, ignoreCase = true) }?.id.orEmpty()
+            }
             val updatedSnap = room.snapshot.copy(
                 currentRoundNumber = roundNumber,
                 timeLimitSeconds = timeLimitSeconds
@@ -675,9 +730,46 @@ object LocalRoomSyncEngine {
                 snapshot = updatedSnap,
                 currentCardText = cardText,
                 currentTurnPlayerName = turnPlayerName,
+                currentTurnDeviceId = resolvedTurnDeviceId,
+                currentTurnPhase = turnPhase,
+                currentTurnChoiceType = turnChoiceType,
+                currentTargetPlayerName = targetPlayerName,
+                isTruthLockedForTurn = isTruthLocked,
+                isDareLockedForTurn = isDareLocked,
+                chaosRemainingForTurn = chaosRemaining,
                 activeVotes = emptyList()
             )
         }
+    }
+
+    /**
+     * Envia ação de turno remota do convidado (Android TCP) para o Host.
+     */
+    fun sendRemoteTurnAction(action: String): Boolean {
+        val room = _currentRoom.value ?: return false
+        if (room.roomState.isTerminal()) return false
+        val normalized = action.trim().uppercase()
+        if (normalized.isBlank()) return false
+        val selfId = getMyDeviceId()
+        if (isMyDeviceHost()) {
+            _remoteTurnCommand.value = RemoteTurnCommand(
+                commandId = "TC_${turnCommandSeq.incrementAndGet()}",
+                senderDeviceId = selfId,
+                senderName = getMyDeviceName(),
+                action = normalized
+            )
+            return true
+        }
+        val payload = JSONObject().put("action", normalized).toString()
+        val netMsg = RoomSyncProtocol.NetMessage(
+            type = RoomSyncProtocol.MessageType.TURN_ACTION,
+            senderId = selfId,
+            roomCode = room.roomCode,
+            payloadJson = payload,
+            roomInstanceId = room.roomInstanceId
+        )
+        LocalNetworkEngine.sendGuestAction(netMsg)
+        return true
     }
 
     // --- HOST SOCKET NETWORK HANDLERS ---
@@ -1263,6 +1355,35 @@ object LocalRoomSyncEngine {
                     )
                 }
 
+                RoomSyncProtocol.MessageType.TURN_ACTION -> {
+                    runCatching {
+                        val payload = JSONObject(msg.payloadJson)
+                        val action = payload.optString("action", "").trim().uppercase().take(32)
+                        val allowedActions = setOf(
+                            "SELECT_TRUTH",
+                            "SELECT_DARE",
+                            "SELECT_CHAOS",
+                            "ACCEPT_CARD",
+                            "COMPLETE_TURN",
+                            "FORFEIT_TURN"
+                        )
+                        val isCallerTurn = room.currentTurnDeviceId == senderDevice.id ||
+                            (room.currentTurnDeviceId.isBlank() &&
+                                senderDevice.name.equals(room.currentTurnPlayerName, ignoreCase = true))
+                        if (action in allowedActions && (isCallerTurn || isSenderHost)) {
+                            _remoteTurnCommand.value = RemoteTurnCommand(
+                                commandId = "TC_${turnCommandSeq.incrementAndGet()}",
+                                senderDeviceId = senderDevice.id,
+                                senderName = senderDevice.name,
+                                action = action
+                            )
+                            true
+                        } else {
+                            false
+                        }
+                    }.getOrDefault(false)
+                }
+
                 else -> false
             }
         }
@@ -1355,13 +1476,15 @@ object LocalRoomSyncEngine {
     }
 
     private fun sendReactionOnHost(emoji: String, senderName: String) {
+        val now = System.currentTimeMillis()
         val reaction = LiveReaction(
-            id = System.currentTimeMillis().toString(),
+            id = "${now}_${reactionSeq.incrementAndGet()}",
             senderName = senderName,
-            emoji = emoji
+            emoji = emoji,
+            timestamp = now
         )
         _recentReactions.add(0, reaction)
-        if (_recentReactions.size > 20) {
+        while (_recentReactions.size > 20) {
             _recentReactions.removeAt(_recentReactions.lastIndex)
         }
         val snapshotReactions = _recentReactions.toList()
@@ -1679,6 +1802,7 @@ object LocalRoomSyncEngine {
             _currentRoom.value = null
             _recentReactions.clear()
             _recentReactionsFlow.value = emptyList()
+            _remoteTurnCommand.value = null
             connectionStatusMessage = "Sala encerrada"
             isShuttingDownRoom = false
         }

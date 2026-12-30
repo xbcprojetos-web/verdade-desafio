@@ -28,6 +28,7 @@ import com.example.ui.gameengine.LocalRoomSyncEngine
 import com.example.ui.gameengine.RoomState
 import com.example.ui.screens.lobby.*
 import com.example.ui.theme.VDColorPalette
+import kotlinx.coroutines.launch
 
 /**
  * Compatibilidade retroativa de modelo público do Lobby.
@@ -181,6 +182,9 @@ fun GameLobbyScreen(
     var showPaywallDialog by remember { mutableStateOf(false) }
     var paywallReason by remember { mutableStateOf("Desbloqueie modos e pacotes avançados!") }
     var showJoinRoomModal by remember { mutableStateOf(false) }
+    var isJoiningRoom by remember { mutableStateOf(false) }
+    var joinRoomErrorMessage by remember { mutableStateOf<String?>(null) }
+    val lobbyCoroutineScope = rememberCoroutineScope()
     var showSecretModal by remember { mutableStateOf(false) }
     var showHostDiagnostics by remember { mutableStateOf(false) }
     var isCountdownActive by remember { mutableStateOf(false) }
@@ -188,7 +192,12 @@ fun GameLobbyScreen(
 
     // Live LAN Room state (NEVER auto-created!)
     val activeRoom by LocalRoomSyncEngine.currentRoomFlow.collectAsState()
+    val liveReactions by LocalRoomSyncEngine.recentReactionsFlow.collectAsState()
     val isInActiveRoom = supportsLan && activeRoom != null && !activeRoom!!.roomState.isTerminal()
+    val isGuestInLiveGame = isInActiveRoom &&
+        activeRoom != null &&
+        !LocalRoomSyncEngine.isMyDeviceHost() &&
+        activeRoom!!.roomState == RoomState.GAME_IN_PROGRESS
     val currentStage = if (isInActiveRoom) LobbyStage.WAITING_ROOM else LobbyStage.CONFIGURE
 
     fun currentRulesMap(): Map<String, Boolean> {
@@ -254,21 +263,54 @@ fun GameLobbyScreen(
             .testTag("game_lobby_screen"),
         containerColor = VDColorPalette.CarbonBlack,
         topBar = {
-            LobbyTopHeader(
-                canonicalGameId = canonicalGameId,
-                selectedModeId = selectedModeIdState,
-                stage = currentStage,
-                onBack = {
-                    if (currentStage == LobbyStage.WAITING_ROOM) {
-                        LocalRoomSyncEngine.leaveRoom()
-                        isCountdownActive = false
-                    } else {
-                        onBack()
+            if (!isGuestInLiveGame) {
+                LobbyTopHeader(
+                    canonicalGameId = canonicalGameId,
+                    selectedModeId = selectedModeIdState,
+                    stage = currentStage,
+                    onBack = {
+                        if (currentStage == LobbyStage.WAITING_ROOM) {
+                            LocalRoomSyncEngine.leaveRoom()
+                            isCountdownActive = false
+                        } else {
+                            onBack()
+                        }
                     }
-                }
-            )
+                )
+            }
         }
     ) { innerPadding ->
+        if (isGuestInLiveGame && activeRoom != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .navigationBarsPadding()
+            ) {
+                GuestLiveGameView(
+                    roomSession = activeRoom!!,
+                    myDeviceId = LocalRoomSyncEngine.getMyDeviceId(),
+                    reactions = liveReactions,
+                    onSendReaction = { emoji ->
+                        LocalRoomSyncEngine.sendReaction(emoji)
+                    },
+                    onSendTurnAction = { action ->
+                        LocalRoomSyncEngine.sendRemoteTurnAction(action)
+                    },
+                    onUpdateOwnProfile = { updated ->
+                        LocalRoomSyncEngine.updateOwnProfile(
+                            displayName = updated.displayName,
+                            avatarEmoji = updated.avatarId,
+                            gender = updated.gender,
+                            physicalPreference = updated.interactionPreference
+                        )
+                    },
+                    onLeaveRoom = {
+                        LocalRoomSyncEngine.leaveRoom()
+                    }
+                )
+            }
+        } else {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -528,6 +570,7 @@ fun GameLobbyScreen(
                 Spacer(modifier = Modifier.height(16.dp))
             }
         }
+        }
     }
 
     // Local participant profile editor modal
@@ -547,27 +590,43 @@ fun GameLobbyScreen(
         )
     }
 
-    // Android Guest Join Modal (QR + PIN + complete structured profile)
+    // Android Guest Join Modal (QR + PIN + complete structured profile, runs off Main Thread!)
     if (showJoinRoomModal) {
         RoomJoinModal(
-            onDismiss = { showJoinRoomModal = false },
-            onJoinWithProfile = { code, name, avatar, gender, physicalPreference ->
-                val joined = LocalRoomSyncEngine.joinRoom(
-                    code = code,
-                    guestName = name,
-                    avatar = avatar,
-                    gender = gender,
-                    physicalPreference = physicalPreference,
-                    playerLevel = profileStats.level.coerceAtLeast(1)
-                )
-                if (joined) {
+            onDismiss = {
+                if (!isJoiningRoom) {
                     showJoinRoomModal = false
-                } else {
-                    Toast.makeText(
-                        context,
-                        LocalRoomSyncEngine.connectionStatusMessage.ifBlank { "Não foi possível entrar na sala." },
-                        Toast.LENGTH_SHORT
-                    ).show()
+                    joinRoomErrorMessage = null
+                }
+            },
+            isJoining = isJoiningRoom,
+            externalErrorMessage = joinRoomErrorMessage,
+            onJoinWithProfile = { code, name, avatar, gender, physicalPreference ->
+                if (isJoiningRoom) return@RoomJoinModal
+                isJoiningRoom = true
+                joinRoomErrorMessage = null
+                lobbyCoroutineScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    val joined = LocalRoomSyncEngine.joinRoom(
+                        code = code,
+                        guestName = name,
+                        avatar = avatar,
+                        gender = gender,
+                        physicalPreference = physicalPreference,
+                        playerLevel = profileStats.level.coerceAtLeast(1)
+                    )
+                    val errMsg = LocalRoomSyncEngine.connectionStatusMessage.ifBlank {
+                        "Não foi possível entrar na sala."
+                    }
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        isJoiningRoom = false
+                        if (joined) {
+                            showJoinRoomModal = false
+                            joinRoomErrorMessage = null
+                        } else {
+                            joinRoomErrorMessage = errMsg
+                            Toast.makeText(context, errMsg, Toast.LENGTH_LONG).show()
+                        }
+                    }
                 }
             }
         )

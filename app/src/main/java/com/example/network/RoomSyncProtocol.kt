@@ -46,6 +46,7 @@ object RoomSyncProtocol {
         REVEAL_SECRET,
         CLEAR_SECRET,
         START_GAME,
+        TURN_ACTION,
         LEAVE_ROOM,
         ROOM_CLOSED,
         KICKED,
@@ -125,44 +126,58 @@ object RoomSyncProtocol {
         }
     }
 
+    private val embeddedUrlRegex = Regex("(?:https?|vd)://[^\\s\"'<>]+", RegexOption.IGNORE_CASE)
+    private val ipv4Regex = Regex("\\b((?:\\d{1,3}\\.){3}\\d{1,3})\\b")
+    private val pinParamRegex = Regex("(?:[?&]|\\b)pin\\s*[=:]\\s*(\\d{4})\\b", RegexOption.IGNORE_CASE)
+    private val tcpPortParamRegex = Regex("[?&]tcpport\\s*=\\s*(\\d{1,5})\\b", RegexOption.IGNORE_CASE)
+    private val plainFourDigitPinRegex = Regex("\\b(\\d{4})\\b")
+
     fun parseRoomAddress(rawInput: String): ParsedRoomAddress {
-        val clean = rawInput.trim()
+        val raw = rawInput.trim()
+        // If user pasted the whole WhatsApp/Share invite block, extract the embedded URL first.
+        val clean = embeddedUrlRegex.find(raw)?.value?.trimEnd('.', ',', ';', ')', ']') ?: raw
+
         if (clean.startsWith("http://", ignoreCase = true) || clean.startsWith("https://", ignoreCase = true)) {
             val withoutScheme = clean.substringAfter("://")
-            val authority = withoutScheme.substringBefore("/")
-            val query = withoutScheme.substringAfter("?", "")
-            val ip = authority.substringBefore(":").ifBlank { "127.0.0.1" }
-            val queryPairs = query.split("&").mapNotNull { pair ->
-                val idx = pair.indexOf('=')
-                if (idx <= 0) null else pair.substring(0, idx).lowercase() to pair.substring(idx + 1).trim()
-            }.toMap()
-            val pinFromQuery = queryPairs["pin"]?.takeIf { it.isNotBlank() }
-            val tcpPort = queryPairs["tcpport"]?.toIntOrNull()?.takeIf { it in 1..65535 } ?: DEFAULT_PORT
+            val authority = withoutScheme.substringBefore("/").substringBefore("?")
+            val ip = ipv4Regex.find(authority)?.groupValues?.getOrNull(1)
+                ?: authority.substringBefore(":").ifBlank { "127.0.0.1" }
+            val pinFromQuery = pinParamRegex.find(withoutScheme)?.groupValues?.getOrNull(1)
+            val tcpPort = tcpPortParamRegex.find(withoutScheme)?.groupValues?.getOrNull(1)
+                ?.toIntOrNull()?.takeIf { it in 1..65535 } ?: DEFAULT_PORT
             val pin = pinFromQuery
-                ?: withoutScheme.substringAfterLast("/").substringBefore("?").takeIf { it.all { ch -> ch.isDigit() } && it.length == 4 }
+                ?: withoutScheme.substringAfterLast("/").substringBefore("?")
+                    .takeIf { it.all { ch -> ch.isDigit() } && it.length == 4 }
                 ?: ""
             return ParsedRoomAddress(hostIp = ip, port = tcpPort, pin = pin)
-        } else if (clean.startsWith(URI_SCHEME)) {
-            val stripped = clean.removePrefix(URI_SCHEME)
+        } else if (clean.startsWith(URI_SCHEME, ignoreCase = true)) {
+            val stripped = clean.substring(URI_SCHEME.length)
             val parts = stripped.split("/")
             if (parts.isNotEmpty()) {
                 val ipPort = parts[0].split(":")
-                val pin = if (parts.size > 1) parts[1].trim() else ""
+                val pin = if (parts.size > 1) parts[1].substringBefore("?").trim() else ""
                 val ip = ipPort.getOrNull(0).orEmpty().ifBlank { "127.0.0.1" }
                 val port = ipPort.getOrNull(1)?.toIntOrNull()?.takeIf { it in 1..65535 } ?: DEFAULT_PORT
                 return ParsedRoomAddress(ip, port, pin)
             }
-        } else if (clean.contains(":")) {
+        } else if (clean.contains(":") && ipv4Regex.containsMatchIn(clean)) {
             val parts = clean.split("/")
             val ipPort = parts[0].split(":")
-            val pin = if (parts.size > 1) parts[1].trim() else ""
+            val pin = if (parts.size > 1) {
+                parts[1].substringBefore("?").trim()
+            } else {
+                pinParamRegex.find(clean)?.groupValues?.getOrNull(1).orEmpty()
+            }
             val ip = ipPort.getOrNull(0).orEmpty().ifBlank { "127.0.0.1" }
             val port = ipPort.getOrNull(1)?.toIntOrNull()?.takeIf { it in 1..65535 } ?: DEFAULT_PORT
             return ParsedRoomAddress(ip, port, pin)
         }
 
-        // Standard 4-digit PIN fallback
-        return ParsedRoomAddress(hostIp = null, port = DEFAULT_PORT, pin = clean)
+        // Handle pasted text containing "PIN: 5671" or raw 4-digit PIN
+        val extractedPin = pinParamRegex.find(raw)?.groupValues?.getOrNull(1)
+            ?: if (raw.length == 4 && raw.all { it.isDigit() }) raw else plainFourDigitPinRegex.find(raw)?.groupValues?.getOrNull(1)
+            ?: clean
+        return ParsedRoomAddress(hostIp = null, port = DEFAULT_PORT, pin = extractedPin)
     }
 
     // --- JSON Converters for LocalRoomSession ---
@@ -232,6 +247,13 @@ object RoomSyncProtocol {
         json.put("isTvModeEnabled", session.isTvModeEnabled)
         json.put("currentCardText", session.currentCardText)
         json.put("currentTurnPlayerName", session.currentTurnPlayerName)
+        json.put("currentTurnDeviceId", session.currentTurnDeviceId)
+        json.put("currentTurnPhase", session.currentTurnPhase)
+        json.put("currentTurnChoiceType", session.currentTurnChoiceType)
+        json.put("currentTargetPlayerName", session.currentTargetPlayerName)
+        json.put("isTruthLockedForTurn", session.isTruthLockedForTurn)
+        json.put("isDareLockedForTurn", session.isDareLockedForTurn)
+        json.put("chaosRemainingForTurn", session.chaosRemainingForTurn)
         json.put(
             "latestNudgeDeviceId",
             if (session.latestNudgeDeviceId == viewerDeviceId || viewerRole == DeviceRole.HOST) {
@@ -343,6 +365,13 @@ object RoomSyncProtocol {
         json.put("isTvModeEnabled", session.isTvModeEnabled)
         json.put("currentCardText", session.currentCardText)
         json.put("currentTurnPlayerName", session.currentTurnPlayerName)
+        json.put("currentTurnDeviceId", session.currentTurnDeviceId)
+        json.put("currentTurnPhase", session.currentTurnPhase)
+        json.put("currentTurnChoiceType", session.currentTurnChoiceType)
+        json.put("currentTargetPlayerName", session.currentTargetPlayerName)
+        json.put("isTruthLockedForTurn", session.isTruthLockedForTurn)
+        json.put("isDareLockedForTurn", session.isDareLockedForTurn)
+        json.put("chaosRemainingForTurn", session.chaosRemainingForTurn)
         json.put("latestNudgeTimestamp", session.latestNudgeTimestamp)
         json.put("snapshot", buildSnapshotJson(session.snapshot))
 
@@ -400,6 +429,13 @@ object RoomSyncProtocol {
         json.put("isTvModeEnabled", session.isTvModeEnabled)
         json.put("currentCardText", session.currentCardText)
         json.put("currentTurnPlayerName", session.currentTurnPlayerName)
+        json.put("currentTurnDeviceId", session.currentTurnDeviceId)
+        json.put("currentTurnPhase", session.currentTurnPhase)
+        json.put("currentTurnChoiceType", session.currentTurnChoiceType)
+        json.put("currentTargetPlayerName", session.currentTargetPlayerName)
+        json.put("isTruthLockedForTurn", session.isTruthLockedForTurn)
+        json.put("isDareLockedForTurn", session.isDareLockedForTurn)
+        json.put("chaosRemainingForTurn", session.chaosRemainingForTurn)
         json.put("latestNudgeDeviceId", session.latestNudgeDeviceId ?: "")
         json.put("latestNudgeTimestamp", session.latestNudgeTimestamp)
         json.put("snapshot", buildSnapshotJson(session.snapshot))
@@ -466,6 +502,13 @@ object RoomSyncProtocol {
             val isTvMode = json.optBoolean("isTvModeEnabled", false)
             val currentCardText = json.optString("currentCardText", "")
             val currentTurnPlayerName = json.optString("currentTurnPlayerName", "")
+            val currentTurnDeviceId = json.optString("currentTurnDeviceId", "")
+            val currentTurnPhase = json.optString("currentTurnPhase", "")
+            val currentTurnChoiceType = json.optString("currentTurnChoiceType", "")
+            val currentTargetPlayerName = json.optString("currentTargetPlayerName", "")
+            val isTruthLockedForTurn = json.optBoolean("isTruthLockedForTurn", false)
+            val isDareLockedForTurn = json.optBoolean("isDareLockedForTurn", false)
+            val chaosRemainingForTurn = json.optInt("chaosRemainingForTurn", 2)
             val latestNudgeDeviceId = json.optString("latestNudgeDeviceId", "").takeIf { it.isNotBlank() }
             val latestNudgeTimestamp = json.optLong("latestNudgeTimestamp", 0L)
 
@@ -600,6 +643,13 @@ object RoomSyncProtocol {
                 activeVotingSession = activeVotingSession,
                 currentCardText = currentCardText,
                 currentTurnPlayerName = currentTurnPlayerName,
+                currentTurnDeviceId = currentTurnDeviceId,
+                currentTurnPhase = currentTurnPhase,
+                currentTurnChoiceType = currentTurnChoiceType,
+                currentTargetPlayerName = currentTargetPlayerName,
+                isTruthLockedForTurn = isTruthLockedForTurn,
+                isDareLockedForTurn = isDareLockedForTurn,
+                chaosRemainingForTurn = chaosRemainingForTurn,
                 latestNudgeDeviceId = latestNudgeDeviceId,
                 latestNudgeTimestamp = latestNudgeTimestamp
             )

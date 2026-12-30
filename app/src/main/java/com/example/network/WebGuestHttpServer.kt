@@ -969,6 +969,16 @@ class WebGuestHttpServer(
                     writeResponse(output, 200, "OK", "text/html; charset=utf-8", html.toByteArray(Charsets.UTF_8), allowedOrigin)
                 }
 
+                method == "GET" && path == "/manifest.webmanifest" -> {
+                    val manifest = WebGuestHtmlPage.renderManifest(gen.roomCode)
+                    writeResponse(output, 200, "OK", "application/manifest+json; charset=utf-8", manifest.toByteArray(Charsets.UTF_8), allowedOrigin)
+                }
+
+                method == "GET" && path == "/app-icon.svg" -> {
+                    val svg = WebGuestHtmlPage.renderAppIconSvg()
+                    writeResponse(output, 200, "OK", "image/svg+xml; charset=utf-8", svg.toByteArray(Charsets.UTF_8), allowedOrigin)
+                }
+
                 method == "POST" && path == "/api/join" -> {
                     delivered410TokenHash = handleJoin(gen, bodyString, headers, remoteIp, output, allowedOrigin)
                 }
@@ -1151,6 +1161,53 @@ class WebGuestHttpServer(
                                 senderId = cred.deviceId,
                                 roomCode = capturedRoomCode,
                                 payloadJson = cardId,
+                                authToken = cred.token,
+                                roomInstanceId = capturedRoomInstanceId
+                            )
+                        )
+                        if (isRoomIdentityStillValid(gen, capturedRoomInstanceId, capturedRoomCode)) {
+                            writeJsonOk(output, allowedOrigin)
+                        }
+                    }
+                }
+
+                method == "POST" && path == "/api/turn-action" -> {
+                    delivered410TokenHash = handleAuthenticatedAction(gen, headers, output, allowedOrigin) { cred, session, capturedRoomInstanceId, capturedRoomCode ->
+                        val req = parseJsonStrict(bodyString)
+                        if (req == null) {
+                            writeJsonError(output, 400, "Payload JSON inválido.", allowedOrigin)
+                            return@handleAuthenticatedAction
+                        }
+                        val action = req.optString("action", "").trim().uppercase().take(32)
+                        val allowedActions = setOf(
+                            "SELECT_TRUTH",
+                            "SELECT_DARE",
+                            "SELECT_CHAOS",
+                            "ACCEPT_CARD",
+                            "COMPLETE_TURN",
+                            "FORFEIT_TURN"
+                        )
+                        if (action !in allowedActions) {
+                            writeJsonError(output, 400, "Ação de turno inválida.", allowedOrigin)
+                            return@handleAuthenticatedAction
+                        }
+                        val callerDevice = session.devices.find { it.id == cred.deviceId }
+                        val isCallerTurn = session.currentTurnDeviceId == cred.deviceId ||
+                            (session.currentTurnDeviceId.isBlank() &&
+                                callerDevice != null &&
+                                callerDevice.name.equals(session.currentTurnPlayerName, ignoreCase = true))
+                        if (!isCallerTurn) {
+                            writeJsonError(output, 403, "Aguarde a sua vez para executar esta ação.", allowedOrigin)
+                            return@handleAuthenticatedAction
+                        }
+                        val payload = JSONObject().put("action", action).toString()
+                        if (!isRoomIdentityStillValid(gen, capturedRoomInstanceId, capturedRoomCode)) return@handleAuthenticatedAction
+                        onClientMessageReceived(
+                            RoomSyncProtocol.NetMessage(
+                                type = RoomSyncProtocol.MessageType.TURN_ACTION,
+                                senderId = cred.deviceId,
+                                roomCode = capturedRoomCode,
+                                payloadJson = payload,
                                 authToken = cred.token,
                                 roomInstanceId = capturedRoomInstanceId
                             )
