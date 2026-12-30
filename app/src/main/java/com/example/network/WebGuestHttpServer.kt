@@ -228,6 +228,19 @@ class WebGuestHttpServer(
     }
 
     fun start(roomCode: String, initialSession: LocalRoomSession? = null): Int {
+        if (roomCode.isBlank()) {
+            Log.w(TAG, "Rejected WebGuestHttpServer.start(): roomCode is blank.")
+            return 0
+        }
+        if (initialSession != null && (initialSession.roomCode != roomCode || initialSession.roomInstanceId.isBlank())) {
+            Log.w(
+                TAG,
+                "Rejected WebGuestHttpServer.start(): incompatible initialSession " +
+                    "(param roomCode=$roomCode, session roomCode=${initialSession.roomCode}, " +
+                    "roomInstanceId=${initialSession.roomInstanceId})."
+            )
+            return 0
+        }
         val instanceId = initialSession?.roomInstanceId ?: "room_$roomCode"
         synchronized(startSerializationLock) {
             val existing = synchronized(lifecycleShutdownLock) { currentGeneration }
@@ -982,7 +995,8 @@ class WebGuestHttpServer(
                                 type = RoomSyncProtocol.MessageType.TOGGLE_READY,
                                 senderId = cred.deviceId,
                                 roomCode = capturedRoomCode,
-                                authToken = cred.token
+                                authToken = cred.token,
+                                roomInstanceId = capturedRoomInstanceId
                             )
                         )
                         if (isRoomIdentityStillValid(gen, capturedRoomInstanceId, capturedRoomCode)) {
@@ -1013,7 +1027,8 @@ class WebGuestHttpServer(
                                 senderId = cred.deviceId,
                                 roomCode = capturedRoomCode,
                                 payloadJson = payload,
-                                authToken = cred.token
+                                authToken = cred.token,
+                                roomInstanceId = capturedRoomInstanceId
                             )
                         )
                         if (isRoomIdentityStillValid(gen, capturedRoomInstanceId, capturedRoomCode)) {
@@ -1046,7 +1061,8 @@ class WebGuestHttpServer(
                                 senderId = cred.deviceId,
                                 roomCode = capturedRoomCode,
                                 payloadJson = payload,
-                                authToken = cred.token
+                                authToken = cred.token,
+                                roomInstanceId = capturedRoomInstanceId
                             )
                         )
                         if (isRoomIdentityStillValid(gen, capturedRoomInstanceId, capturedRoomCode)) {
@@ -1075,7 +1091,8 @@ class WebGuestHttpServer(
                                 senderId = cred.deviceId,
                                 roomCode = capturedRoomCode,
                                 payloadJson = payload,
-                                authToken = cred.token
+                                authToken = cred.token,
+                                roomInstanceId = capturedRoomInstanceId
                             )
                         )
                         if (isRoomIdentityStillValid(gen, capturedRoomInstanceId, capturedRoomCode)) {
@@ -1104,7 +1121,8 @@ class WebGuestHttpServer(
                                 senderId = cred.deviceId,
                                 roomCode = capturedRoomCode,
                                 payloadJson = cardId,
-                                authToken = cred.token
+                                authToken = cred.token,
+                                roomInstanceId = capturedRoomInstanceId
                             )
                         )
                         if (isRoomIdentityStillValid(gen, capturedRoomInstanceId, capturedRoomCode)) {
@@ -1133,7 +1151,8 @@ class WebGuestHttpServer(
                                 senderId = cred.deviceId,
                                 roomCode = capturedRoomCode,
                                 payloadJson = cardId,
-                                authToken = cred.token
+                                authToken = cred.token,
+                                roomInstanceId = capturedRoomInstanceId
                             )
                         )
                         if (isRoomIdentityStillValid(gen, capturedRoomInstanceId, capturedRoomCode)) {

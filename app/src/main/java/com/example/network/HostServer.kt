@@ -25,6 +25,8 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * Host TCP Server for local network room sessions.
@@ -65,6 +67,8 @@ class HostServer(
     }
 
     private val TAG = "HostServer"
+    private val lifecycleLock = Any()
+    private val workerThreadFlag = ThreadLocal.withInitial { false }
     private var serverSocket: ServerSocket? = null
     private var serverJob: Job? = null
     private var heartbeatJob: Job? = null
@@ -90,11 +94,15 @@ class HostServer(
     private val connectedClients = ConcurrentHashMap<String, ClientHandler>()
 
     fun start(roomCode: String, roomInstanceId: String = "room_$roomCode"): Int {
+        if (roomCode.isBlank() || roomInstanceId.isBlank()) {
+            Log.w(TAG, "Rejected HostServer.start(): incomplete room identity.")
+            return 0
+        }
         if (isRunning) {
-            activeRoomCode = roomCode
-            activeRoomInstanceId = roomInstanceId
-            isRoomEnded = false
-            return activePort
+            if (activeRoomCode == roomCode && activeRoomInstanceId == roomInstanceId && !isRoomEnded) {
+                return activePort
+            }
+            stop()
         }
         if (!scope.isActive) {
             scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
@@ -170,7 +178,8 @@ class HostServer(
             val pingMsg = RoomSyncProtocol.NetMessage(
                 type = RoomSyncProtocol.MessageType.PING,
                 senderId = "HOST",
-                roomCode = activeRoomCode
+                roomCode = activeRoomCode,
+                roomInstanceId = activeRoomInstanceId
             ).toJson()
 
             connectedClients.forEach { (deviceId, handler) ->
@@ -196,6 +205,7 @@ class HostServer(
 
     fun broadcastSession(session: LocalRoomSession) {
         if (!isRunning) return
+        if (session.roomCode != activeRoomCode || session.roomInstanceId != activeRoomInstanceId) return
         if (session.roomState == RoomState.ENDED) {
             isRoomEnded = true
         }
@@ -209,7 +219,8 @@ class HostServer(
                 type = RoomSyncProtocol.MessageType.SYNC_SESSION,
                 senderId = session.hostDeviceId,
                 roomCode = session.roomCode,
-                payloadJson = scopedJson
+                payloadJson = scopedJson,
+                roomInstanceId = session.roomInstanceId
             ).toJson()
             handler.sendLine(msg)
         }
@@ -225,7 +236,8 @@ class HostServer(
             type = RoomSyncProtocol.MessageType.ROOM_CLOSED,
             senderId = endedSession.hostDeviceId,
             roomCode = endedSession.roomCode,
-            payloadJson = JSONObject().put("reason", reason).toString()
+            payloadJson = JSONObject().put("reason", reason).toString(),
+            roomInstanceId = endedSession.roomInstanceId
         ).toJson()
 
         connectedClients.forEach { (deviceId, handler) ->
@@ -238,7 +250,8 @@ class HostServer(
                 type = RoomSyncProtocol.MessageType.SYNC_SESSION,
                 senderId = endedSession.hostDeviceId,
                 roomCode = endedSession.roomCode,
-                payloadJson = endedJson
+                payloadJson = endedJson,
+                roomInstanceId = endedSession.roomInstanceId
             ).toJson()
             handler.sendLineImmediate(syncEndedMsg)
             handler.sendLineImmediate(closedMsg)
@@ -252,7 +265,8 @@ class HostServer(
             type = RoomSyncProtocol.MessageType.KICKED,
             senderId = "HOST",
             roomCode = activeRoomCode,
-            payloadJson = JSONObject().put("reason", reason).toString()
+            payloadJson = JSONObject().put("reason", reason).toString(),
+            roomInstanceId = activeRoomInstanceId
         ).toJson()
         handler.sendLineImmediate(kickedMsg)
         handler.close()
@@ -261,26 +275,54 @@ class HostServer(
     fun connectedClientCount(): Int = connectedClients.size
 
     fun stop() {
-        isRunning = false
-        isRoomEnded = true
+        val socketToClose: ServerSocket?
+        val jobToCancel: Job?
+        val hbToCancel: Job?
+        val scopeToCancel: CoroutineScope
+        val clientsToClose: List<ClientHandler>
+
+        synchronized(lifecycleLock) {
+            isRunning = false
+            isRoomEnded = true
+            socketToClose = serverSocket
+            serverSocket = null
+            jobToCancel = serverJob
+            serverJob = null
+            hbToCancel = heartbeatJob
+            heartbeatJob = null
+            scopeToCancel = scope
+            clientsToClose = connectedClients.values.toList()
+            connectedClients.clear()
+        }
 
         try {
-            serverSocket?.close()
+            socketToClose?.close()
         } catch (e: Exception) {
             Log.e(TAG, "Error closing server socket: ${e.message}")
         }
-        serverSocket = null
 
-        serverJob?.cancel()
-        serverJob = null
-        heartbeatJob?.cancel()
-        heartbeatJob = null
+        jobToCancel?.cancel()
+        hbToCancel?.cancel()
+        clientsToClose.forEach { it.close() }
 
-        connectedClients.values.forEach { it.close() }
-        connectedClients.clear()
-
-        if (scope.isActive) {
-            scope.cancel()
+        val stoppedLatch = CountDownLatch(1)
+        val scopeJob = scopeToCancel.coroutineContext[Job]
+        if (scopeToCancel.isActive) {
+            scopeToCancel.cancel()
+        }
+        if (scopeJob == null || scopeJob.isCompleted) {
+            stoppedLatch.countDown()
+        } else {
+            scopeJob.invokeOnCompletion {
+                stoppedLatch.countDown()
+            }
+        }
+        if (workerThreadFlag.get() != true) {
+            try {
+                stoppedLatch.await(250L, TimeUnit.MILLISECONDS)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
         }
         Log.d(TAG, "HostServer stopped.")
     }
@@ -315,6 +357,7 @@ class HostServer(
 
         fun startListening() {
             listenerJob = scope.launch(Dispatchers.IO) {
+                workerThreadFlag.set(true)
                 try {
                     socket.soTimeout = (clientTimeoutMs + 2_000L).toInt().coerceAtLeast(3_000)
                     writer = PrintWriter(socket.getOutputStream(), true)
@@ -351,6 +394,7 @@ class HostServer(
                             onGuestDisconnected(deviceId)
                         }
                     }
+                    workerThreadFlag.remove()
                 }
             }
         }
@@ -380,7 +424,10 @@ class HostServer(
                 }
 
                 else -> {
-                    if (!authenticated || isRoomEnded) {
+                    if (!authenticated || isRoomEnded ||
+                        expectedRoomCode != activeRoomCode ||
+                        expectedRoomInstanceId != activeRoomInstanceId
+                    ) {
                         sendRejectAndClose("Sessão não autenticada ou encerrada.")
                         return
                     }
@@ -394,18 +441,23 @@ class HostServer(
                         sendRejectAndClose("Acesso cruzado entre salas não permitido.")
                         return
                     }
+                    if (netMsg.roomInstanceId.isNotBlank() && netMsg.roomInstanceId != expectedRoomInstanceId) {
+                        sendRejectAndClose("Acesso cruzado entre gerações de sala não permitido.")
+                        return
+                    }
                     if (netMsg.type in HOST_ONLY_MESSAGE_TYPES) {
                         Log.w(TAG, "Blocked host-only command ${netMsg.type} from guest $deviceId")
                         return
                     }
 
                     lastPongTime = System.currentTimeMillis()
-                    // Enforce server-authenticated senderId and roomCode (never trust client-claimed identity)
+                    // Enforce server-authenticated senderId, roomCode, and roomInstanceId (never trust client-claimed identity)
                     onClientMessageReceived(
                         netMsg.copy(
                             senderId = cred.deviceId,
                             roomCode = expectedRoomCode,
-                            authToken = cred.token
+                            authToken = cred.token,
+                            roomInstanceId = expectedRoomInstanceId
                         )
                     )
                 }
@@ -483,7 +535,8 @@ class HostServer(
                     type = RoomSyncProtocol.MessageType.HOST_ACK,
                     senderId = "HOST",
                     roomCode = expectedRoomCode,
-                    payloadJson = ackPayload
+                    payloadJson = ackPayload,
+                    roomInstanceId = expectedRoomInstanceId
                 ).toJson()
                 sendLineImmediate(ackMsg)
 

@@ -58,13 +58,20 @@ object RoomSyncProtocol {
         val senderId: String = "",
         val roomCode: String = "",
         val payloadJson: String = "",
-        val authToken: String = ""
+        val authToken: String = "",
+        val roomInstanceId: String = ""
     ) {
+        fun hasCompleteRoomIdentity(): Boolean =
+            roomCode.isNotBlank() && roomInstanceId.isNotBlank()
+
         fun toJson(): String {
             val json = JSONObject()
             json.put("type", type.name)
             json.put("senderId", senderId)
             json.put("roomCode", roomCode)
+            if (roomInstanceId.isNotBlank()) {
+                json.put("roomInstanceId", roomInstanceId)
+            }
             json.put("payload", payloadJson)
             if (authToken.isNotBlank()) {
                 json.put("authToken", authToken)
@@ -83,7 +90,8 @@ object RoomSyncProtocol {
                     val roomCode = json.optString("roomCode", "")
                     val payload = json.optString("payload", "")
                     val authToken = json.optString("authToken", "")
-                    NetMessage(type, senderId, roomCode, payload, authToken)
+                    val roomInstanceId = json.optString("roomInstanceId", "")
+                    NetMessage(type, senderId, roomCode, payload, authToken, roomInstanceId)
                 } catch (_: Exception) {
                     null
                 }

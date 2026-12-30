@@ -377,7 +377,8 @@ class GuestClient(
                         type = RoomSyncProtocol.MessageType.PONG,
                         senderId = assignedDeviceId.ifBlank { currentDeviceId },
                         roomCode = currentPin,
-                        authToken = sessionToken
+                        authToken = sessionToken,
+                        roomInstanceId = roomInstanceId
                     )
                 )
             }
@@ -412,7 +413,8 @@ class GuestClient(
         val authenticatedMsg = msg.copy(
             senderId = assignedDeviceId.ifBlank { msg.senderId },
             roomCode = currentPin.ifBlank { msg.roomCode },
-            authToken = sessionToken.ifBlank { msg.authToken }
+            authToken = sessionToken.ifBlank { msg.authToken },
+            roomInstanceId = roomInstanceId.ifBlank { msg.roomInstanceId }
         )
         scope.launch(Dispatchers.IO) {
             writeLineImmediate(authenticatedMsg.toJson())
