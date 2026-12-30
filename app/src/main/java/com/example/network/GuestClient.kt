@@ -20,6 +20,7 @@ import java.io.PrintWriter
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -30,7 +31,8 @@ import java.util.concurrent.atomic.AtomicReference
  * Client TCP Socket worker for guest devices connecting to Host on local network.
  * Micro-Sprint 2.3-B / 2.3-C-R3-R5:
  * - Bounded socket read timeout (soTimeout) aligned with Host PING heartbeat (no infinite readLine block).
- * - Monotonic [ClientGeneration] isolation so stale listener/reconnect loops cannot mutate a newer connection.
+ * - Monotonic [ClientGeneration] isolation with retired-generation tracking so stale listener/reconnect loops
+ *   cannot mutate a newer connection and EVERY terminal exit cancels [ClientGeneration.scopeJob] deterministically.
  * - Strict roomCode and roomInstanceId validation on SYNC_SESSION, ROOM_CLOSED, KICKED, JOIN_REJECTED, PING, and reconnect HOST_ACK.
  * - Preserves server-assigned deviceId & sessionToken across valid reconnects without duplicating participants.
  * - Supports synchronous immediate delivery ([sendActionImmediate]) for clean LEAVE_ROOM before disconnect.
@@ -102,11 +104,19 @@ class GuestClient(
                 socket = null
             }
         }
+
+        fun isSocketClosed(): Boolean {
+            synchronized(socketCloseLock) {
+                val s = socket
+                return s == null || s.isClosed
+            }
+        }
     }
 
     private val TAG = "GuestClient"
     private val lifecycleLock = Any()
     private val generationSequence = AtomicLong(0L)
+    private val retiredGenerations = ConcurrentHashMap<Long, ClientGeneration>()
 
     @Volatile
     private var activeGeneration: ClientGeneration? = null
@@ -133,6 +143,20 @@ class GuestClient(
         return isCurrentGeneration(gen) && !gen.manualDisconnect.get() && !gen.terminated.get()
     }
 
+    private fun cancelGenerationScope(gen: ClientGeneration) {
+        gen.connectionJob?.cancel()
+        gen.connectionJob = null
+        gen.closeSocketQuietly()
+        if (gen.scope.isActive) {
+            gen.scope.cancel()
+        }
+        gen.scopeJob.cancel()
+        if (gen.scopeJob.isCompleted) {
+            retiredGenerations.remove(gen.id, gen)
+            gen.stoppedLatch.countDown()
+        }
+    }
+
     fun connect(
         hostIp: String,
         port: Int = RoomSyncProtocol.DEFAULT_PORT,
@@ -147,9 +171,10 @@ class GuestClient(
         expectedRoomInstanceId: String = "",
         onHandshakeResult: ((Boolean, String) -> Unit)? = null
     ) {
+        val previousToCancel: ClientGeneration?
         val gen: ClientGeneration
         synchronized(lifecycleLock) {
-            retireActiveGenerationLocked()
+            previousToCancel = detachActiveGenerationLocked(markManualDisconnect = true)
 
             val genId = generationSequence.incrementAndGet()
             val cleanExpectedInstance = expectedRoomInstanceId.trim()
@@ -171,6 +196,7 @@ class GuestClient(
             )
             gen.scopeJob.invokeOnCompletion {
                 gen.closeSocketQuietly()
+                retiredGenerations.remove(gen.id, gen)
                 gen.stoppedLatch.countDown()
             }
 
@@ -179,6 +205,10 @@ class GuestClient(
             assignedDeviceId = gen.assignedDeviceId
             sessionToken = gen.sessionToken
             roomInstanceId = gen.roomInstanceId
+        }
+
+        if (previousToCancel != null) {
+            cancelGenerationScope(previousToCancel)
         }
 
         gen.connectionJob = gen.scope.launch {
@@ -244,6 +274,7 @@ class GuestClient(
         withContext(Dispatchers.IO) {
             if (!isGenerationActive(gen)) {
                 onHandshakeResult?.invoke(false, "Conexão encerrada.")
+                cancelGenerationScope(gen)
                 return@withContext
             }
 
@@ -262,6 +293,7 @@ class GuestClient(
                     if (!isGenerationActive(gen)) {
                         runCatching { newSocket.close() }
                         onHandshakeResult?.invoke(false, "Conexão encerrada.")
+                        cancelGenerationScope(gen)
                         return@withContext
                     }
                     gen.socket = newSocket
@@ -297,8 +329,8 @@ class GuestClient(
                 }
 
                 if (!isGenerationActive(gen)) {
-                    gen.closeSocketQuietly()
                     onHandshakeResult?.invoke(false, "Conexão encerrada.")
+                    cancelGenerationScope(gen)
                     return@withContext
                 }
 
@@ -313,8 +345,12 @@ class GuestClient(
 
                         if (netMsg.roomCode.isNotBlank() && netMsg.roomCode != gen.pin) {
                             val reason = "PIN de sala divergente no handshake."
-                            terminateGeneration(gen, reason, notifyTerminated = isReconnect)
-                            onHandshakeResult?.invoke(false, reason)
+                            terminateGeneration(
+                                gen = gen,
+                                reason = reason,
+                                notifyTerminated = isReconnect,
+                                onHandshakeResult = onHandshakeResult
+                            )
                             return@withContext
                         }
 
@@ -325,8 +361,12 @@ class GuestClient(
                             serverRoomInstId != expectedInstance
                         ) {
                             val reason = "Sala substituída por uma nova geração durante a reconexão."
-                            terminateGeneration(gen, reason, notifyTerminated = true)
-                            onHandshakeResult?.invoke(false, reason)
+                            terminateGeneration(
+                                gen = gen,
+                                reason = reason,
+                                notifyTerminated = true,
+                                onHandshakeResult = onHandshakeResult
+                            )
                             return@withContext
                         }
 
@@ -341,8 +381,8 @@ class GuestClient(
                         }
 
                         if (!isGenerationActive(gen)) {
-                            gen.closeSocketQuietly()
                             onHandshakeResult?.invoke(false, "Conexão encerrada.")
+                            cancelGenerationScope(gen)
                             return@withContext
                         }
 
@@ -360,25 +400,32 @@ class GuestClient(
 
                     RoomSyncProtocol.MessageType.JOIN_REJECTED -> {
                         val reason = netMsg.payloadJson.ifBlank { "PIN inválido ou sala encerrada." }
-                        terminateGeneration(gen, reason, notifyTerminated = isReconnect)
-                        onHandshakeResult?.invoke(false, reason)
+                        terminateGeneration(
+                            gen = gen,
+                            reason = reason,
+                            notifyTerminated = isReconnect,
+                            onHandshakeResult = onHandshakeResult
+                        )
                     }
 
                     RoomSyncProtocol.MessageType.ROOM_CLOSED -> {
                         val reason = parseReason(netMsg.payloadJson, "Sala encerrada pelo anfitrião.")
-                        terminateGeneration(gen, reason, notifyTerminated = true)
-                        onHandshakeResult?.invoke(false, reason)
+                        terminateGeneration(
+                            gen = gen,
+                            reason = reason,
+                            notifyTerminated = true,
+                            onHandshakeResult = onHandshakeResult
+                        )
                     }
 
                     else -> {
                         val reason = "Resposta inesperada do servidor do Anfitrião."
-                        gen.isConnected = false
-                        if (isCurrentGeneration(gen)) {
-                            isConnected = false
-                            onConnectionStatusChanged(false, reason)
-                        }
-                        onHandshakeResult?.invoke(false, reason)
-                        gen.closeSocketQuietly()
+                        terminateGeneration(
+                            gen = gen,
+                            reason = reason,
+                            notifyTerminated = false,
+                            onHandshakeResult = onHandshakeResult
+                        )
                     }
                 }
             } catch (e: Exception) {
@@ -394,13 +441,18 @@ class GuestClient(
 
                 if (!isGenerationActive(gen)) {
                     onHandshakeResult?.invoke(false, "Conexão encerrada.")
+                    cancelGenerationScope(gen)
                     return@withContext
                 }
 
                 if (!isReconnect) {
                     val reason = "Não foi possível conectar ao Anfitrião em ${gen.hostIp}:${gen.port}"
-                    onConnectionStatusChanged(false, reason)
-                    onHandshakeResult?.invoke(false, reason)
+                    terminateGeneration(
+                        gen = gen,
+                        reason = reason,
+                        notifyTerminated = false,
+                        onHandshakeResult = onHandshakeResult
+                    )
                 } else {
                     scheduleNextReconnectOrTerminate(gen, attemptNumber)
                 }
@@ -446,7 +498,10 @@ class GuestClient(
         attemptNumber: Int,
         lastReason: String = "Conexão perdida com o Anfitrião."
     ) {
-        if (!isGenerationActive(gen) || !gen.scope.isActive) return
+        if (!isGenerationActive(gen) || !gen.scope.isActive) {
+            cancelGenerationScope(gen)
+            return
+        }
 
         val nextAttempt = attemptNumber + 1
         if (nextAttempt > maxReconnectAttempts) {
@@ -458,6 +513,8 @@ class GuestClient(
         delay(reconnectBaseDelayMs * nextAttempt)
         if (isGenerationActive(gen) && gen.scope.isActive) {
             attemptConnection(gen = gen, isReconnect = true, attemptNumber = nextAttempt)
+        } else {
+            cancelGenerationScope(gen)
         }
     }
 
@@ -538,19 +595,48 @@ class GuestClient(
         }
     }
 
-    private fun terminateGeneration(gen: ClientGeneration, reason: String, notifyTerminated: Boolean) {
-        if (gen.terminated.compareAndSet(false, true)) {
+    /**
+     * Encerra definitivamente a geração [gen] de forma idempotente:
+     * - Desvincula [activeGeneration] sob [lifecycleLock] e registra [gen] em [retiredGenerations].
+     * - Fecha o socket imediatamente e notifica callbacks fora de qualquer lock (sem deadlock em reentrância).
+     * - Cancela explicitamente [ClientGeneration.connectionJob], [ClientGeneration.scope] e
+     *   [ClientGeneration.scopeJob], garantindo a conclusão do SupervisorJob e a liberação de [ClientGeneration.stoppedLatch].
+     */
+    private fun terminateGeneration(
+        gen: ClientGeneration,
+        reason: String,
+        notifyTerminated: Boolean,
+        onHandshakeResult: ((Boolean, String) -> Unit)? = null
+    ) {
+        if (!gen.terminated.compareAndSet(false, true)) {
+            cancelGenerationScope(gen)
+            return
+        }
+
+        val wasCurrent: Boolean
+        synchronized(lifecycleLock) {
+            wasCurrent = activeGeneration === gen
             gen.isConnected = false
             gen.sessionToken = ""
-            if (isCurrentGeneration(gen)) {
+            if (wasCurrent) {
+                activeGeneration = null
                 isConnected = false
                 sessionToken = ""
+            }
+            retiredGenerations[gen.id] = gen
+        }
+
+        try {
+            gen.closeSocketQuietly()
+            if (wasCurrent) {
                 onConnectionStatusChanged(false, reason)
             }
-            gen.closeSocketQuietly()
-            if (notifyTerminated && isCurrentGeneration(gen)) {
+            onHandshakeResult?.invoke(false, reason)
+            if (notifyTerminated && wasCurrent) {
                 onRoomTerminated(reason)
             }
+        } finally {
+            cancelGenerationScope(gen)
         }
     }
 
@@ -614,40 +700,68 @@ class GuestClient(
         }
     }
 
-    private fun retireActiveGenerationLocked(): ClientGeneration? {
+    private fun detachActiveGenerationLocked(markManualDisconnect: Boolean): ClientGeneration? {
         val existing = activeGeneration ?: return null
         activeGeneration = null
-        existing.manualDisconnect.set(true)
+        if (markManualDisconnect) {
+            existing.manualDisconnect.set(true)
+        }
         existing.isConnected = false
         existing.sessionToken = ""
-        existing.connectionJob?.cancel()
-        existing.connectionJob = null
-        existing.closeSocketQuietly()
-        if (existing.scope.isActive) {
-            existing.scope.cancel()
-        }
+        retiredGenerations[existing.id] = existing
         return existing
     }
 
     fun disconnect() {
-        val retired: ClientGeneration?
+        val retiredActive: ClientGeneration?
+        val retiredSnapshot: List<ClientGeneration>
         synchronized(lifecycleLock) {
             isConnected = false
             sessionToken = ""
-            retired = retireActiveGenerationLocked()
+            retiredActive = detachActiveGenerationLocked(markManualDisconnect = true)
+            retiredSnapshot = retiredGenerations.values.toList()
         }
-        if (retired != null && retired.scopeJob.isCompleted) {
-            retired.stoppedLatch.countDown()
+        if (retiredActive != null) {
+            cancelGenerationScope(retiredActive)
         }
+        retiredSnapshot.forEach { gen ->
+            if (gen !== retiredActive) {
+                cancelGenerationScope(gen)
+            }
+        }
+    }
+
+    internal fun getRetiredGenerationsCountForTesting(): Int = retiredGenerations.size
+
+    internal fun isSocketClosedForTesting(): Boolean {
+        val activeClosed = activeGeneration?.isSocketClosed() ?: true
+        val retiredClosed = retiredGenerations.values.all { it.isSocketClosed() }
+        return activeClosed && retiredClosed
     }
 
     internal fun hasActiveJobsForTesting(): Boolean {
-        val gen = activeGeneration ?: return false
-        return !gen.scopeJob.isCompleted
+        val activeRunning = activeGeneration?.let { !it.scopeJob.isCompleted } ?: false
+        val retiredRunning = retiredGenerations.values.any { !it.scopeJob.isCompleted }
+        return activeRunning || retiredRunning
     }
 
     internal fun awaitDisconnectedForTesting(timeoutMs: Long = 3_000L): Boolean {
-        val gen = activeGeneration ?: return true
-        return gen.stoppedLatch.await(timeoutMs, TimeUnit.MILLISECONDS)
+        val deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs.coerceAtLeast(1L))
+        val targets = buildList {
+            activeGeneration?.let { add(it) }
+            addAll(retiredGenerations.values)
+        }.distinctBy { it.id }
+
+        for (gen in targets) {
+            val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime())
+            if (remainingMs <= 0L) return false
+            if (!gen.stoppedLatch.await(remainingMs, TimeUnit.MILLISECONDS)) {
+                return false
+            }
+        }
+        return activeGeneration == null &&
+            retiredGenerations.isEmpty() &&
+            !hasActiveJobsForTesting() &&
+            isSocketClosedForTesting()
     }
 }

@@ -1891,4 +1891,390 @@ class TcpGenerationLifecycleIsolationSprint23CR3R5Test {
             assertTrue(server.awaitFullyStoppedForTesting(5_000L))
         }
     }
+
+    // -------------------------------------------------------------------------
+    // CENÁRIO 19: Encerramento completo de escopo/SupervisorJob do GuestClient após ROOM_CLOSED (sem disconnect manual)
+    // -------------------------------------------------------------------------
+    @Test
+    fun scenario19_guestClientFinalizesScopeAndJobsAfterRoomClosedWithoutManualDisconnect() {
+        val roomCode = "6919"
+        val roomInst = "inst_s19"
+        val port = allocateEphemeralPort()
+        val connectedLatch = CountDownLatch(1)
+        val terminatedLatch = CountDownLatch(1)
+        val terminatedReason = AtomicReference<String?>(null)
+
+        val server = HostServer(
+            preferredPort = port,
+            authRegistry = RoomAuthRegistry(),
+            onClientMessageReceived = {},
+            onGuestConnected = {},
+            onGuestDisconnected = {},
+            onGuestConnectedScoped = { _, inst, _ -> if (inst == roomInst) connectedLatch.countDown() }
+        )
+
+        val client = GuestClient(
+            onSessionSynced = {},
+            onConnectionStatusChanged = { _, _ -> },
+            onRoomTerminated = { reason ->
+                terminatedReason.set(reason)
+                terminatedLatch.countDown()
+            }
+        )
+
+        try {
+            val boundPort = server.start(roomCode, roomInst)
+            val (ok, _) = client.connectAndAwaitHandshake(
+                hostIp = "127.0.0.1",
+                port = boundPort,
+                pin = roomCode,
+                guestDeviceId = "DEV_S19",
+                guestName = "Guest S19"
+            )
+            assertTrue(ok)
+            assertTrue(connectedLatch.await(3, TimeUnit.SECONDS))
+            assertTrue("Enquanto conectado, GuestClient deve manter geração ativa", client.hasActiveJobsForTesting())
+
+            val endedSession = LocalRoomSession(
+                roomCode = roomCode,
+                roomInstanceId = roomInst,
+                hostDeviceId = "HOST_S19",
+                roomState = RoomState.ENDED
+            )
+            assertTrue(server.broadcastRoomClosed(endedSession, "Sala encerrada S19"))
+            assertTrue("onRoomTerminated deve ser disparado após ROOM_CLOSED", terminatedLatch.await(3, TimeUnit.SECONDS))
+            assertNotNull(terminatedReason.get())
+
+            // Sem chamar client.disconnect(): o próprio terminateGeneration() deve cancelar scopeJob e liberar stoppedLatch
+            assertTrue(
+                "GuestClient deve finalizar escopo e jobs automaticamente após ROOM_CLOSED",
+                client.awaitDisconnectedForTesting(3_000L)
+            )
+            assertFalse("SupervisorJob não pode permanecer ativo após ROOM_CLOSED", client.hasActiveJobsForTesting())
+            assertTrue("Socket do GuestClient deve estar fechado", client.isSocketClosedForTesting())
+            assertEquals(0, client.getRetiredGenerationsCountForTesting())
+            assertFalse(client.isConnected)
+            assertEquals("", client.sessionToken)
+        } finally {
+            server.stop()
+            assertTrue(server.awaitFullyStoppedForTesting(3_000L))
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // CENÁRIO 20: Encerramento completo de escopo/SupervisorJob do GuestClient após KICKED (sem disconnect manual)
+    // -------------------------------------------------------------------------
+    @Test
+    fun scenario20_guestClientFinalizesScopeAndJobsAfterKickedWithoutManualDisconnect() {
+        val roomCode = "7020"
+        val roomInst = "inst_s20"
+        val port = allocateEphemeralPort()
+        val connectedLatch = CountDownLatch(1)
+        val terminatedLatch = CountDownLatch(1)
+        val terminatedReason = AtomicReference<String?>(null)
+
+        val server = HostServer(
+            preferredPort = port,
+            authRegistry = RoomAuthRegistry(),
+            onClientMessageReceived = {},
+            onGuestConnected = {},
+            onGuestDisconnected = {},
+            onGuestConnectedScoped = { _, inst, _ -> if (inst == roomInst) connectedLatch.countDown() }
+        )
+
+        val client = GuestClient(
+            onSessionSynced = {},
+            onConnectionStatusChanged = { _, _ -> },
+            onRoomTerminated = { reason ->
+                terminatedReason.set(reason)
+                terminatedLatch.countDown()
+            }
+        )
+
+        try {
+            val boundPort = server.start(roomCode, roomInst)
+            val (ok, _) = client.connectAndAwaitHandshake(
+                hostIp = "127.0.0.1",
+                port = boundPort,
+                pin = roomCode,
+                guestDeviceId = "DEV_S20",
+                guestName = "Guest S20"
+            )
+            assertTrue(ok)
+            assertTrue(connectedLatch.await(3, TimeUnit.SECONDS))
+            assertTrue(client.hasActiveJobsForTesting())
+
+            assertTrue(server.kickClient(client.assignedDeviceId, "Removido no S20", roomInst, roomCode))
+            assertTrue("onRoomTerminated deve ser disparado após KICKED", terminatedLatch.await(3, TimeUnit.SECONDS))
+            assertEquals("Removido no S20", terminatedReason.get())
+
+            // Sem chamar client.disconnect(): geração encerrada deve concluir integralmente
+            assertTrue(
+                "GuestClient deve finalizar escopo e jobs automaticamente após KICKED",
+                client.awaitDisconnectedForTesting(3_000L)
+            )
+            assertFalse("SupervisorJob não pode permanecer ativo após KICKED", client.hasActiveJobsForTesting())
+            assertTrue(client.isSocketClosedForTesting())
+            assertEquals(0, client.getRetiredGenerationsCountForTesting())
+            assertFalse(client.isConnected)
+            assertEquals("", client.sessionToken)
+        } finally {
+            server.stop()
+            assertTrue(server.awaitFullyStoppedForTesting(3_000L))
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // CENÁRIO 21: Encerramento completo do GuestClient após JOIN_REJECTED (handshake e sessão ativa),
+    // falha definitiva de reconexão e falha de conexão inicial (todos sem disconnect manual)
+    // -------------------------------------------------------------------------
+    @Test
+    fun scenario21_guestClientFinalizesScopeAndJobsAfterJoinRejectedAndReconnectExhaustion() {
+        val roomCode = "7121"
+        val roomInst = "inst_s21"
+        val port = allocateEphemeralPort()
+        val server = HostServer(
+            preferredPort = port,
+            authRegistry = RoomAuthRegistry(),
+            onClientMessageReceived = {},
+            onGuestConnected = {},
+            onGuestDisconnected = {}
+        )
+
+        try {
+            val boundPort = server.start(roomCode, roomInst)
+
+            // Parte A: JOIN_REJECTED durante o handshake (PIN inválido)
+            val rejectedHandshakeClient = GuestClient(
+                onSessionSynced = {},
+                onConnectionStatusChanged = { _, _ -> }
+            )
+            val (okWrongPin, _) = rejectedHandshakeClient.connectAndAwaitHandshake(
+                hostIp = "127.0.0.1",
+                port = boundPort,
+                pin = "9999",
+                guestDeviceId = "DEV_S21_A",
+                guestName = "Guest WrongPin"
+            )
+            assertFalse(okWrongPin)
+            assertTrue(
+                "GuestClient deve finalizar escopo após JOIN_REJECTED no handshake",
+                rejectedHandshakeClient.awaitDisconnectedForTesting(3_000L)
+            )
+            assertFalse(rejectedHandshakeClient.hasActiveJobsForTesting())
+            assertTrue(rejectedHandshakeClient.isSocketClosedForTesting())
+            assertEquals(0, rejectedHandshakeClient.getRetiredGenerationsCountForTesting())
+
+            // Parte B: JOIN_REJECTED recebido durante sessão ativa (servidor invalida sessão)
+            val fakeServer = ServerSocket(0)
+            val fakePort = fakeServer.localPort
+            val activeRejectTerminated = CountDownLatch(1)
+            val executor = Executors.newSingleThreadExecutor()
+            val activeRejectClient = GuestClient(
+                onSessionSynced = {},
+                onConnectionStatusChanged = { _, _ -> },
+                onRoomTerminated = { activeRejectTerminated.countDown() }
+            )
+            try {
+                executor.submit {
+                    fakeServer.accept().use { sock ->
+                        val reader = BufferedReader(InputStreamReader(sock.getInputStream()))
+                        val writer = PrintWriter(sock.getOutputStream(), true)
+                        reader.readLine() // HELLO
+                        val ackPayload = JSONObject()
+                            .put("deviceId", "TCP_S21_B")
+                            .put("sessionToken", "tok_s21_b_12345678901234567890")
+                            .put("roomInstanceId", roomInst)
+                            .toString()
+                        writer.println(
+                            RoomSyncProtocol.NetMessage(
+                                type = RoomSyncProtocol.MessageType.HOST_ACK,
+                                senderId = "HOST",
+                                roomCode = roomCode,
+                                payloadJson = ackPayload,
+                                roomInstanceId = roomInst
+                            ).toJson()
+                        )
+                        writer.println(
+                            RoomSyncProtocol.NetMessage(
+                                type = RoomSyncProtocol.MessageType.JOIN_REJECTED,
+                                senderId = "HOST",
+                                roomCode = roomCode,
+                                payloadJson = "Sessão revogada pelo servidor",
+                                roomInstanceId = roomInst
+                            ).toJson()
+                        )
+                        writer.flush()
+                    }
+                }
+                val (okActive, _) = activeRejectClient.connectAndAwaitHandshake(
+                    hostIp = "127.0.0.1",
+                    port = fakePort,
+                    pin = roomCode,
+                    guestDeviceId = "DEV_S21_B",
+                    guestName = "Guest S21 B"
+                )
+                assertTrue(okActive)
+                assertTrue(activeRejectTerminated.await(3, TimeUnit.SECONDS))
+                assertTrue(
+                    "GuestClient deve finalizar escopo após JOIN_REJECTED em sessão ativa",
+                    activeRejectClient.awaitDisconnectedForTesting(3_000L)
+                )
+                assertFalse(activeRejectClient.hasActiveJobsForTesting())
+                assertTrue(activeRejectClient.isSocketClosedForTesting())
+                assertEquals(0, activeRejectClient.getRetiredGenerationsCountForTesting())
+            } finally {
+                runCatching { fakeServer.close() }
+                executor.shutdownNow()
+            }
+
+            // Parte C: Falha definitiva de reconexão após queda abrupta do servidor
+            val reconnectExhaustedLatch = CountDownLatch(1)
+            val unstableLatch = CountDownLatch(1)
+            val exhaustingClient = GuestClient(
+                connectTimeoutMs = 500,
+                readTimeoutMs = 3_000,
+                maxReconnectAttempts = 1,
+                reconnectBaseDelayMs = 10L,
+                onSessionSynced = {},
+                onConnectionStatusChanged = { _, _ -> },
+                onHostUnstable = { unstableLatch.countDown() },
+                onRoomTerminated = { reconnectExhaustedLatch.countDown() }
+            )
+            val (okBeforeDrop, _) = exhaustingClient.connectAndAwaitHandshake(
+                hostIp = "127.0.0.1",
+                port = boundPort,
+                pin = roomCode,
+                guestDeviceId = "DEV_S21_C",
+                guestName = "Guest S21 C"
+            )
+            assertTrue(okBeforeDrop)
+
+            // Para o HostServer abruptamente sem ROOM_CLOSED para forçar reconexão e esgotamento
+            server.stop()
+            assertTrue(server.awaitFullyStoppedForTesting(3_000L))
+            assertTrue("Cliente deve detectar instabilidade", unstableLatch.await(3, TimeUnit.SECONDS))
+            assertTrue("Cliente deve encerrar após esgotar tentativas de reconexão", reconnectExhaustedLatch.await(5, TimeUnit.SECONDS))
+            assertTrue(
+                "GuestClient deve finalizar escopo após falha definitiva de reconexão",
+                exhaustingClient.awaitDisconnectedForTesting(3_000L)
+            )
+            assertFalse(exhaustingClient.hasActiveJobsForTesting())
+            assertTrue(exhaustingClient.isSocketClosedForTesting())
+            assertEquals(0, exhaustingClient.getRetiredGenerationsCountForTesting())
+
+            // Parte D: Falha na conexão inicial contra porta fechada
+            val unreachablePort = allocateEphemeralPort()
+            val failedInitClient = GuestClient(
+                connectTimeoutMs = 500,
+                onSessionSynced = {},
+                onConnectionStatusChanged = { _, _ -> }
+            )
+            val (okInitFail, _) = failedInitClient.connectAndAwaitHandshake(
+                hostIp = "127.0.0.1",
+                port = unreachablePort,
+                pin = roomCode,
+                guestDeviceId = "DEV_S21_D",
+                guestName = "Guest S21 D"
+            )
+            assertFalse(okInitFail)
+            assertTrue(
+                "GuestClient deve finalizar escopo após falha da conexão inicial",
+                failedInitClient.awaitDisconnectedForTesting(3_000L)
+            )
+            assertFalse(failedInitClient.hasActiveJobsForTesting())
+            assertTrue(failedInitClient.isSocketClosedForTesting())
+            assertEquals(0, failedInitClient.getRetiredGenerationsCountForTesting())
+        } finally {
+            server.stop()
+            assertTrue(server.awaitFullyStoppedForTesting(3_000L))
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // CENÁRIO 22: Reconexão/substituição reentrante dentro de onRoomTerminated no mesmo GuestClient
+    // -------------------------------------------------------------------------
+    @Test
+    fun scenario22_guestClientReentrantReconnectInsideOnRoomTerminatedNeverDeadlocksOrLeaks() {
+        val portG1 = allocateEphemeralPort()
+        val portG2 = allocateEphemeralPort()
+        val serverG1 = HostServer(
+            preferredPort = portG1,
+            authRegistry = RoomAuthRegistry(),
+            onClientMessageReceived = {},
+            onGuestConnected = {},
+            onGuestDisconnected = {}
+        )
+        val serverG2 = HostServer(
+            preferredPort = portG2,
+            authRegistry = RoomAuthRegistry(),
+            onClientMessageReceived = {},
+            onGuestConnected = {},
+            onGuestDisconnected = {}
+        )
+
+        val g2HandshakeDone = CountDownLatch(1)
+        val g2ConnectedOk = AtomicBoolean(false)
+        lateinit var client: GuestClient
+
+        try {
+            val boundPort1 = serverG1.start("7221", "inst_s22_g1")
+            val boundPort2 = serverG2.start("7222", "inst_s22_g2")
+
+            client = GuestClient(
+                onSessionSynced = {},
+                onConnectionStatusChanged = { _, _ -> },
+                onRoomTerminated = {
+                    // Reentrância direta: inicia nova geração G2 no mesmo GuestClient dentro do callback de encerramento de G1
+                    client.connect(
+                        hostIp = "127.0.0.1",
+                        port = boundPort2,
+                        pin = "7222",
+                        guestDeviceId = "DEV_S22",
+                        guestName = "Guest S22 Reentrant",
+                        onHandshakeResult = { ok, _ ->
+                            g2ConnectedOk.set(ok)
+                            g2HandshakeDone.countDown()
+                        }
+                    )
+                }
+            )
+
+            val (ok1, _) = client.connectAndAwaitHandshake(
+                hostIp = "127.0.0.1",
+                port = boundPort1,
+                pin = "7221",
+                guestDeviceId = "DEV_S22",
+                guestName = "Guest S22"
+            )
+            assertTrue(ok1)
+
+            // Encerra G1 -> dispara onRoomTerminated -> reconecta reentrantemente em G2
+            serverG1.broadcastRoomClosed(
+                LocalRoomSession(
+                    roomCode = "7221",
+                    roomInstanceId = "inst_s22_g1",
+                    hostDeviceId = "HOST_G1",
+                    roomState = RoomState.ENDED
+                )
+            )
+            assertTrue("Reconexão reentrante em G2 não pode travar", g2HandshakeDone.await(5, TimeUnit.SECONDS))
+            assertTrue("Conexão em G2 deve concluir com sucesso", g2ConnectedOk.get())
+            assertTrue(client.isConnected)
+            assertEquals("inst_s22_g2", client.roomInstanceId)
+
+            // Após disconnect final, TODAS as gerações (G1 aposentada + G2 ativa) devem estar 100% encerradas
+            client.disconnect()
+            assertTrue(client.awaitDisconnectedForTesting(3_000L))
+            assertFalse(client.hasActiveJobsForTesting())
+            assertTrue(client.isSocketClosedForTesting())
+            assertEquals(0, client.getRetiredGenerationsCountForTesting())
+        } finally {
+            serverG1.stop()
+            serverG2.stop()
+            assertTrue(serverG1.awaitFullyStoppedForTesting(3_000L))
+            assertTrue(serverG2.awaitFullyStoppedForTesting(3_000L))
+        }
+    }
 }
+
