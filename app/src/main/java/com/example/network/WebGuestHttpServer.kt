@@ -30,12 +30,14 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.URI
 import java.security.MessageDigest
+import java.util.ArrayDeque
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -47,6 +49,11 @@ import java.util.concurrent.atomic.AtomicReference
  * - Strict same-origin CORS validation (no Access-Control-Allow-Origin: *).
  * - No hardcoded PIN "1234" bypass; IP-based brute-force rate limiting; payload size cap.
  * - Explicit HTTP 410 Gone + ENDED room state on closure; supports individual guest profile/preference updates via POST /api/profile.
+ *
+ * Micro-Sprint 2.3-C-R3-R2 Generation Isolation:
+ * - Every lifecycle start/stop cycle is encapsulated in a monotonic [ServerGeneration].
+ * - Sockets, coroutine scopes/jobs, activity maps, 410 drain state, and callbacks belong strictly to their generation.
+ * - Obsolete callbacks or delayed teardowns from a retired generation cannot mutate, leak into, or close a newer generation.
  */
 class WebGuestHttpServer(
     private val preferredPort: Int = RoomSyncProtocol.DEFAULT_WEB_PORT,
@@ -71,52 +78,84 @@ class WebGuestHttpServer(
         private const val SYNC_STOP_AWAIT_MS = 250L
     }
 
+    /**
+     * Isolates all mutable lifecycle state, sockets, coroutine scope/jobs, and callbacks
+     * for a single monotonic server generation so a retired generation can never interfere
+     * with a newly started generation on the same [WebGuestHttpServer] instance.
+     */
+    private class ServerGeneration(
+        val id: Long,
+        @Volatile var roomCode: String,
+        @Volatile var roomInstanceId: String
+    ) {
+        val scopeJob: CompletableJob = SupervisorJob()
+        val scope: CoroutineScope = CoroutineScope(Dispatchers.IO + scopeJob)
+        val socketCloseLock = Any()
+        val guestActivityLock = Any()
+
+        @Volatile var serverSocket: ServerSocket? = null
+        @Volatile var pendingClosingSocket: ServerSocket? = null
+        @Volatile var acceptJob: Job? = null
+        @Volatile var cleanupJob: Job? = null
+        @Volatile var closureDrainJob: Job? = null
+        @Volatile var trackedAcceptJob: Job? = null
+        @Volatile var trackedCleanupJob: Job? = null
+        @Volatile var trackedDrainJob: Job? = null
+
+        @Volatile var activePort: Int = 0
+        @Volatile var isRunning: Boolean = false
+        @Volatile var isDrainingClosure: Boolean = false
+        @Volatile var isRoomEnded: Boolean = false
+        @Volatile var isStopped: Boolean = false
+
+        val latestSessionRef = AtomicReference<LocalRoomSession?>(null)
+        val webGuestLastSeen = ConcurrentHashMap<String, Long>()
+        val transientDisconnectedGuests = ConcurrentHashMap.newKeySet<String>()
+        val webGuestActivitySeq = ConcurrentHashMap<String, Long>()
+        val activeWebGuestTokenHashes = ConcurrentHashMap<String, String>()
+        val activeClientSockets = ConcurrentHashMap.newKeySet<Socket>()
+
+        // Entrega determinística de HTTP 410 durante encerramento voluntário (apenas hashes SHA-256, nunca usáveis para auth)
+        val pending410DeliveryDeviceIds = ConcurrentHashMap.newKeySet<String>()
+        val pending410DeliveryTokenToDevice = ConcurrentHashMap<String, String>()
+        val activeRequestCount = AtomicInteger(0)
+        val deliveredRoomEndedResponseCount = AtomicInteger(0)
+        val onStoppedCallbacks = CopyOnWriteArrayList<() -> Unit>()
+        val stopCompletionWired = AtomicBoolean(false)
+        val closureDrainSignal = CompletableDeferred<Unit>()
+        val inFlightDrainedSignal = CompletableDeferred<Unit>()
+        val stoppedLatch = CountDownLatch(1)
+
+        fun hasActiveJobs(): Boolean {
+            return trackedAcceptJob?.isCompleted == false ||
+                trackedCleanupJob?.isCompleted == false ||
+                trackedDrainJob?.isCompleted == false ||
+                !scopeJob.isCompleted ||
+                activeRequestCount.get() > 0 ||
+                activeClientSockets.isNotEmpty()
+        }
+
+        fun isServerSocketClosed(): Boolean {
+            val sock = serverSocket ?: pendingClosingSocket
+            return sock == null || sock.isClosed
+        }
+    }
+
     private val TAG = "WebGuestHttpServer"
-    private var serverSocket: ServerSocket? = null
-    @Volatile
-    private var pendingClosingSocket: ServerSocket? = null
-    private var acceptJob: Job? = null
-    private var cleanupJob: Job? = null
-    private var closureDrainJob: Job? = null
-    @Volatile
-    private var lastTrackedAcceptJob: Job? = null
-    @Volatile
-    private var lastTrackedCleanupJob: Job? = null
-    @Volatile
-    private var lastTrackedDrainJob: Job? = null
-    @Volatile
-    private var lastTrackedScopeJob: Job? = null
 
-    private var scopeJob: CompletableJob = SupervisorJob()
-    private var scope = CoroutineScope(Dispatchers.IO + scopeJob)
-
-    private val guestActivityLock = Any()
+    // Lock hierarchy (strict): startSerializationLock -> lifecycleShutdownLock -> gen.guestActivityLock / gen.socketCloseLock
+    // Note: stop() / finalizeStopAsync() NEVER acquire startSerializationLock, eliminating start/stop deadlocks.
+    private val startSerializationLock = Any()
     private val lifecycleShutdownLock = Any()
-    private val socketCloseLock = Any()
-    private val latestSessionRef = AtomicReference<LocalRoomSession?>(null)
-    private val webGuestLastSeen = ConcurrentHashMap<String, Long>()
-    private val transientDisconnectedGuests = ConcurrentHashMap.newKeySet<String>()
-    private val webGuestActivitySeq = ConcurrentHashMap<String, Long>()
-    private val activeWebGuestTokenHashes = ConcurrentHashMap<String, String>()
-    private val activeClientSockets = ConcurrentHashMap.newKeySet<Socket>()
-
-    // Entrega determinística de HTTP 410 durante encerramento voluntário (apenas hashes SHA-256, nunca usáveis para auth)
-    private val pending410DeliveryDeviceIds = ConcurrentHashMap.newKeySet<String>()
-    private val pending410DeliveryTokenToDevice = ConcurrentHashMap<String, String>()
-    private val activeRequestCount = AtomicInteger(0)
-    private val deliveredRoomEndedResponseCountInternal = AtomicInteger(0)
-    private val onStoppedCallbacks = CopyOnWriteArrayList<() -> Unit>()
-    private val stopCompletionWired = AtomicBoolean(false)
-    private val serverWorkerThreadDepth = ThreadLocal.withInitial { 0 }
+    private val nextGenerationId = AtomicLong(0L)
 
     @Volatile
-    private var closureDrainSignal: CompletableDeferred<Unit> = CompletableDeferred()
+    private var currentGeneration: ServerGeneration? = null
 
-    @Volatile
-    private var inFlightDrainedSignal: CompletableDeferred<Unit> = CompletableDeferred()
+    private val retiredGenerations = ConcurrentHashMap.newKeySet<ServerGeneration>()
 
-    @Volatile
-    private var stoppedLatch: CountDownLatch = CountDownLatch(0)
+    // Tracks per-instance worker/callback generation stack on the calling thread for reentrancy and stale-callback rejection.
+    private val workerGenerationStack = ThreadLocal.withInitial { ArrayDeque<Long>() }
 
     @Volatile
     internal var beforeTransientDisconnectCallbackHookForTesting: ((String, String, Long) -> Unit)? = null
@@ -130,168 +169,217 @@ class WebGuestHttpServer(
     @Volatile
     internal var onServerSocketClosedForTesting: (() -> Unit)? = null
 
-    var activePort: Int = preferredPort
-        private set
-
     @Volatile
-    var isRunning: Boolean = false
-        private set
+    private var lastAssignedPort: Int = preferredPort
 
-    @Volatile
-    var isDrainingClosure: Boolean = false
-        private set
+    val activePort: Int
+        get() = currentGeneration?.activePort?.takeIf { it > 0 } ?: lastAssignedPort
+
+    val isRunning: Boolean
+        get() = currentGeneration?.isRunning == true
+
+    val isDrainingClosure: Boolean
+        get() = currentGeneration?.isDrainingClosure == true
 
     val deliveredRoomEndedResponseCount: Int
-        get() = deliveredRoomEndedResponseCountInternal.get()
+        get() = currentGeneration?.deliveredRoomEndedResponseCount?.get() ?: 0
 
-    @Volatile
-    private var activeRoomCode: String = ""
+    private fun isCurrentGeneration(gen: ServerGeneration): Boolean {
+        return currentGeneration === gen
+    }
 
-    @Volatile
-    private var activeRoomInstanceId: String = ""
+    private fun isGenerationActiveForCallbacks(gen: ServerGeneration): Boolean {
+        return currentGeneration === gen && gen.isRunning && !gen.isRoomEnded && !gen.isStopped && gen.scopeJob.isActive
+    }
 
-    @Volatile
-    private var isRoomEnded: Boolean = false
+    private fun currentWorkerGenerationId(): Long? {
+        val stack = workerGenerationStack.get() ?: return null
+        return if (stack.isEmpty()) null else stack.peek()
+    }
+
+    private fun isObsoleteWorkerCallbackFor(targetGen: ServerGeneration?): Boolean {
+        val workerGenId = currentWorkerGenerationId() ?: return false
+        return targetGen == null || workerGenId != targetGen.id
+    }
+
+    private inline fun <T> withGenerationWorkerGuard(gen: ServerGeneration, block: () -> T): T {
+        val stack = workerGenerationStack.get() ?: ArrayDeque<Long>().also { workerGenerationStack.set(it) }
+        stack.push(gen.id)
+        return try {
+            block()
+        } finally {
+            if (!stack.isEmpty()) {
+                stack.pop()
+            }
+            if (stack.isEmpty()) {
+                workerGenerationStack.remove()
+            }
+        }
+    }
 
     fun start(roomCode: String, initialSession: LocalRoomSession? = null): Int {
         val instanceId = initialSession?.roomInstanceId ?: "room_$roomCode"
-        if (isRunning && !isDrainingClosure) {
-            val isNewInstance = activeRoomInstanceId != instanceId
-            activeRoomCode = roomCode
-            activeRoomInstanceId = instanceId
-            isRoomEnded = false
-            if (isNewInstance) {
-                synchronized(guestActivityLock) {
-                    webGuestLastSeen.clear()
-                    transientDisconnectedGuests.clear()
-                    webGuestActivitySeq.clear()
-                    activeWebGuestTokenHashes.clear()
-                    pending410DeliveryDeviceIds.clear()
-                    pending410DeliveryTokenToDevice.clear()
+        synchronized(startSerializationLock) {
+            val existing = synchronized(lifecycleShutdownLock) { currentGeneration }
+            if (existing != null && existing.isRunning && !existing.isDrainingClosure && !existing.isStopped) {
+                val isNewInstance = existing.roomInstanceId != instanceId
+                existing.roomCode = roomCode
+                existing.roomInstanceId = instanceId
+                existing.isRoomEnded = false
+                if (isNewInstance) {
+                    synchronized(existing.guestActivityLock) {
+                        existing.webGuestLastSeen.clear()
+                        existing.transientDisconnectedGuests.clear()
+                        existing.webGuestActivitySeq.clear()
+                        existing.activeWebGuestTokenHashes.clear()
+                        existing.pending410DeliveryDeviceIds.clear()
+                        existing.pending410DeliveryTokenToDevice.clear()
+                    }
                 }
+                if (initialSession != null) {
+                    existing.latestSessionRef.set(initialSession)
+                }
+                return existing.activePort
             }
-            if (initialSession != null) latestSessionRef.set(initialSession)
-            return activePort
-        }
-        if (isDrainingClosure) {
-            stop()
-        }
-        if (!scopeJob.isActive) {
-            scopeJob = SupervisorJob()
-            scope = CoroutineScope(Dispatchers.IO + scopeJob)
-        }
 
-        synchronized(guestActivityLock) {
-            webGuestLastSeen.clear()
-            transientDisconnectedGuests.clear()
-            webGuestActivitySeq.clear()
-            activeWebGuestTokenHashes.clear()
-            pending410DeliveryDeviceIds.clear()
-            pending410DeliveryTokenToDevice.clear()
-        }
-        activeClientSockets.clear()
-        activeRequestCount.set(0)
-        deliveredRoomEndedResponseCountInternal.set(0)
-        onStoppedCallbacks.clear()
-        stopCompletionWired.set(false)
-        pendingClosingSocket = null
-        closureDrainSignal = CompletableDeferred()
-        inFlightDrainedSignal = CompletableDeferred()
-        stoppedLatch = CountDownLatch(1)
-        isDrainingClosure = false
-        activeRoomCode = roomCode
-        activeRoomInstanceId = instanceId
-        isRoomEnded = false
-        if (initialSession != null) {
-            latestSessionRef.set(initialSession)
-        }
+            if (existing != null && !existing.isStopped) {
+                finalizeStopSync(existing)
+            } else if (existing != null && !existing.isServerSocketClosed()) {
+                closeServerSocketSafely(existing, null)
+            }
 
-        try {
-            var portToTry = preferredPort
-            var created = false
-            while (!created && portToTry < preferredPort + 10) {
+            var boundSocket: ServerSocket? = null
+            try {
+                var portToTry = preferredPort
+                while (boundSocket == null && portToTry < preferredPort + 10) {
+                    try {
+                        val candidate = ServerSocket()
+                        candidate.reuseAddress = true
+                        candidate.bind(InetSocketAddress(portToTry))
+                        boundSocket = candidate
+                    } catch (_: Exception) {
+                        portToTry++
+                    }
+                }
+
+                if (boundSocket == null) {
+                    val ephemeral = ServerSocket()
+                    ephemeral.reuseAddress = true
+                    ephemeral.bind(InetSocketAddress(0))
+                    boundSocket = ephemeral
+                }
+
+                val newGen = ServerGeneration(
+                    id = nextGenerationId.incrementAndGet(),
+                    roomCode = roomCode,
+                    roomInstanceId = instanceId
+                ).apply {
+                    serverSocket = boundSocket
+                    activePort = boundSocket.localPort
+                    isRunning = true
+                    if (initialSession != null) {
+                        latestSessionRef.set(initialSession)
+                    }
+                }
+
+                synchronized(lifecycleShutdownLock) {
+                    val previous = currentGeneration
+                    if (previous != null && previous !== newGen) {
+                        if (!previous.scopeJob.isCompleted) {
+                            retiredGenerations.add(previous)
+                            previous.scopeJob.invokeOnCompletion {
+                                retiredGenerations.remove(previous)
+                            }
+                        }
+                    }
+                    currentGeneration = newGen
+                    lastAssignedPort = newGen.activePort
+                    newGen.acceptJob = newGen.scope.launch { acceptLoop(newGen) }.also {
+                        newGen.trackedAcceptJob = it
+                    }
+                    newGen.cleanupJob = newGen.scope.launch { staleGuestCleanupLoop(newGen) }.also {
+                        newGen.trackedCleanupJob = it
+                    }
+                }
+
+                Log.d(TAG, "WebGuestHttpServer started gen#${newGen.id} on port ${newGen.activePort} for room #$roomCode")
+                return newGen.activePort
+            } catch (e: Exception) {
                 try {
-                    val candidate = ServerSocket()
-                    candidate.reuseAddress = true
-                    candidate.bind(InetSocketAddress(portToTry))
-                    serverSocket = candidate
-                    activePort = candidate.localPort
-                    created = true
+                    boundSocket?.close()
                 } catch (_: Exception) {
-                    portToTry++
                 }
+                Log.e(TAG, "Failed to start WebGuestHttpServer: ${e.message}")
+                return 0
             }
-
-            if (serverSocket == null) {
-                val ephemeral = ServerSocket()
-                ephemeral.reuseAddress = true
-                ephemeral.bind(InetSocketAddress(0))
-                serverSocket = ephemeral
-                activePort = ephemeral.localPort
-            }
-
-            isRunning = true
-            Log.d(TAG, "WebGuestHttpServer started on port $activePort for room #$roomCode")
-
-            lastTrackedScopeJob = scopeJob
-            lastTrackedDrainJob = null
-            acceptJob = scope.launch { acceptLoop() }.also { lastTrackedAcceptJob = it }
-            cleanupJob = scope.launch { staleGuestCleanupLoop() }.also { lastTrackedCleanupJob = it }
-            return activePort
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to start WebGuestHttpServer: ${e.message}")
-            isRunning = false
-            return 0
         }
     }
 
     fun updateSession(session: LocalRoomSession) {
-        activeRoomCode = session.roomCode
-        activeRoomInstanceId = session.roomInstanceId
+        val gen = currentGeneration ?: return
+        if (isObsoleteWorkerCallbackFor(gen) || gen.isStopped) return
+        gen.roomCode = session.roomCode
+        gen.roomInstanceId = session.roomInstanceId
         if (session.roomState == RoomState.ENDED) {
-            isRoomEnded = true
+            gen.isRoomEnded = true
         }
-        latestSessionRef.set(session)
+        gen.latestSessionRef.set(session)
     }
 
     fun markRoomEnded(endedSession: LocalRoomSession) {
-        latestSessionRef.set(endedSession.copy(roomState = RoomState.ENDED))
-        synchronized(guestActivityLock) {
-            if (!isRoomEnded) {
-                isRoomEnded = true
-                for (guestId in webGuestLastSeen.keys) {
-                    val tokenHash = activeWebGuestTokenHashes[guestId]
+        val gen = currentGeneration ?: return
+        if (isObsoleteWorkerCallbackFor(gen)) return
+        markRoomEndedOnGeneration(gen, endedSession)
+    }
+
+    private fun markRoomEndedOnGeneration(gen: ServerGeneration, endedSession: LocalRoomSession) {
+        gen.latestSessionRef.set(endedSession.copy(roomState = RoomState.ENDED))
+        synchronized(gen.guestActivityLock) {
+            if (!gen.isRoomEnded) {
+                gen.isRoomEnded = true
+                for (guestId in gen.webGuestLastSeen.keys) {
+                    val tokenHash = gen.activeWebGuestTokenHashes[guestId]
                     if (!tokenHash.isNullOrBlank()) {
-                        pending410DeliveryDeviceIds.add(guestId)
-                        pending410DeliveryTokenToDevice[tokenHash] = guestId
+                        gen.pending410DeliveryDeviceIds.add(guestId)
+                        gen.pending410DeliveryTokenToDevice[tokenHash] = guestId
                     }
                 }
             }
-            webGuestLastSeen.clear()
-            transientDisconnectedGuests.clear()
-            webGuestActivitySeq.clear()
-            activeWebGuestTokenHashes.clear()
+            gen.webGuestLastSeen.clear()
+            gen.transientDisconnectedGuests.clear()
+            gen.webGuestActivitySeq.clear()
+            gen.activeWebGuestTokenHashes.clear()
         }
-        cleanupJob?.cancel()
-        cleanupJob = null
+        gen.cleanupJob?.cancel()
+        gen.cleanupJob = null
     }
 
     fun revokeGuest(deviceId: String) {
-        synchronized(guestActivityLock) {
-            webGuestLastSeen.remove(deviceId)
-            transientDisconnectedGuests.remove(deviceId)
-            webGuestActivitySeq.remove(deviceId)
-            val tokenHash = activeWebGuestTokenHashes.remove(deviceId)
+        val gen = currentGeneration
+        if (isObsoleteWorkerCallbackFor(gen)) return
+        if (gen != null) {
+            revokeGuestInGeneration(gen, deviceId)
+        } else {
+            authRegistry.revokeDevice(deviceId)
+        }
+    }
+
+    private fun revokeGuestInGeneration(gen: ServerGeneration, deviceId: String) {
+        synchronized(gen.guestActivityLock) {
+            gen.webGuestLastSeen.remove(deviceId)
+            gen.transientDisconnectedGuests.remove(deviceId)
+            gen.webGuestActivitySeq.remove(deviceId)
+            val tokenHash = gen.activeWebGuestTokenHashes.remove(deviceId)
             if (tokenHash != null) {
-                pending410DeliveryTokenToDevice.remove(tokenHash)
+                gen.pending410DeliveryTokenToDevice.remove(tokenHash)
             }
-            pending410DeliveryDeviceIds.remove(deviceId)
+            gen.pending410DeliveryDeviceIds.remove(deviceId)
         }
         authRegistry.revokeDevice(deviceId)
     }
 
     /**
-     * Revalida sob [guestActivityLock] (ordem estrita: lifecycleLock -> guestActivityLock)
+     * Revalida sob [ServerGeneration.guestActivityLock] (ordem estrita: lifecycleLock -> guestActivityLock)
      * se a geração de atividade Web capturada na detecção de timeout ainda é a geração vigente
      * do dispositivo na mesma instância ativa da sala.
      */
@@ -300,56 +388,93 @@ class WebGuestHttpServer(
         expectedRoomInstanceId: String,
         expectedActivitySeq: Long
     ): Boolean {
-        return synchronized(guestActivityLock) {
-            !isRoomEnded &&
-                activeRoomInstanceId == expectedRoomInstanceId &&
+        val gen = currentGeneration ?: return false
+        return synchronized(gen.guestActivityLock) {
+            !gen.isRoomEnded &&
+                !gen.isStopped &&
+                gen.roomInstanceId == expectedRoomInstanceId &&
                 expectedActivitySeq > 0L &&
-                webGuestActivitySeq[deviceId] == expectedActivitySeq
+                gen.webGuestActivitySeq[deviceId] == expectedActivitySeq
         }
     }
 
     internal fun getActivitySequenceForTesting(deviceId: String): Long {
-        return synchronized(guestActivityLock) {
-            webGuestActivitySeq[deviceId] ?: 0L
+        val gen = currentGeneration ?: return 0L
+        return synchronized(gen.guestActivityLock) {
+            gen.webGuestActivitySeq[deviceId] ?: 0L
         }
     }
 
     internal fun isActivityStateCleanForTesting(): Boolean {
-        return synchronized(guestActivityLock) {
-            webGuestLastSeen.isEmpty() &&
-                transientDisconnectedGuests.isEmpty() &&
-                webGuestActivitySeq.isEmpty()
+        val gen = currentGeneration ?: return true
+        return synchronized(gen.guestActivityLock) {
+            gen.webGuestLastSeen.isEmpty() &&
+                gen.transientDisconnectedGuests.isEmpty() &&
+                gen.webGuestActivitySeq.isEmpty()
         }
     }
 
     internal fun hasActiveJobsForTesting(): Boolean {
-        return lastTrackedAcceptJob?.isCompleted == false ||
-            lastTrackedCleanupJob?.isCompleted == false ||
-            lastTrackedDrainJob?.isCompleted == false ||
-            lastTrackedScopeJob?.isCompleted == false ||
-            activeRequestCount.get() > 0 ||
-            activeClientSockets.isNotEmpty()
+        val current = currentGeneration
+        if (current != null && current.hasActiveJobs()) return true
+        return retiredGenerations.any { it.hasActiveJobs() }
     }
 
-    internal fun isAcceptJobCompletedForTesting(): Boolean = lastTrackedAcceptJob?.isCompleted != false
+    internal fun isAcceptJobCompletedForTesting(): Boolean {
+        val currentDone = currentGeneration?.trackedAcceptJob?.isCompleted != false
+        val retiredDone = retiredGenerations.all { it.trackedAcceptJob?.isCompleted != false }
+        return currentDone && retiredDone
+    }
 
-    internal fun isCleanupJobCompletedForTesting(): Boolean = lastTrackedCleanupJob?.isCompleted != false
+    internal fun isCleanupJobCompletedForTesting(): Boolean {
+        val currentDone = currentGeneration?.trackedCleanupJob?.isCompleted != false
+        val retiredDone = retiredGenerations.all { it.trackedCleanupJob?.isCompleted != false }
+        return currentDone && retiredDone
+    }
 
-    internal fun isDrainJobCompletedForTesting(): Boolean = lastTrackedDrainJob?.isCompleted != false
+    internal fun isDrainJobCompletedForTesting(): Boolean {
+        val currentDone = currentGeneration?.trackedDrainJob?.isCompleted != false
+        val retiredDone = retiredGenerations.all { it.trackedDrainJob?.isCompleted != false }
+        return currentDone && retiredDone
+    }
 
-    internal fun getActiveClientSocketsCountForTesting(): Int = activeClientSockets.size
+    internal fun getActiveClientSocketsCountForTesting(): Int {
+        val currentCount = currentGeneration?.activeClientSockets?.size ?: 0
+        val retiredCount = retiredGenerations.sumOf { it.activeClientSockets.size }
+        return currentCount + retiredCount
+    }
 
     internal fun isServerSocketClosedForTesting(): Boolean {
-        val sock = serverSocket ?: pendingClosingSocket
-        return sock == null || sock.isClosed
+        val gen = currentGeneration ?: return true
+        return gen.isServerSocketClosed()
     }
 
     internal fun hasPending410DeliveriesForTesting(): Boolean {
-        return pending410DeliveryDeviceIds.isNotEmpty()
+        val gen = currentGeneration ?: return false
+        return gen.pending410DeliveryDeviceIds.isNotEmpty()
     }
 
+    internal fun getCurrentGenerationIdForTesting(): Long = currentGeneration?.id ?: 0L
+
+    internal fun getRetiredGenerationsCountForTesting(): Int = retiredGenerations.size
+
     internal fun awaitFullyStoppedForTesting(timeoutMs: Long = 5_000L): Boolean {
-        return stoppedLatch.await(timeoutMs, TimeUnit.MILLISECONDS)
+        val deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs.coerceAtLeast(1L))
+        val targets = buildList {
+            currentGeneration?.let { add(it) }
+            addAll(retiredGenerations)
+        }
+        if (targets.isEmpty()) return true
+        for (gen in targets) {
+            val remainingNs = deadlineNs - System.nanoTime()
+            if (remainingNs <= 0L) {
+                return gen.stoppedLatch.count == 0L
+            }
+            if (!gen.stoppedLatch.await(remainingNs, TimeUnit.NANOSECONDS)) {
+                return false
+            }
+        }
+        return true
     }
 
     /**
@@ -370,34 +495,40 @@ class WebGuestHttpServer(
     ): Boolean {
         var shouldStopImmediately = false
         var shouldInvokeAlreadyStopped = false
+        var targetGen: ServerGeneration? = null
         synchronized(lifecycleShutdownLock) {
-            if (!isRunning && serverSocket == null && pendingClosingSocket == null && !isDrainingClosure) {
+            val gen = currentGeneration
+            if (isObsoleteWorkerCallbackFor(gen)) {
+                return true
+            }
+            if (gen == null || (!gen.isRunning && gen.serverSocket == null && gen.pendingClosingSocket == null && !gen.isDrainingClosure)) {
                 shouldInvokeAlreadyStopped = true
             } else {
+                targetGen = gen
                 if (onStopped != null) {
-                    onStoppedCallbacks.add(onStopped)
+                    gen.onStoppedCallbacks.add(onStopped)
                 }
-                markRoomEnded(endedSession)
-                if (isDrainingClosure) {
-                    checkClosureDrainCompletion()
+                markRoomEndedOnGeneration(gen, endedSession)
+                if (gen.isDrainingClosure) {
+                    checkClosureDrainCompletion(gen)
                     return false
                 }
-                isDrainingClosure = true
-                if (pending410DeliveryDeviceIds.isEmpty() && activeRequestCount.get() <= 0) {
+                gen.isDrainingClosure = true
+                if (gen.pending410DeliveryDeviceIds.isEmpty() && gen.activeRequestCount.get() <= 0) {
                     shouldStopImmediately = true
                 } else {
-                    closureDrainJob = scope.launch {
+                    gen.closureDrainJob = gen.scope.launch {
                         try {
                             withTimeoutOrNull(closureDrainWindowMs.coerceAtLeast(50L)) {
-                                closureDrainSignal.await()
+                                gen.closureDrainSignal.await()
                             }
                         } finally {
                             withContext(NonCancellable) {
-                                finalizeStopAsync()
+                                finalizeStopAsync(gen)
                             }
                         }
-                    }.also { lastTrackedDrainJob = it }
-                    checkClosureDrainCompletion()
+                    }.also { gen.trackedDrainJob = it }
+                    checkClosureDrainCompletion(gen)
                 }
             }
         }
@@ -405,53 +536,62 @@ class WebGuestHttpServer(
             onStopped?.invoke()
             return true
         }
-        if (shouldStopImmediately) {
-            finalizeStopSync()
+        if (shouldStopImmediately && targetGen != null) {
+            finalizeStopSync(targetGen!!)
             return true
         }
         return false
     }
 
     fun stop() {
-        finalizeStopSync()
+        val gen = synchronized(lifecycleShutdownLock) { currentGeneration } ?: return
+        if (isObsoleteWorkerCallbackFor(gen)) {
+            // Descarta chamada de encerramento originada por callback de geração já substituída.
+            return
+        }
+        finalizeStopSync(gen)
     }
 
-    private fun checkClosureDrainCompletion(remainingInFlight: Int = activeRequestCount.get()) {
-        if (isDrainingClosure && remainingInFlight <= 0 && pending410DeliveryDeviceIds.isEmpty()) {
-            closureDrainSignal.complete(Unit)
+    private fun checkClosureDrainCompletion(
+        gen: ServerGeneration,
+        remainingInFlight: Int = gen.activeRequestCount.get()
+    ) {
+        if (gen.isDrainingClosure && remainingInFlight <= 0 && gen.pending410DeliveryDeviceIds.isEmpty()) {
+            gen.closureDrainSignal.complete(Unit)
         }
     }
 
-    private fun onRequestFinished(remainingInFlight: Int) {
-        if (remainingInFlight <= 0 && !isRunning) {
-            inFlightDrainedSignal.complete(Unit)
+    private fun onRequestFinished(gen: ServerGeneration, remainingInFlight: Int) {
+        if (remainingInFlight <= 0 && !gen.isRunning) {
+            gen.inFlightDrainedSignal.complete(Unit)
         }
-        checkClosureDrainCompletion(remainingInFlight)
+        checkClosureDrainCompletion(gen, remainingInFlight)
     }
 
-    private suspend fun finalizeStopAsync() {
+    private suspend fun finalizeStopAsync(gen: ServerGeneration) {
         val socketToClose: ServerSocket?
         val currentAcceptJob: Job?
         val currentCleanupJob: Job?
         synchronized(lifecycleShutdownLock) {
-            if (!isRunning && serverSocket == null && pendingClosingSocket == null && !isDrainingClosure) {
+            if (gen.isStopped && gen.serverSocket == null && gen.pendingClosingSocket == null && !gen.isDrainingClosure) {
                 return
             }
-            isRunning = false
-            isDrainingClosure = false
-            isRoomEnded = true
-            socketToClose = serverSocket
+            gen.isRunning = false
+            gen.isDrainingClosure = false
+            gen.isRoomEnded = true
+            gen.isStopped = true
+            socketToClose = gen.serverSocket
             if (socketToClose != null) {
-                pendingClosingSocket = socketToClose
+                gen.pendingClosingSocket = socketToClose
             }
-            serverSocket = null
-            currentAcceptJob = acceptJob
-            acceptJob = null
-            currentCleanupJob = cleanupJob
-            cleanupJob = null
+            gen.serverSocket = null
+            currentAcceptJob = gen.acceptJob
+            gen.acceptJob = null
+            currentCleanupJob = gen.cleanupJob
+            gen.cleanupJob = null
         }
 
-        closeServerSocketSafely(socketToClose)
+        closeServerSocketSafely(gen, socketToClose)
         withTimeoutOrNull(IN_FLIGHT_FLUSH_GRACE_MS) {
             currentAcceptJob?.cancelAndJoin()
         }
@@ -459,49 +599,51 @@ class WebGuestHttpServer(
             currentCleanupJob?.cancelAndJoin()
         }
 
-        if (activeRequestCount.get() > 0) {
+        if (gen.activeRequestCount.get() > 0) {
             withTimeoutOrNull(IN_FLIGHT_FLUSH_GRACE_MS) {
-                inFlightDrainedSignal.await()
+                gen.inFlightDrainedSignal.await()
             }
         }
-        if (activeClientSockets.isNotEmpty()) {
-            closeActiveClientSocketsSafely()
+        if (gen.activeClientSockets.isNotEmpty()) {
+            closeActiveClientSocketsSafely(gen)
         }
 
-        completeStopAndNotifyCallbacks()
+        completeStopAndNotifyCallbacks(gen)
     }
 
-    private fun finalizeStopSync() {
+    private fun finalizeStopSync(gen: ServerGeneration) {
         val socketToClose: ServerSocket?
         val currentAcceptJob: Job?
         val currentCleanupJob: Job?
         val currentDrainJob: Job?
         synchronized(lifecycleShutdownLock) {
-            isRunning = false
-            isDrainingClosure = false
-            isRoomEnded = true
-            closureDrainSignal.complete(Unit)
-            socketToClose = serverSocket
+            gen.isRunning = false
+            gen.isDrainingClosure = false
+            gen.isRoomEnded = true
+            gen.isStopped = true
+            gen.closureDrainSignal.complete(Unit)
+            socketToClose = gen.serverSocket
             if (socketToClose != null) {
-                pendingClosingSocket = socketToClose
+                gen.pendingClosingSocket = socketToClose
             }
-            serverSocket = null
-            currentAcceptJob = acceptJob
-            acceptJob = null
-            currentCleanupJob = cleanupJob
-            cleanupJob = null
-            currentDrainJob = closureDrainJob
-            closureDrainJob = null
+            gen.serverSocket = null
+            currentAcceptJob = gen.acceptJob
+            gen.acceptJob = null
+            currentCleanupJob = gen.cleanupJob
+            gen.cleanupJob = null
+            currentDrainJob = gen.closureDrainJob
+            gen.closureDrainJob = null
         }
 
-        closeServerSocketSafely(socketToClose)
-        closeActiveClientSocketsSafely()
+        closeServerSocketSafely(gen, socketToClose)
+        closeActiveClientSocketsSafely(gen)
         currentAcceptJob?.cancel()
         currentCleanupJob?.cancel()
         currentDrainJob?.cancel()
 
-        val latch = completeStopAndNotifyCallbacks()
-        if (!isCurrentThreadInsideServerWorker()) {
+        val latch = completeStopAndNotifyCallbacks(gen)
+        val workerGenId = currentWorkerGenerationId()
+        if (workerGenId != gen.id) {
             try {
                 latch.await(SYNC_STOP_AWAIT_MS, TimeUnit.MILLISECONDS)
             } catch (_: InterruptedException) {
@@ -510,36 +652,18 @@ class WebGuestHttpServer(
         }
     }
 
-    private fun isCurrentThreadInsideServerWorker(): Boolean {
-        return (serverWorkerThreadDepth.get() ?: 0) > 0
-    }
-
-    private inline fun <T> withServerWorkerGuard(block: () -> T): T {
-        val current = serverWorkerThreadDepth.get() ?: 0
-        serverWorkerThreadDepth.set(current + 1)
-        return try {
-            block()
-        } finally {
-            if (current <= 0) {
-                serverWorkerThreadDepth.remove()
-            } else {
-                serverWorkerThreadDepth.set(current)
-            }
-        }
-    }
-
-    private fun closeServerSocketSafely(socketToClose: ServerSocket?) {
-        synchronized(socketCloseLock) {
-            val target = socketToClose ?: pendingClosingSocket
+    private fun closeServerSocketSafely(gen: ServerGeneration, socketToClose: ServerSocket?) {
+        synchronized(gen.socketCloseLock) {
+            val target = socketToClose ?: gen.pendingClosingSocket
             if (target != null) {
-                if (pendingClosingSocket === target) {
-                    pendingClosingSocket = null
+                if (gen.pendingClosingSocket === target) {
+                    gen.pendingClosingSocket = null
                 }
                 if (!target.isClosed) {
                     try {
                         target.close()
                     } catch (e: Exception) {
-                        Log.e(TAG, "Error closing WebGuestHttpServer socket: ${e.message}")
+                        Log.e(TAG, "Error closing WebGuestHttpServer gen#${gen.id} socket: ${e.message}")
                     }
                     onServerSocketClosedForTesting?.invoke()
                 }
@@ -547,8 +671,8 @@ class WebGuestHttpServer(
         }
     }
 
-    private fun closeActiveClientSocketsSafely() {
-        val sockets = activeClientSockets.toList()
+    private fun closeActiveClientSocketsSafely(gen: ServerGeneration) {
+        val sockets = gen.activeClientSockets.toList()
         sockets.forEach { clientSock ->
             try {
                 if (!clientSock.isClosed) {
@@ -559,132 +683,137 @@ class WebGuestHttpServer(
         }
     }
 
-    private fun completeStopAndNotifyCallbacks(): CountDownLatch {
-        val jobToComplete: CompletableJob
-        val latch: CountDownLatch
+    private fun completeStopAndNotifyCallbacks(gen: ServerGeneration): CountDownLatch {
         synchronized(lifecycleShutdownLock) {
-            closureDrainJob = null
-            jobToComplete = scopeJob
-            latch = stoppedLatch
+            gen.closureDrainJob = null
         }
-        if (jobToComplete.isActive) {
-            jobToComplete.cancel()
+        if (gen.scopeJob.isActive) {
+            gen.scopeJob.cancel()
         }
 
-        if (stopCompletionWired.compareAndSet(false, true)) {
-            if (jobToComplete.isCompleted) {
-                latch.countDown()
+        if (gen.stopCompletionWired.compareAndSet(false, true)) {
+            if (gen.scopeJob.isCompleted) {
+                retiredGenerations.remove(gen)
+                gen.stoppedLatch.countDown()
             } else {
-                jobToComplete.invokeOnCompletion {
-                    latch.countDown()
+                gen.scopeJob.invokeOnCompletion {
+                    retiredGenerations.remove(gen)
+                    gen.stoppedLatch.countDown()
                 }
             }
         }
 
-        synchronized(guestActivityLock) {
-            webGuestLastSeen.clear()
-            transientDisconnectedGuests.clear()
-            webGuestActivitySeq.clear()
-            activeWebGuestTokenHashes.clear()
-            pending410DeliveryDeviceIds.clear()
-            pending410DeliveryTokenToDevice.clear()
+        synchronized(gen.guestActivityLock) {
+            gen.webGuestLastSeen.clear()
+            gen.transientDisconnectedGuests.clear()
+            gen.webGuestActivitySeq.clear()
+            gen.activeWebGuestTokenHashes.clear()
+            gen.pending410DeliveryDeviceIds.clear()
+            gen.pending410DeliveryTokenToDevice.clear()
         }
-        latestSessionRef.set(null)
+        gen.latestSessionRef.set(null)
 
         val callbacks = synchronized(lifecycleShutdownLock) {
-            val list = onStoppedCallbacks.toList()
-            onStoppedCallbacks.clear()
+            val list = gen.onStoppedCallbacks.toList()
+            gen.onStoppedCallbacks.clear()
             list
         }
-        withServerWorkerGuard {
+        withGenerationWorkerGuard(gen) {
             callbacks.forEach { callback ->
                 runCatching { callback.invoke() }
             }
         }
-        Log.d(TAG, "WebGuestHttpServer stopped.")
-        return latch
+        Log.d(TAG, "WebGuestHttpServer gen#${gen.id} stopped.")
+        return gen.stoppedLatch
     }
 
-    private suspend fun acceptLoop() {
-        while (isRunning && scope.isActive) {
+    private suspend fun acceptLoop(gen: ServerGeneration) {
+        while (gen.isRunning && !gen.isStopped && gen.scope.isActive && isCurrentGeneration(gen)) {
             try {
-                val clientSocket = serverSocket?.accept() ?: break
-                if (!isRunning) {
+                val clientSocket = gen.serverSocket?.accept() ?: break
+                if (!gen.isRunning || gen.isStopped || !isCurrentGeneration(gen)) {
                     try {
                         clientSocket.close()
                     } catch (_: Exception) {
                     }
                     break
                 }
-                activeClientSockets.add(clientSocket)
-                activeRequestCount.incrementAndGet()
+                gen.activeClientSockets.add(clientSocket)
+                gen.activeRequestCount.incrementAndGet()
                 try {
-                    scope.launch {
-                        handleHttpConnection(clientSocket)
+                    gen.scope.launch {
+                        handleHttpConnection(gen, clientSocket)
                     }
                 } catch (_: Exception) {
-                    activeClientSockets.remove(clientSocket)
+                    gen.activeClientSockets.remove(clientSocket)
                     try {
                         clientSocket.close()
                     } catch (_: Exception) {
                     }
-                    val remaining = activeRequestCount.decrementAndGet()
-                    onRequestFinished(remaining)
+                    val remaining = gen.activeRequestCount.decrementAndGet()
+                    onRequestFinished(gen, remaining)
                 }
             } catch (e: Exception) {
-                if (isRunning) {
-                    Log.w(TAG, "WebGuestHttpServer accept warning: ${e.message}")
+                if (gen.isRunning && !gen.isStopped && isCurrentGeneration(gen)) {
+                    Log.w(TAG, "WebGuestHttpServer gen#${gen.id} accept warning: ${e.message}")
                 }
             }
         }
     }
 
-    private suspend fun staleGuestCleanupLoop() {
-        while (isRunning && scope.isActive) {
+    private suspend fun staleGuestCleanupLoop(gen: ServerGeneration) {
+        while (gen.isRunning && !gen.isStopped && gen.scope.isActive && isCurrentGeneration(gen)) {
             delay(cleanupIntervalMs.coerceAtLeast(25L))
-            if (!isRunning || isRoomEnded) continue
+            if (!isGenerationActiveForCallbacks(gen)) continue
             val now = System.currentTimeMillis()
-            val candidates = webGuestLastSeen.entries
+            val candidates = gen.webGuestLastSeen.entries
                 .filter { (guestId, lastSeen) ->
-                    now - lastSeen > staleGuestTimeoutMs && guestId !in transientDisconnectedGuests
+                    now - lastSeen > staleGuestTimeoutMs && guestId !in gen.transientDisconnectedGuests
                 }
                 .map { it.key }
 
             for (guestId in candidates) {
+                if (!isGenerationActiveForCallbacks(gen)) break
                 var shouldTriggerTransient = false
                 var shouldLegacyDisconnect = false
                 var capturedRoomInstanceId = ""
                 var capturedActivitySeq = 0L
-                synchronized(guestActivityLock) {
-                    val freshLastSeen = webGuestLastSeen[guestId] ?: return@synchronized
+                synchronized(gen.guestActivityLock) {
+                    val freshLastSeen = gen.webGuestLastSeen[guestId] ?: return@synchronized
                     val checkNow = System.currentTimeMillis()
-                    if (!isRoomEnded && checkNow - freshLastSeen > staleGuestTimeoutMs && guestId !in transientDisconnectedGuests) {
+                    if (!gen.isRoomEnded && !gen.isStopped && isCurrentGeneration(gen) &&
+                        checkNow - freshLastSeen > staleGuestTimeoutMs &&
+                        guestId !in gen.transientDisconnectedGuests
+                    ) {
                         if (onGuestTransientDisconnectVersioned != null || onGuestTransientDisconnect != null) {
-                            transientDisconnectedGuests.add(guestId)
-                            capturedRoomInstanceId = activeRoomInstanceId
-                            capturedActivitySeq = webGuestActivitySeq[guestId] ?: 0L
+                            gen.transientDisconnectedGuests.add(guestId)
+                            capturedRoomInstanceId = gen.roomInstanceId
+                            capturedActivitySeq = gen.webGuestActivitySeq[guestId] ?: 0L
                             shouldTriggerTransient = true
                         } else {
-                            webGuestLastSeen.remove(guestId)
-                            webGuestActivitySeq.remove(guestId)
-                            activeWebGuestTokenHashes.remove(guestId)
+                            gen.webGuestLastSeen.remove(guestId)
+                            gen.webGuestActivitySeq.remove(guestId)
+                            gen.activeWebGuestTokenHashes.remove(guestId)
                             authRegistry.revokeDevice(guestId)
                             shouldLegacyDisconnect = true
                         }
                     }
                 }
+                if (!isGenerationActiveForCallbacks(gen)) break
                 if (shouldTriggerTransient) {
-                    withServerWorkerGuard {
+                    withGenerationWorkerGuard(gen) {
                         beforeTransientDisconnectCallbackHookForTesting?.invoke(
                             guestId,
                             capturedRoomInstanceId,
                             capturedActivitySeq
                         )
-                        val versionedCallback = onGuestTransientDisconnectVersioned
-                        if (versionedCallback != null) {
-                            versionedCallback.invoke(guestId, capturedRoomInstanceId, capturedActivitySeq)
-                        } else {
-                            onGuestTransientDisconnect?.invoke(guestId)
+                        if (isGenerationActiveForCallbacks(gen)) {
+                            val versionedCallback = onGuestTransientDisconnectVersioned
+                            if (versionedCallback != null) {
+                                versionedCallback.invoke(guestId, capturedRoomInstanceId, capturedActivitySeq)
+                            } else {
+                                onGuestTransientDisconnect?.invoke(guestId)
+                            }
                         }
                         afterTransientDisconnectCallbackHookForTesting?.invoke(
                             guestId,
@@ -693,21 +822,23 @@ class WebGuestHttpServer(
                         )
                     }
                 } else if (shouldLegacyDisconnect) {
-                    withServerWorkerGuard {
-                        onGuestDisconnected(guestId)
+                    withGenerationWorkerGuard(gen) {
+                        if (isGenerationActiveForCallbacks(gen)) {
+                            onGuestDisconnected(guestId)
+                        }
                     }
                 }
             }
         }
     }
 
-    private fun handleHttpConnection(socket: Socket) {
-        withServerWorkerGuard {
-            handleHttpConnectionInternal(socket)
+    private fun handleHttpConnection(gen: ServerGeneration, socket: Socket) {
+        withGenerationWorkerGuard(gen) {
+            handleHttpConnectionInternal(gen, socket)
         }
     }
 
-    private fun handleHttpConnectionInternal(socket: Socket) {
+    private fun handleHttpConnectionInternal(gen: ServerGeneration, socket: Socket) {
         var delivered410TokenHash: String? = null
         try {
             socket.soTimeout = 5000
@@ -740,7 +871,7 @@ class WebGuestHttpServer(
 
             val originHeader = headers["origin"]
             val hostHeader = headers["host"]
-            val allowedOrigin = resolveAllowedOrigin(originHeader, hostHeader)
+            val allowedOrigin = resolveAllowedOrigin(gen, originHeader, hostHeader)
             if (originHeader != null && allowedOrigin == null && path.startsWith("/api/")) {
                 writeJsonError(output, 403, "Origem não autorizada.", null)
                 return
@@ -768,6 +899,10 @@ class WebGuestHttpServer(
                 ""
             }
 
+            if (gen.isStopped || !isCurrentGeneration(gen)) {
+                return
+            }
+
             if (method == "OPTIONS") {
                 if (originHeader != null && allowedOrigin == null) {
                     writeJsonError(output, 403, "Origem não autorizada.", null)
@@ -779,20 +914,20 @@ class WebGuestHttpServer(
 
             when {
                 method == "GET" && (path == "/" || path == "/index.html") -> {
-                    val html = WebGuestHtmlPage.render(activeRoomCode)
+                    val html = WebGuestHtmlPage.render(gen.roomCode)
                     writeResponse(output, 200, "OK", "text/html; charset=utf-8", html.toByteArray(Charsets.UTF_8), allowedOrigin)
                 }
 
                 method == "POST" && path == "/api/join" -> {
-                    delivered410TokenHash = handleJoin(bodyString, headers, remoteIp, output, allowedOrigin)
+                    delivered410TokenHash = handleJoin(gen, bodyString, headers, remoteIp, output, allowedOrigin)
                 }
 
                 method == "GET" && path == "/api/state" -> {
-                    delivered410TokenHash = handleAuthenticatedState(headers, output, allowedOrigin)
+                    delivered410TokenHash = handleAuthenticatedState(gen, headers, output, allowedOrigin)
                 }
 
                 method == "POST" && path == "/api/ready" -> {
-                    delivered410TokenHash = handleAuthenticatedAction(headers, output, allowedOrigin) { cred, session ->
+                    delivered410TokenHash = handleAuthenticatedAction(gen, headers, output, allowedOrigin) { cred, session ->
                         val callerDevice = session.devices.find { it.id == cred.deviceId }
                         if (callerDevice != null && !callerDevice.isReady && !callerDevice.isProfileComplete()) {
                             writeJsonError(
@@ -803,20 +938,23 @@ class WebGuestHttpServer(
                             )
                             return@handleAuthenticatedAction
                         }
+                        if (!isGenerationActiveForCallbacks(gen)) return@handleAuthenticatedAction
                         onClientMessageReceived(
                             RoomSyncProtocol.NetMessage(
                                 type = RoomSyncProtocol.MessageType.TOGGLE_READY,
                                 senderId = cred.deviceId,
-                                roomCode = activeRoomCode,
+                                roomCode = gen.roomCode,
                                 authToken = cred.token
                             )
                         )
-                        writeJsonOk(output, allowedOrigin)
+                        if (isGenerationActiveForCallbacks(gen)) {
+                            writeJsonOk(output, allowedOrigin)
+                        }
                     }
                 }
 
                 method == "POST" && path == "/api/profile" -> {
-                    delivered410TokenHash = handleAuthenticatedAction(headers, output, allowedOrigin) { cred, _ ->
+                    delivered410TokenHash = handleAuthenticatedAction(gen, headers, output, allowedOrigin) { cred, _ ->
                         val req = parseJsonStrict(bodyString)
                         if (req == null) {
                             writeJsonError(output, 400, "Payload JSON inválido.", allowedOrigin)
@@ -830,21 +968,24 @@ class WebGuestHttpServer(
                                 put("physicalPreference", sanitizePhysicalPreference(req.optString("physicalPreference", "")))
                             }
                         }.toString()
+                        if (!isGenerationActiveForCallbacks(gen)) return@handleAuthenticatedAction
                         onClientMessageReceived(
                             RoomSyncProtocol.NetMessage(
                                 type = RoomSyncProtocol.MessageType.UPDATE_PROFILE,
                                 senderId = cred.deviceId,
-                                roomCode = activeRoomCode,
+                                roomCode = gen.roomCode,
                                 payloadJson = payload,
                                 authToken = cred.token
                             )
                         )
-                        writeJsonOk(output, allowedOrigin)
+                        if (isGenerationActiveForCallbacks(gen)) {
+                            writeJsonOk(output, allowedOrigin)
+                        }
                     }
                 }
 
                 method == "POST" && path == "/api/reaction" -> {
-                    delivered410TokenHash = handleAuthenticatedAction(headers, output, allowedOrigin) { cred, session ->
+                    delivered410TokenHash = handleAuthenticatedAction(gen, headers, output, allowedOrigin) { cred, session ->
                         val req = parseJsonStrict(bodyString)
                         if (req == null) {
                             writeJsonError(output, 400, "Payload JSON inválido.", allowedOrigin)
@@ -860,21 +1001,24 @@ class WebGuestHttpServer(
                             put("emoji", emoji)
                             put("senderName", verifiedSenderName)
                         }.toString()
+                        if (!isGenerationActiveForCallbacks(gen)) return@handleAuthenticatedAction
                         onClientMessageReceived(
                             RoomSyncProtocol.NetMessage(
                                 type = RoomSyncProtocol.MessageType.SEND_REACTION,
                                 senderId = cred.deviceId,
-                                roomCode = activeRoomCode,
+                                roomCode = gen.roomCode,
                                 payloadJson = payload,
                                 authToken = cred.token
                             )
                         )
-                        writeJsonOk(output, allowedOrigin)
+                        if (isGenerationActiveForCallbacks(gen)) {
+                            writeJsonOk(output, allowedOrigin)
+                        }
                     }
                 }
 
                 method == "POST" && path == "/api/vote" -> {
-                    delivered410TokenHash = handleAuthenticatedAction(headers, output, allowedOrigin) { cred, _ ->
+                    delivered410TokenHash = handleAuthenticatedAction(gen, headers, output, allowedOrigin) { cred, _ ->
                         val req = parseJsonStrict(bodyString)
                         if (req == null) {
                             writeJsonError(output, 400, "Payload JSON inválido.", allowedOrigin)
@@ -886,21 +1030,24 @@ class WebGuestHttpServer(
                             return@handleAuthenticatedAction
                         }
                         val payload = JSONObject().put("chosenOption", chosenOption).toString()
+                        if (!isGenerationActiveForCallbacks(gen)) return@handleAuthenticatedAction
                         onClientMessageReceived(
                             RoomSyncProtocol.NetMessage(
                                 type = RoomSyncProtocol.MessageType.CAST_SIMULTANEOUS_VOTE,
                                 senderId = cred.deviceId,
-                                roomCode = activeRoomCode,
+                                roomCode = gen.roomCode,
                                 payloadJson = payload,
                                 authToken = cred.token
                             )
                         )
-                        writeJsonOk(output, allowedOrigin)
+                        if (isGenerationActiveForCallbacks(gen)) {
+                            writeJsonOk(output, allowedOrigin)
+                        }
                     }
                 }
 
                 method == "POST" && path == "/api/secret/complete" -> {
-                    delivered410TokenHash = handleAuthenticatedAction(headers, output, allowedOrigin) { cred, session ->
+                    delivered410TokenHash = handleAuthenticatedAction(gen, headers, output, allowedOrigin) { cred, session ->
                         val req = parseJsonStrict(bodyString)
                         val cardId = req?.optString("cardId", "")?.trim().orEmpty()
                         val secret = session.secretPayload
@@ -912,21 +1059,24 @@ class WebGuestHttpServer(
                             writeJsonError(output, 403, "Operação não autorizada para este participante.", allowedOrigin)
                             return@handleAuthenticatedAction
                         }
+                        if (!isGenerationActiveForCallbacks(gen)) return@handleAuthenticatedAction
                         onClientMessageReceived(
                             RoomSyncProtocol.NetMessage(
                                 type = RoomSyncProtocol.MessageType.MARK_SECRET_COMPLETED,
                                 senderId = cred.deviceId,
-                                roomCode = activeRoomCode,
+                                roomCode = gen.roomCode,
                                 payloadJson = cardId,
                                 authToken = cred.token
                             )
                         )
-                        writeJsonOk(output, allowedOrigin)
+                        if (isGenerationActiveForCallbacks(gen)) {
+                            writeJsonOk(output, allowedOrigin)
+                        }
                     }
                 }
 
                 method == "POST" && path == "/api/secret/reveal" -> {
-                    delivered410TokenHash = handleAuthenticatedAction(headers, output, allowedOrigin) { cred, session ->
+                    delivered410TokenHash = handleAuthenticatedAction(gen, headers, output, allowedOrigin) { cred, session ->
                         val req = parseJsonStrict(bodyString)
                         val cardId = req?.optString("cardId", "")?.trim().orEmpty()
                         val secret = session.secretPayload
@@ -938,21 +1088,24 @@ class WebGuestHttpServer(
                             writeJsonError(output, 403, "Operação não autorizada para este participante.", allowedOrigin)
                             return@handleAuthenticatedAction
                         }
+                        if (!isGenerationActiveForCallbacks(gen)) return@handleAuthenticatedAction
                         onClientMessageReceived(
                             RoomSyncProtocol.NetMessage(
                                 type = RoomSyncProtocol.MessageType.REVEAL_SECRET,
                                 senderId = cred.deviceId,
-                                roomCode = activeRoomCode,
+                                roomCode = gen.roomCode,
                                 payloadJson = cardId,
                                 authToken = cred.token
                             )
                         )
-                        writeJsonOk(output, allowedOrigin)
+                        if (isGenerationActiveForCallbacks(gen)) {
+                            writeJsonOk(output, allowedOrigin)
+                        }
                     }
                 }
 
                 method == "POST" && path == "/api/leave" -> {
-                    delivered410TokenHash = handleAuthenticatedLeave(headers, output, allowedOrigin)
+                    delivered410TokenHash = handleAuthenticatedLeave(gen, headers, output, allowedOrigin)
                 }
 
                 else -> {
@@ -960,21 +1113,21 @@ class WebGuestHttpServer(
                 }
             }
         } catch (e: Exception) {
-            Log.d(TAG, "HTTP connection handled/closed: ${e.message}")
+            Log.d(TAG, "HTTP connection handled/closed (gen#${gen.id}): ${e.message}")
         } finally {
-            activeClientSockets.remove(socket)
+            gen.activeClientSockets.remove(socket)
             try {
                 socket.close()
             } catch (_: Exception) {
             }
             if (delivered410TokenHash != null) {
-                val deliveredDeviceId = pending410DeliveryTokenToDevice.remove(delivered410TokenHash)
+                val deliveredDeviceId = gen.pending410DeliveryTokenToDevice.remove(delivered410TokenHash)
                 if (deliveredDeviceId != null) {
-                    pending410DeliveryDeviceIds.remove(deliveredDeviceId)
+                    gen.pending410DeliveryDeviceIds.remove(deliveredDeviceId)
                 }
             }
-            val remaining = activeRequestCount.decrementAndGet()
-            onRequestFinished(remaining)
+            val remaining = gen.activeRequestCount.decrementAndGet()
+            onRequestFinished(gen, remaining)
         }
     }
 
@@ -985,18 +1138,22 @@ class WebGuestHttpServer(
     )
 
     private fun authenticateAndTouchGuest(
+        gen: ServerGeneration,
         headers: Map<String, String>,
         output: OutputStream,
         allowedOrigin: String?
     ): AuthResult {
-        val session = latestSessionRef.get()
-        if (isRoomEnded || session == null || session.roomState == RoomState.ENDED) {
-            val tokenHash = writeRoomEnded(output, allowedOrigin, headers)
+        if (gen.isStopped || !isCurrentGeneration(gen)) {
+            return AuthResult()
+        }
+        val session = gen.latestSessionRef.get()
+        if (gen.isRoomEnded || session == null || session.roomState == RoomState.ENDED) {
+            val tokenHash = writeRoomEnded(gen, output, allowedOrigin, headers)
             return AuthResult(delivered410TokenHash = tokenHash)
         }
         val token = extractBearerToken(headers)
-        val roomInstanceId = activeRoomInstanceId
-        val roomCode = activeRoomCode
+        val roomInstanceId = gen.roomInstanceId
+        val roomCode = gen.roomCode
         val cred = authRegistry.authenticate(token, roomInstanceId, roomCode)
         if (cred == null) {
             writeJsonError(output, 401, "Sessão inválida ou expirada.", allowedOrigin)
@@ -1004,31 +1161,34 @@ class WebGuestHttpServer(
         }
         val stillInRoom = session.devices.any { it.id == cred.deviceId }
         if (!stillInRoom) {
-            revokeGuest(cred.deviceId)
+            revokeGuestInGeneration(gen, cred.deviceId)
             writeJsonError(output, 401, "Participante desconectado da sala.", allowedOrigin)
             return AuthResult()
         }
 
         val tokenHashForGuest = sha256Hex(cred.token)
-        val touchedValid = synchronized(guestActivityLock) {
-            if (isRoomEnded) {
+        val touchedValid = synchronized(gen.guestActivityLock) {
+            if (gen.isRoomEnded || gen.isStopped || !isCurrentGeneration(gen)) {
                 false
             } else {
                 val rechecked = authRegistry.authenticate(token, roomInstanceId, roomCode)
                 if (rechecked == null) {
                     false
                 } else {
-                    webGuestLastSeen[cred.deviceId] = System.currentTimeMillis()
-                    transientDisconnectedGuests.remove(cred.deviceId)
-                    webGuestActivitySeq[cred.deviceId] = (webGuestActivitySeq[cred.deviceId] ?: 0L) + 1L
-                    activeWebGuestTokenHashes[cred.deviceId] = tokenHashForGuest
+                    gen.webGuestLastSeen[cred.deviceId] = System.currentTimeMillis()
+                    gen.transientDisconnectedGuests.remove(cred.deviceId)
+                    gen.webGuestActivitySeq[cred.deviceId] = (gen.webGuestActivitySeq[cred.deviceId] ?: 0L) + 1L
+                    gen.activeWebGuestTokenHashes[cred.deviceId] = tokenHashForGuest
                     true
                 }
             }
         }
         if (!touchedValid) {
-            if (isRoomEnded) {
-                val deliveredHash = writeRoomEnded(output, allowedOrigin, headers)
+            if (gen.isStopped || !isCurrentGeneration(gen)) {
+                return AuthResult()
+            }
+            if (gen.isRoomEnded) {
+                val deliveredHash = writeRoomEnded(gen, output, allowedOrigin, headers)
                 return AuthResult(delivered410TokenHash = deliveredHash)
             } else {
                 writeJsonError(output, 401, "Sessão inválida ou expirada.", allowedOrigin)
@@ -1036,11 +1196,17 @@ class WebGuestHttpServer(
             }
         }
 
+        if (!isGenerationActiveForCallbacks(gen)) {
+            return AuthResult()
+        }
         val activityAccepted = onGuestAuthenticatedActivity?.invoke(cred.deviceId, roomInstanceId) ?: true
+        if (gen.isStopped || !isCurrentGeneration(gen)) {
+            return AuthResult()
+        }
         if (!activityAccepted) {
-            revokeGuest(cred.deviceId)
-            if (isRoomEnded) {
-                val deliveredHash = writeRoomEnded(output, allowedOrigin, headers)
+            revokeGuestInGeneration(gen, cred.deviceId)
+            if (gen.isRoomEnded) {
+                val deliveredHash = writeRoomEnded(gen, output, allowedOrigin, headers)
                 return AuthResult(delivered410TokenHash = deliveredHash)
             } else {
                 writeJsonError(output, 401, "Sessão inválida ou expirada.", allowedOrigin)
@@ -1048,43 +1214,58 @@ class WebGuestHttpServer(
             }
         }
 
-        val refreshedSession = latestSessionRef.get()
-        if (isRoomEnded || refreshedSession == null || refreshedSession.roomState == RoomState.ENDED) {
-            val deliveredHash = writeRoomEnded(output, allowedOrigin, headers)
+        val refreshedSession = gen.latestSessionRef.get()
+        if (gen.isStopped || !isCurrentGeneration(gen)) {
+            return AuthResult()
+        }
+        if (gen.isRoomEnded || refreshedSession == null || refreshedSession.roomState == RoomState.ENDED) {
+            val deliveredHash = writeRoomEnded(gen, output, allowedOrigin, headers)
             return AuthResult(delivered410TokenHash = deliveredHash)
         }
         return AuthResult(cred = cred, session = refreshedSession)
     }
 
     private fun handleAuthenticatedLeave(
+        gen: ServerGeneration,
         headers: Map<String, String>,
         output: OutputStream,
         allowedOrigin: String?
     ): String? {
-        val session = latestSessionRef.get()
-        if (isRoomEnded || session == null || session.roomState == RoomState.ENDED) {
-            return writeRoomEnded(output, allowedOrigin, headers)
+        if (gen.isStopped || !isCurrentGeneration(gen)) {
+            return null
+        }
+        val session = gen.latestSessionRef.get()
+        if (gen.isRoomEnded || session == null || session.roomState == RoomState.ENDED) {
+            return writeRoomEnded(gen, output, allowedOrigin, headers)
         }
         val token = extractBearerToken(headers)
-        val cred = authRegistry.authenticate(token, activeRoomInstanceId, activeRoomCode)
+        val cred = authRegistry.authenticate(token, gen.roomInstanceId, gen.roomCode)
         if (cred == null) {
             writeJsonError(output, 401, "Sessão inválida ou expirada.", allowedOrigin)
             return null
         }
-        revokeGuest(cred.deviceId)
-        onGuestDisconnected(cred.deviceId)
-        writeJsonOk(output, allowedOrigin)
+        revokeGuestInGeneration(gen, cred.deviceId)
+        if (isGenerationActiveForCallbacks(gen)) {
+            onGuestDisconnected(cred.deviceId)
+        }
+        if (!gen.isStopped && isCurrentGeneration(gen)) {
+            writeJsonOk(output, allowedOrigin)
+        }
         return null
     }
 
     private fun handleAuthenticatedState(
+        gen: ServerGeneration,
         headers: Map<String, String>,
         output: OutputStream,
         allowedOrigin: String?
     ): String? {
-        val auth = authenticateAndTouchGuest(headers, output, allowedOrigin)
+        val auth = authenticateAndTouchGuest(gen, headers, output, allowedOrigin)
         val cred = auth.cred ?: return auth.delivered410TokenHash
         val session = auth.session ?: return auth.delivered410TokenHash
+        if (gen.isStopped || !isCurrentGeneration(gen)) {
+            return null
+        }
         val scopedJson = RoomSyncProtocol.serializeSessionForViewer(
             session = session,
             viewerDeviceId = cred.deviceId,
@@ -1095,28 +1276,36 @@ class WebGuestHttpServer(
     }
 
     private fun handleAuthenticatedAction(
+        gen: ServerGeneration,
         headers: Map<String, String>,
         output: OutputStream,
         allowedOrigin: String?,
         action: (com.example.ui.gameengine.RoomSessionCredential, LocalRoomSession) -> Unit
     ): String? {
-        val auth = authenticateAndTouchGuest(headers, output, allowedOrigin)
+        val auth = authenticateAndTouchGuest(gen, headers, output, allowedOrigin)
         val cred = auth.cred ?: return auth.delivered410TokenHash
         val session = auth.session ?: return auth.delivered410TokenHash
+        if (!isGenerationActiveForCallbacks(gen)) {
+            return null
+        }
         action(cred, session)
         return null
     }
 
     private fun handleJoin(
+        gen: ServerGeneration,
         bodyString: String,
         headers: Map<String, String>,
         remoteIp: String,
         output: OutputStream,
         allowedOrigin: String?
     ): String? {
-        val session = latestSessionRef.get()
-        if (isRoomEnded || session == null || session.roomState == RoomState.ENDED) {
-            return writeRoomEnded(output, allowedOrigin, headers)
+        if (gen.isStopped || !isCurrentGeneration(gen)) {
+            return null
+        }
+        val session = gen.latestSessionRef.get()
+        if (gen.isRoomEnded || session == null || session.roomState == RoomState.ENDED) {
+            return writeRoomEnded(gen, output, allowedOrigin, headers)
         }
         if (authRegistry.isRateLimited(remoteIp)) {
             writeJsonError(output, 429, "Muitas tentativas inválidas. Aguarde antes de tentar novamente.", allowedOrigin)
@@ -1140,7 +1329,9 @@ class WebGuestHttpServer(
             return null
         }
 
-        if (activeRoomCode.isBlank() || reqPin != activeRoomCode) {
+        val joinRoomCode = gen.roomCode
+        val joinRoomInstanceId = gen.roomInstanceId
+        if (joinRoomCode.isBlank() || reqPin != joinRoomCode) {
             authRegistry.recordFailedPinAttempt(remoteIp)
             writeJsonError(output, 403, "PIN inválido ou sala indisponível.", allowedOrigin)
             return null
@@ -1152,14 +1343,14 @@ class WebGuestHttpServer(
         // If a client explicitly presents an invalid, revoked, expired, or cross-room token, reject with 401.
         val presentedToken = extractBearerToken(headers) ?: req.optString("sessionToken", "").trim().takeIf { it.isNotBlank() }
         val cred = if (presentedToken != null) {
-            val existingCred = authRegistry.authenticate(presentedToken, activeRoomInstanceId, activeRoomCode)
+            val existingCred = authRegistry.authenticate(presentedToken, joinRoomInstanceId, joinRoomCode)
             if (existingCred == null || existingCred.role != DeviceRole.GUEST) {
                 writeJsonError(output, 401, "Credencial de sessão inválida, expirada ou revogada.", allowedOrigin)
                 return null
             }
             val stillInRoom = session.devices.any { it.id == existingCred.deviceId }
             if (!stillInRoom) {
-                revokeGuest(existingCred.deviceId)
+                revokeGuestInGeneration(gen, existingCred.deviceId)
                 writeJsonError(output, 401, "Sessão expirada. Entre novamente na sala.", allowedOrigin)
                 return null
             }
@@ -1169,26 +1360,29 @@ class WebGuestHttpServer(
             authRegistry.issueCredential(
                 deviceId = serverGuestId,
                 role = DeviceRole.GUEST,
-                roomInstanceId = activeRoomInstanceId,
-                roomCode = activeRoomCode
+                roomInstanceId = joinRoomInstanceId,
+                roomCode = joinRoomCode
             )
         }
 
         val tokenHash = sha256Hex(cred.token)
-        val joinedWhileActive = synchronized(guestActivityLock) {
-            if (isRoomEnded) {
+        val joinedWhileActive = synchronized(gen.guestActivityLock) {
+            if (gen.isRoomEnded || gen.isStopped || !isCurrentGeneration(gen)) {
                 false
             } else {
-                webGuestLastSeen[cred.deviceId] = System.currentTimeMillis()
-                transientDisconnectedGuests.remove(cred.deviceId)
-                webGuestActivitySeq[cred.deviceId] = (webGuestActivitySeq[cred.deviceId] ?: 0L) + 1L
-                activeWebGuestTokenHashes[cred.deviceId] = tokenHash
+                gen.webGuestLastSeen[cred.deviceId] = System.currentTimeMillis()
+                gen.transientDisconnectedGuests.remove(cred.deviceId)
+                gen.webGuestActivitySeq[cred.deviceId] = (gen.webGuestActivitySeq[cred.deviceId] ?: 0L) + 1L
+                gen.activeWebGuestTokenHashes[cred.deviceId] = tokenHash
                 true
             }
         }
         if (!joinedWhileActive) {
             authRegistry.revokeDevice(cred.deviceId)
-            return writeRoomEnded(output, allowedOrigin, headers)
+            if (gen.isStopped || !isCurrentGeneration(gen)) {
+                return null
+            }
+            return writeRoomEnded(gen, output, allowedOrigin, headers)
         }
 
         val guestDevice = ConnectedDevice(
@@ -1201,15 +1395,23 @@ class WebGuestHttpServer(
             physicalPreference = physicalPreference,
             connectionStatus = ParticipantConnectionStatus.CONNECTED
         )
+        if (!isGenerationActiveForCallbacks(gen)) {
+            revokeGuestInGeneration(gen, cred.deviceId)
+            return null
+        }
         onGuestConnected(guestDevice)
 
-        if (isRoomEnded) {
-            revokeGuest(cred.deviceId)
-            return writeRoomEnded(output, allowedOrigin, headers)
+        if (gen.isStopped || !isCurrentGeneration(gen)) {
+            revokeGuestInGeneration(gen, cred.deviceId)
+            return null
+        }
+        if (gen.isRoomEnded) {
+            revokeGuestInGeneration(gen, cred.deviceId)
+            return writeRoomEnded(gen, output, allowedOrigin, headers)
         }
 
-        if (presentedToken != null && authRegistry.authenticate(cred.token, activeRoomInstanceId, activeRoomCode) == null) {
-            revokeGuest(cred.deviceId)
+        if (presentedToken != null && authRegistry.authenticate(cred.token, joinRoomInstanceId, joinRoomCode) == null) {
+            revokeGuestInGeneration(gen, cred.deviceId)
             writeJsonError(output, 401, "Sessão expirada durante reconexão.", allowedOrigin)
             return null
         }
@@ -1218,8 +1420,8 @@ class WebGuestHttpServer(
             put("ok", true)
             put("deviceId", cred.deviceId)
             put("sessionToken", cred.token)
-            put("roomCode", activeRoomCode)
-            put("roomInstanceId", activeRoomInstanceId)
+            put("roomCode", joinRoomCode)
+            put("roomInstanceId", joinRoomInstanceId)
         }.toString()
         writeResponse(output, 200, "OK", "application/json; charset=utf-8", resp.toByteArray(Charsets.UTF_8), allowedOrigin)
         return null
@@ -1233,7 +1435,7 @@ class WebGuestHttpServer(
         return headers["x-guest-token"]?.trim()?.takeIf { it.isNotBlank() }
     }
 
-    private fun resolveAllowedOrigin(originHeader: String?, hostHeader: String?): String? {
+    private fun resolveAllowedOrigin(gen: ServerGeneration, originHeader: String?, hostHeader: String?): String? {
         if (originHeader.isNullOrBlank()) return null
         return try {
             val uri = URI(originHeader)
@@ -1242,7 +1444,7 @@ class WebGuestHttpServer(
             val originHost = uri.host?.lowercase() ?: return null
             val originPort = if (uri.port > 0) uri.port else if (scheme == "https") 443 else 80
             val expectedHost = hostHeader?.substringBefore(":")?.lowercase()
-            val expectedPort = hostHeader?.substringAfter(":", "")?.toIntOrNull() ?: activePort
+            val expectedPort = hostHeader?.substringAfter(":", "")?.toIntOrNull() ?: gen.activePort
             val hostMatches = (expectedHost != null && originHost == expectedHost) ||
                 originHost == "localhost" || originHost == "127.0.0.1"
             if (hostMatches && originPort == expectedPort) originHeader else null
@@ -1303,6 +1505,7 @@ class WebGuestHttpServer(
     }
 
     private fun writeRoomEnded(
+        gen: ServerGeneration,
         output: OutputStream,
         allowedOrigin: String?,
         headers: Map<String, String> = emptyMap()
@@ -1314,7 +1517,7 @@ class WebGuestHttpServer(
             .toString()
             .toByteArray(Charsets.UTF_8)
         writeResponse(output, 410, "Gone", "application/json; charset=utf-8", body, allowedOrigin)
-        deliveredRoomEndedResponseCountInternal.incrementAndGet()
+        gen.deliveredRoomEndedResponseCount.incrementAndGet()
         val tokenHash = extractBearerToken(headers)?.let(::sha256Hex)
         onRoomEndedResponseFlushedForTesting?.invoke(tokenHash)
         return tokenHash
