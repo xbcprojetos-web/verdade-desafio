@@ -85,8 +85,8 @@ class WebGuestHttpServer(
      */
     private class ServerGeneration(
         val id: Long,
-        @Volatile var roomCode: String,
-        @Volatile var roomInstanceId: String
+        val roomCode: String,
+        val roomInstanceId: String
     ) {
         val scopeJob: CompletableJob = SupervisorJob()
         val scope: CoroutineScope = CoroutineScope(Dispatchers.IO + scopeJob)
@@ -192,6 +192,16 @@ class WebGuestHttpServer(
         return currentGeneration === gen && gen.isRunning && !gen.isRoomEnded && !gen.isStopped && gen.scopeJob.isActive
     }
 
+    private fun isRoomIdentityStillValid(
+        gen: ServerGeneration,
+        expectedRoomInstanceId: String,
+        expectedRoomCode: String
+    ): Boolean {
+        return isGenerationActiveForCallbacks(gen) &&
+            gen.roomInstanceId == expectedRoomInstanceId &&
+            gen.roomCode == expectedRoomCode
+    }
+
     private fun currentWorkerGenerationId(): Long? {
         val stack = workerGenerationStack.get() ?: return null
         return if (stack.isEmpty()) null else stack.peek()
@@ -221,31 +231,29 @@ class WebGuestHttpServer(
         val instanceId = initialSession?.roomInstanceId ?: "room_$roomCode"
         synchronized(startSerializationLock) {
             val existing = synchronized(lifecycleShutdownLock) { currentGeneration }
-            if (existing != null && existing.isRunning && !existing.isDrainingClosure && !existing.isStopped) {
-                val isNewInstance = existing.roomInstanceId != instanceId
-                existing.roomCode = roomCode
-                existing.roomInstanceId = instanceId
-                existing.isRoomEnded = false
-                if (isNewInstance) {
-                    synchronized(existing.guestActivityLock) {
-                        existing.webGuestLastSeen.clear()
-                        existing.transientDisconnectedGuests.clear()
-                        existing.webGuestActivitySeq.clear()
-                        existing.activeWebGuestTokenHashes.clear()
-                        existing.pending410DeliveryDeviceIds.clear()
-                        existing.pending410DeliveryTokenToDevice.clear()
-                    }
-                }
-                if (initialSession != null) {
+            val isSameIdentity = existing != null &&
+                existing.roomInstanceId == instanceId &&
+                existing.roomCode == roomCode
+            if (existing != null &&
+                isSameIdentity &&
+                existing.isRunning &&
+                !existing.isDrainingClosure &&
+                !existing.isStopped &&
+                !existing.isRoomEnded
+            ) {
+                if (initialSession != null &&
+                    initialSession.roomCode == existing.roomCode &&
+                    initialSession.roomInstanceId == existing.roomInstanceId
+                ) {
                     existing.latestSessionRef.set(initialSession)
                 }
                 return existing.activePort
             }
 
-            if (existing != null && !existing.isStopped) {
-                finalizeStopSync(existing)
-            } else if (existing != null && !existing.isServerSocketClosed()) {
-                closeServerSocketSafely(existing, null)
+            // Troca de identidade (roomInstanceId ou roomCode) ou geração anterior em drenagem/encerrada:
+            // desconecta imediatamente a geração anterior de currentGeneration e a aposenta com isolamento total.
+            if (existing != null) {
+                retireAndStopPreviousGeneration(existing)
             }
 
             var boundSocket: ServerSocket? = null
@@ -277,7 +285,10 @@ class WebGuestHttpServer(
                     serverSocket = boundSocket
                     activePort = boundSocket.localPort
                     isRunning = true
-                    if (initialSession != null) {
+                    if (initialSession != null &&
+                        initialSession.roomCode == roomCode &&
+                        initialSession.roomInstanceId == instanceId
+                    ) {
                         latestSessionRef.set(initialSession)
                     }
                 }
@@ -315,11 +326,35 @@ class WebGuestHttpServer(
         }
     }
 
+    /**
+     * Desvincula imediatamente [previous] de [currentGeneration] sob [lifecycleShutdownLock],
+     * registra-a em [retiredGenerations] enquanto houver coroutines pendentes e executa sua
+     * finalização síncrona limitada (250 ms, sem deadlock em reentrância) antes da criação
+     * de uma nova [ServerGeneration].
+     */
+    private fun retireAndStopPreviousGeneration(previous: ServerGeneration) {
+        synchronized(lifecycleShutdownLock) {
+            if (currentGeneration === previous) {
+                currentGeneration = null
+            }
+            if (!previous.scopeJob.isCompleted) {
+                retiredGenerations.add(previous)
+                previous.scopeJob.invokeOnCompletion {
+                    retiredGenerations.remove(previous)
+                }
+            }
+        }
+        if (!previous.isStopped || !previous.isServerSocketClosed() || !previous.scopeJob.isCompleted) {
+            finalizeStopSync(previous)
+        }
+    }
+
     fun updateSession(session: LocalRoomSession) {
         val gen = currentGeneration ?: return
         if (isObsoleteWorkerCallbackFor(gen) || gen.isStopped) return
-        gen.roomCode = session.roomCode
-        gen.roomInstanceId = session.roomInstanceId
+        if (session.roomCode != gen.roomCode || session.roomInstanceId != gen.roomInstanceId) {
+            return
+        }
         if (session.roomState == RoomState.ENDED) {
             gen.isRoomEnded = true
         }
@@ -329,6 +364,9 @@ class WebGuestHttpServer(
     fun markRoomEnded(endedSession: LocalRoomSession) {
         val gen = currentGeneration ?: return
         if (isObsoleteWorkerCallbackFor(gen)) return
+        if (endedSession.roomCode != gen.roomCode || endedSession.roomInstanceId != gen.roomInstanceId) {
+            return
+        }
         markRoomEndedOnGeneration(gen, endedSession)
     }
 
@@ -807,7 +845,7 @@ class WebGuestHttpServer(
                             capturedRoomInstanceId,
                             capturedActivitySeq
                         )
-                        if (isGenerationActiveForCallbacks(gen)) {
+                        if (isRoomIdentityStillValid(gen, capturedRoomInstanceId, gen.roomCode)) {
                             val versionedCallback = onGuestTransientDisconnectVersioned
                             if (versionedCallback != null) {
                                 versionedCallback.invoke(guestId, capturedRoomInstanceId, capturedActivitySeq)
@@ -823,7 +861,7 @@ class WebGuestHttpServer(
                     }
                 } else if (shouldLegacyDisconnect) {
                     withGenerationWorkerGuard(gen) {
-                        if (isGenerationActiveForCallbacks(gen)) {
+                        if (isRoomIdentityStillValid(gen, gen.roomInstanceId, gen.roomCode)) {
                             onGuestDisconnected(guestId)
                         }
                     }
@@ -927,7 +965,7 @@ class WebGuestHttpServer(
                 }
 
                 method == "POST" && path == "/api/ready" -> {
-                    delivered410TokenHash = handleAuthenticatedAction(gen, headers, output, allowedOrigin) { cred, session ->
+                    delivered410TokenHash = handleAuthenticatedAction(gen, headers, output, allowedOrigin) { cred, session, capturedRoomInstanceId, capturedRoomCode ->
                         val callerDevice = session.devices.find { it.id == cred.deviceId }
                         if (callerDevice != null && !callerDevice.isReady && !callerDevice.isProfileComplete()) {
                             writeJsonError(
@@ -938,23 +976,23 @@ class WebGuestHttpServer(
                             )
                             return@handleAuthenticatedAction
                         }
-                        if (!isGenerationActiveForCallbacks(gen)) return@handleAuthenticatedAction
+                        if (!isRoomIdentityStillValid(gen, capturedRoomInstanceId, capturedRoomCode)) return@handleAuthenticatedAction
                         onClientMessageReceived(
                             RoomSyncProtocol.NetMessage(
                                 type = RoomSyncProtocol.MessageType.TOGGLE_READY,
                                 senderId = cred.deviceId,
-                                roomCode = gen.roomCode,
+                                roomCode = capturedRoomCode,
                                 authToken = cred.token
                             )
                         )
-                        if (isGenerationActiveForCallbacks(gen)) {
+                        if (isRoomIdentityStillValid(gen, capturedRoomInstanceId, capturedRoomCode)) {
                             writeJsonOk(output, allowedOrigin)
                         }
                     }
                 }
 
                 method == "POST" && path == "/api/profile" -> {
-                    delivered410TokenHash = handleAuthenticatedAction(gen, headers, output, allowedOrigin) { cred, _ ->
+                    delivered410TokenHash = handleAuthenticatedAction(gen, headers, output, allowedOrigin) { cred, _, capturedRoomInstanceId, capturedRoomCode ->
                         val req = parseJsonStrict(bodyString)
                         if (req == null) {
                             writeJsonError(output, 400, "Payload JSON inválido.", allowedOrigin)
@@ -968,24 +1006,24 @@ class WebGuestHttpServer(
                                 put("physicalPreference", sanitizePhysicalPreference(req.optString("physicalPreference", "")))
                             }
                         }.toString()
-                        if (!isGenerationActiveForCallbacks(gen)) return@handleAuthenticatedAction
+                        if (!isRoomIdentityStillValid(gen, capturedRoomInstanceId, capturedRoomCode)) return@handleAuthenticatedAction
                         onClientMessageReceived(
                             RoomSyncProtocol.NetMessage(
                                 type = RoomSyncProtocol.MessageType.UPDATE_PROFILE,
                                 senderId = cred.deviceId,
-                                roomCode = gen.roomCode,
+                                roomCode = capturedRoomCode,
                                 payloadJson = payload,
                                 authToken = cred.token
                             )
                         )
-                        if (isGenerationActiveForCallbacks(gen)) {
+                        if (isRoomIdentityStillValid(gen, capturedRoomInstanceId, capturedRoomCode)) {
                             writeJsonOk(output, allowedOrigin)
                         }
                     }
                 }
 
                 method == "POST" && path == "/api/reaction" -> {
-                    delivered410TokenHash = handleAuthenticatedAction(gen, headers, output, allowedOrigin) { cred, session ->
+                    delivered410TokenHash = handleAuthenticatedAction(gen, headers, output, allowedOrigin) { cred, session, capturedRoomInstanceId, capturedRoomCode ->
                         val req = parseJsonStrict(bodyString)
                         if (req == null) {
                             writeJsonError(output, 400, "Payload JSON inválido.", allowedOrigin)
@@ -1001,24 +1039,24 @@ class WebGuestHttpServer(
                             put("emoji", emoji)
                             put("senderName", verifiedSenderName)
                         }.toString()
-                        if (!isGenerationActiveForCallbacks(gen)) return@handleAuthenticatedAction
+                        if (!isRoomIdentityStillValid(gen, capturedRoomInstanceId, capturedRoomCode)) return@handleAuthenticatedAction
                         onClientMessageReceived(
                             RoomSyncProtocol.NetMessage(
                                 type = RoomSyncProtocol.MessageType.SEND_REACTION,
                                 senderId = cred.deviceId,
-                                roomCode = gen.roomCode,
+                                roomCode = capturedRoomCode,
                                 payloadJson = payload,
                                 authToken = cred.token
                             )
                         )
-                        if (isGenerationActiveForCallbacks(gen)) {
+                        if (isRoomIdentityStillValid(gen, capturedRoomInstanceId, capturedRoomCode)) {
                             writeJsonOk(output, allowedOrigin)
                         }
                     }
                 }
 
                 method == "POST" && path == "/api/vote" -> {
-                    delivered410TokenHash = handleAuthenticatedAction(gen, headers, output, allowedOrigin) { cred, _ ->
+                    delivered410TokenHash = handleAuthenticatedAction(gen, headers, output, allowedOrigin) { cred, _, capturedRoomInstanceId, capturedRoomCode ->
                         val req = parseJsonStrict(bodyString)
                         if (req == null) {
                             writeJsonError(output, 400, "Payload JSON inválido.", allowedOrigin)
@@ -1030,24 +1068,24 @@ class WebGuestHttpServer(
                             return@handleAuthenticatedAction
                         }
                         val payload = JSONObject().put("chosenOption", chosenOption).toString()
-                        if (!isGenerationActiveForCallbacks(gen)) return@handleAuthenticatedAction
+                        if (!isRoomIdentityStillValid(gen, capturedRoomInstanceId, capturedRoomCode)) return@handleAuthenticatedAction
                         onClientMessageReceived(
                             RoomSyncProtocol.NetMessage(
                                 type = RoomSyncProtocol.MessageType.CAST_SIMULTANEOUS_VOTE,
                                 senderId = cred.deviceId,
-                                roomCode = gen.roomCode,
+                                roomCode = capturedRoomCode,
                                 payloadJson = payload,
                                 authToken = cred.token
                             )
                         )
-                        if (isGenerationActiveForCallbacks(gen)) {
+                        if (isRoomIdentityStillValid(gen, capturedRoomInstanceId, capturedRoomCode)) {
                             writeJsonOk(output, allowedOrigin)
                         }
                     }
                 }
 
                 method == "POST" && path == "/api/secret/complete" -> {
-                    delivered410TokenHash = handleAuthenticatedAction(gen, headers, output, allowedOrigin) { cred, session ->
+                    delivered410TokenHash = handleAuthenticatedAction(gen, headers, output, allowedOrigin) { cred, session, capturedRoomInstanceId, capturedRoomCode ->
                         val req = parseJsonStrict(bodyString)
                         val cardId = req?.optString("cardId", "")?.trim().orEmpty()
                         val secret = session.secretPayload
@@ -1059,24 +1097,24 @@ class WebGuestHttpServer(
                             writeJsonError(output, 403, "Operação não autorizada para este participante.", allowedOrigin)
                             return@handleAuthenticatedAction
                         }
-                        if (!isGenerationActiveForCallbacks(gen)) return@handleAuthenticatedAction
+                        if (!isRoomIdentityStillValid(gen, capturedRoomInstanceId, capturedRoomCode)) return@handleAuthenticatedAction
                         onClientMessageReceived(
                             RoomSyncProtocol.NetMessage(
                                 type = RoomSyncProtocol.MessageType.MARK_SECRET_COMPLETED,
                                 senderId = cred.deviceId,
-                                roomCode = gen.roomCode,
+                                roomCode = capturedRoomCode,
                                 payloadJson = cardId,
                                 authToken = cred.token
                             )
                         )
-                        if (isGenerationActiveForCallbacks(gen)) {
+                        if (isRoomIdentityStillValid(gen, capturedRoomInstanceId, capturedRoomCode)) {
                             writeJsonOk(output, allowedOrigin)
                         }
                     }
                 }
 
                 method == "POST" && path == "/api/secret/reveal" -> {
-                    delivered410TokenHash = handleAuthenticatedAction(gen, headers, output, allowedOrigin) { cred, session ->
+                    delivered410TokenHash = handleAuthenticatedAction(gen, headers, output, allowedOrigin) { cred, session, capturedRoomInstanceId, capturedRoomCode ->
                         val req = parseJsonStrict(bodyString)
                         val cardId = req?.optString("cardId", "")?.trim().orEmpty()
                         val secret = session.secretPayload
@@ -1088,17 +1126,17 @@ class WebGuestHttpServer(
                             writeJsonError(output, 403, "Operação não autorizada para este participante.", allowedOrigin)
                             return@handleAuthenticatedAction
                         }
-                        if (!isGenerationActiveForCallbacks(gen)) return@handleAuthenticatedAction
+                        if (!isRoomIdentityStillValid(gen, capturedRoomInstanceId, capturedRoomCode)) return@handleAuthenticatedAction
                         onClientMessageReceived(
                             RoomSyncProtocol.NetMessage(
                                 type = RoomSyncProtocol.MessageType.REVEAL_SECRET,
                                 senderId = cred.deviceId,
-                                roomCode = gen.roomCode,
+                                roomCode = capturedRoomCode,
                                 payloadJson = cardId,
                                 authToken = cred.token
                             )
                         )
-                        if (isGenerationActiveForCallbacks(gen)) {
+                        if (isRoomIdentityStillValid(gen, capturedRoomInstanceId, capturedRoomCode)) {
                             writeJsonOk(output, allowedOrigin)
                         }
                     }
@@ -1134,6 +1172,8 @@ class WebGuestHttpServer(
     private data class AuthResult(
         val cred: com.example.ui.gameengine.RoomSessionCredential? = null,
         val session: LocalRoomSession? = null,
+        val roomInstanceId: String = "",
+        val roomCode: String = "",
         val delivered410TokenHash: String? = null
     )
 
@@ -1152,9 +1192,12 @@ class WebGuestHttpServer(
             return AuthResult(delivered410TokenHash = tokenHash)
         }
         val token = extractBearerToken(headers)
-        val roomInstanceId = gen.roomInstanceId
-        val roomCode = gen.roomCode
-        val cred = authRegistry.authenticate(token, roomInstanceId, roomCode)
+        val capturedRoomInstanceId = gen.roomInstanceId
+        val capturedRoomCode = gen.roomCode
+        if (session.roomInstanceId != capturedRoomInstanceId || session.roomCode != capturedRoomCode) {
+            return AuthResult()
+        }
+        val cred = authRegistry.authenticate(token, capturedRoomInstanceId, capturedRoomCode)
         if (cred == null) {
             writeJsonError(output, 401, "Sessão inválida ou expirada.", allowedOrigin)
             return AuthResult()
@@ -1168,10 +1211,10 @@ class WebGuestHttpServer(
 
         val tokenHashForGuest = sha256Hex(cred.token)
         val touchedValid = synchronized(gen.guestActivityLock) {
-            if (gen.isRoomEnded || gen.isStopped || !isCurrentGeneration(gen)) {
+            if (!isRoomIdentityStillValid(gen, capturedRoomInstanceId, capturedRoomCode)) {
                 false
             } else {
-                val rechecked = authRegistry.authenticate(token, roomInstanceId, roomCode)
+                val rechecked = authRegistry.authenticate(token, capturedRoomInstanceId, capturedRoomCode)
                 if (rechecked == null) {
                     false
                 } else {
@@ -1184,7 +1227,9 @@ class WebGuestHttpServer(
             }
         }
         if (!touchedValid) {
-            if (gen.isStopped || !isCurrentGeneration(gen)) {
+            if (gen.isStopped || !isCurrentGeneration(gen) ||
+                gen.roomInstanceId != capturedRoomInstanceId || gen.roomCode != capturedRoomCode
+            ) {
                 return AuthResult()
             }
             if (gen.isRoomEnded) {
@@ -1196,11 +1241,13 @@ class WebGuestHttpServer(
             }
         }
 
-        if (!isGenerationActiveForCallbacks(gen)) {
+        if (!isRoomIdentityStillValid(gen, capturedRoomInstanceId, capturedRoomCode)) {
             return AuthResult()
         }
-        val activityAccepted = onGuestAuthenticatedActivity?.invoke(cred.deviceId, roomInstanceId) ?: true
-        if (gen.isStopped || !isCurrentGeneration(gen)) {
+        val activityAccepted = onGuestAuthenticatedActivity?.invoke(cred.deviceId, capturedRoomInstanceId) ?: true
+        if (gen.isStopped || !isCurrentGeneration(gen) ||
+            gen.roomInstanceId != capturedRoomInstanceId || gen.roomCode != capturedRoomCode
+        ) {
             return AuthResult()
         }
         if (!activityAccepted) {
@@ -1215,14 +1262,37 @@ class WebGuestHttpServer(
         }
 
         val refreshedSession = gen.latestSessionRef.get()
-        if (gen.isStopped || !isCurrentGeneration(gen)) {
+        if (gen.isStopped || !isCurrentGeneration(gen) ||
+            gen.roomInstanceId != capturedRoomInstanceId || gen.roomCode != capturedRoomCode
+        ) {
             return AuthResult()
         }
         if (gen.isRoomEnded || refreshedSession == null || refreshedSession.roomState == RoomState.ENDED) {
             val deliveredHash = writeRoomEnded(gen, output, allowedOrigin, headers)
             return AuthResult(delivered410TokenHash = deliveredHash)
         }
-        return AuthResult(cred = cred, session = refreshedSession)
+        if (refreshedSession.roomInstanceId != capturedRoomInstanceId ||
+            refreshedSession.roomCode != capturedRoomCode
+        ) {
+            return AuthResult()
+        }
+        val revalidatedCred = authRegistry.authenticate(token, capturedRoomInstanceId, capturedRoomCode)
+        if (revalidatedCred == null || revalidatedCred.deviceId != cred.deviceId) {
+            revokeGuestInGeneration(gen, cred.deviceId)
+            writeJsonError(output, 401, "Sessão inválida ou expirada.", allowedOrigin)
+            return AuthResult()
+        }
+        if (refreshedSession.devices.none { it.id == revalidatedCred.deviceId }) {
+            revokeGuestInGeneration(gen, revalidatedCred.deviceId)
+            writeJsonError(output, 401, "Participante desconectado da sala.", allowedOrigin)
+            return AuthResult()
+        }
+        return AuthResult(
+            cred = revalidatedCred,
+            session = refreshedSession,
+            roomInstanceId = capturedRoomInstanceId,
+            roomCode = capturedRoomCode
+        )
     }
 
     private fun handleAuthenticatedLeave(
@@ -1238,17 +1308,21 @@ class WebGuestHttpServer(
         if (gen.isRoomEnded || session == null || session.roomState == RoomState.ENDED) {
             return writeRoomEnded(gen, output, allowedOrigin, headers)
         }
+        val capturedRoomInstanceId = gen.roomInstanceId
+        val capturedRoomCode = gen.roomCode
         val token = extractBearerToken(headers)
-        val cred = authRegistry.authenticate(token, gen.roomInstanceId, gen.roomCode)
+        val cred = authRegistry.authenticate(token, capturedRoomInstanceId, capturedRoomCode)
         if (cred == null) {
             writeJsonError(output, 401, "Sessão inválida ou expirada.", allowedOrigin)
             return null
         }
         revokeGuestInGeneration(gen, cred.deviceId)
-        if (isGenerationActiveForCallbacks(gen)) {
+        if (isRoomIdentityStillValid(gen, capturedRoomInstanceId, capturedRoomCode)) {
             onGuestDisconnected(cred.deviceId)
         }
-        if (!gen.isStopped && isCurrentGeneration(gen)) {
+        if (!gen.isStopped && isCurrentGeneration(gen) &&
+            gen.roomInstanceId == capturedRoomInstanceId && gen.roomCode == capturedRoomCode
+        ) {
             writeJsonOk(output, allowedOrigin)
         }
         return null
@@ -1263,7 +1337,10 @@ class WebGuestHttpServer(
         val auth = authenticateAndTouchGuest(gen, headers, output, allowedOrigin)
         val cred = auth.cred ?: return auth.delivered410TokenHash
         val session = auth.session ?: return auth.delivered410TokenHash
-        if (gen.isStopped || !isCurrentGeneration(gen)) {
+        if (!isRoomIdentityStillValid(gen, auth.roomInstanceId, auth.roomCode) ||
+            session.roomInstanceId != auth.roomInstanceId ||
+            session.roomCode != auth.roomCode
+        ) {
             return null
         }
         val scopedJson = RoomSyncProtocol.serializeSessionForViewer(
@@ -1280,15 +1357,21 @@ class WebGuestHttpServer(
         headers: Map<String, String>,
         output: OutputStream,
         allowedOrigin: String?,
-        action: (com.example.ui.gameengine.RoomSessionCredential, LocalRoomSession) -> Unit
+        action: (com.example.ui.gameengine.RoomSessionCredential, LocalRoomSession, String, String) -> Unit
     ): String? {
         val auth = authenticateAndTouchGuest(gen, headers, output, allowedOrigin)
         val cred = auth.cred ?: return auth.delivered410TokenHash
         val session = auth.session ?: return auth.delivered410TokenHash
-        if (!isGenerationActiveForCallbacks(gen)) {
+        if (!isRoomIdentityStillValid(gen, auth.roomInstanceId, auth.roomCode) ||
+            session.roomInstanceId != auth.roomInstanceId ||
+            session.roomCode != auth.roomCode
+        ) {
             return null
         }
-        action(cred, session)
+        if (authRegistry.authenticate(cred.token, auth.roomInstanceId, auth.roomCode) == null) {
+            return null
+        }
+        action(cred, session, auth.roomInstanceId, auth.roomCode)
         return null
     }
 
@@ -1331,6 +1414,9 @@ class WebGuestHttpServer(
 
         val joinRoomCode = gen.roomCode
         val joinRoomInstanceId = gen.roomInstanceId
+        if (session.roomInstanceId != joinRoomInstanceId || session.roomCode != joinRoomCode) {
+            return null
+        }
         if (joinRoomCode.isBlank() || reqPin != joinRoomCode) {
             authRegistry.recordFailedPinAttempt(remoteIp)
             writeJsonError(output, 403, "PIN inválido ou sala indisponível.", allowedOrigin)
@@ -1367,7 +1453,7 @@ class WebGuestHttpServer(
 
         val tokenHash = sha256Hex(cred.token)
         val joinedWhileActive = synchronized(gen.guestActivityLock) {
-            if (gen.isRoomEnded || gen.isStopped || !isCurrentGeneration(gen)) {
+            if (!isRoomIdentityStillValid(gen, joinRoomInstanceId, joinRoomCode)) {
                 false
             } else {
                 gen.webGuestLastSeen[cred.deviceId] = System.currentTimeMillis()
@@ -1379,7 +1465,9 @@ class WebGuestHttpServer(
         }
         if (!joinedWhileActive) {
             authRegistry.revokeDevice(cred.deviceId)
-            if (gen.isStopped || !isCurrentGeneration(gen)) {
+            if (gen.isStopped || !isCurrentGeneration(gen) ||
+                gen.roomInstanceId != joinRoomInstanceId || gen.roomCode != joinRoomCode
+            ) {
                 return null
             }
             return writeRoomEnded(gen, output, allowedOrigin, headers)
@@ -1395,13 +1483,15 @@ class WebGuestHttpServer(
             physicalPreference = physicalPreference,
             connectionStatus = ParticipantConnectionStatus.CONNECTED
         )
-        if (!isGenerationActiveForCallbacks(gen)) {
+        if (!isRoomIdentityStillValid(gen, joinRoomInstanceId, joinRoomCode)) {
             revokeGuestInGeneration(gen, cred.deviceId)
             return null
         }
         onGuestConnected(guestDevice)
 
-        if (gen.isStopped || !isCurrentGeneration(gen)) {
+        if (gen.isStopped || !isCurrentGeneration(gen) ||
+            gen.roomInstanceId != joinRoomInstanceId || gen.roomCode != joinRoomCode
+        ) {
             revokeGuestInGeneration(gen, cred.deviceId)
             return null
         }
@@ -1410,7 +1500,18 @@ class WebGuestHttpServer(
             return writeRoomEnded(gen, output, allowedOrigin, headers)
         }
 
-        if (presentedToken != null && authRegistry.authenticate(cred.token, joinRoomInstanceId, joinRoomCode) == null) {
+        val postJoinSession = gen.latestSessionRef.get()
+        if (postJoinSession == null ||
+            postJoinSession.roomState == RoomState.ENDED ||
+            postJoinSession.roomInstanceId != joinRoomInstanceId ||
+            postJoinSession.roomCode != joinRoomCode
+        ) {
+            revokeGuestInGeneration(gen, cred.deviceId)
+            return null
+        }
+
+        val revalidatedJoinCred = authRegistry.authenticate(cred.token, joinRoomInstanceId, joinRoomCode)
+        if (revalidatedJoinCred == null || revalidatedJoinCred.deviceId != cred.deviceId) {
             revokeGuestInGeneration(gen, cred.deviceId)
             writeJsonError(output, 401, "Sessão expirada durante reconexão.", allowedOrigin)
             return null
@@ -1418,8 +1519,8 @@ class WebGuestHttpServer(
 
         val resp = JSONObject().apply {
             put("ok", true)
-            put("deviceId", cred.deviceId)
-            put("sessionToken", cred.token)
+            put("deviceId", revalidatedJoinCred.deviceId)
+            put("sessionToken", revalidatedJoinCred.token)
             put("roomCode", joinRoomCode)
             put("roomInstanceId", joinRoomInstanceId)
         }.toString()
