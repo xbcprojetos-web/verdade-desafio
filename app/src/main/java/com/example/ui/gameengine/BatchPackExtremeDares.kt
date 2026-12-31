@@ -149,15 +149,15 @@ object BatchPackExtremeDares {
             ),
             UniversalContentLibrary.createDare(
                 "DARE_0524", 
-                "[PLAYER], lamba a extensão do pescoço de [TARGET] subindo até a lóbulo da orelha e dê mordidas sutis, enquanto pressiona seu corpo contra o dele(a) no ritmo da sua respiração por 1 minuto.", 
+                "[PLAYER], lamba a extensão do pescoço de [TARGET] subindo até o lóbulo da orelha e dê mordidas sutis, enquanto pressiona seu corpo contra o dele(a) no ritmo da sua respiração por 1 minuto.", 
                 5, 
-                listOf("Pescoço", "Mordida", "ContatoFisico")
+                listOf("Pescoço", "Mordida", "ContatoFisico", "Adulto")
             ),
             UniversalContentLibrary.createDare(
                 "DARE_0525", 
-                "[PLAYER], abra a camisola, camisa ou sutiã de [TARGET] e passe a língua ao redor das auréolas sem tocar os mamilos diretamente por 1 minuto inteiro, criando expectativa.", 
+                "[PLAYER], abra a camisola, camisa ou sutiã de [TARGET] e passe a língua ao redor das aréolas sem tocar os mamilos diretamente por 1 minuto inteiro, criando expectativa.", 
                 5, 
-                listOf("Mamilos", "Anticipacao", "Estimulo")
+                listOf("Mamilos", "Antecipação", "Estimulo", "Adulto")
             ),
             UniversalContentLibrary.createDare(
                 "DARE_0526", 
@@ -305,9 +305,9 @@ object BatchPackExtremeDares {
             ),
             UniversalContentLibrary.createDare(
                 "DARE_0550", 
-                "[PLAYER], pratique 'Edgeing' (controle de orgasmo): estimule a zona íntima de [TARGET] até o limite do prazer e pare subitamente por 15 segundos, repetindo o ciclo 3 vezes.", 
+                "[PLAYER], pratique o controle de ritmo (edging): estimule a zona íntima de [TARGET] até o limite do prazer e pare subitamente por 15 segundos, repetindo o ciclo 3 vezes.", 
                 5, 
-                listOf("ControleDeOrgasmo", "Edging", "Intensidade")
+                listOf("ControleDeOrgasmo", "Edging", "Intensidade", "Adulto")
             ),
             UniversalContentLibrary.createDare(
                 "DARE_0551", 
@@ -389,9 +389,9 @@ object BatchPackExtremeDares {
             ),
             UniversalContentLibrary.createDare(
                 "DARE_0564", 
-                "[PLAYER], vista uma peça de roupa de [TARGET] (or inverta os papéis de figurino) e faça uma dança provocante incorporando os cacoetes e a energia dele(a) de forma erótica.", 
+                "[PLAYER], vista uma peça de roupa de [TARGET] (ou invista na troca de figurino) e faça uma dança provocante incorporando a energia dele(a) de forma erótica.", 
                 5, 
-                listOf("Inversão", "Roleplay", "HumorPicante")
+                listOf("Inversão", "Roleplay", "HumorPicante", "Adulto")
             ),
             UniversalContentLibrary.createDare(
                 "DARE_0565", 
@@ -413,9 +413,9 @@ object BatchPackExtremeDares {
             ),
             UniversalContentLibrary.createDare(
                 "DARE_0568", 
-                "[PLAYER], invente uma 'punição sensual' para [TARGET] por qualquer brincadeira da rotina do casal, applying 3 ordens eróticas diretas que ele(a) deve cumprir sem questionar.", 
+                "[PLAYER], invente uma 'punição sensual' para [TARGET] por qualquer brincadeira da rotina do casal, aplicando 3 ordens eróticas diretas que ele(a) deve cumprir sem questionar.", 
                 5, 
-                listOf("Roleplay", "Dominação", "PuniçãoLeve")
+                listOf("Roleplay", "Dominação", "PuniçãoLeve", "Adulto")
             ),
             UniversalContentLibrary.createDare(
                 "DARE_0569", 
@@ -441,6 +441,18 @@ object BatchPackExtremeDares {
                 5, 
                 listOf("Controle", "Autocontrole", "Provocação")
             )
-        ).map { it.copy(casal = true, grupo = false, festa = false, modoSuportado = listOf("Casal"), quantidadeMaxima = 2) }
+        ).map {
+            it.copy(
+                categoria = "Ação Adulta",
+                nsfw = true,
+                premium = true,
+                casal = true,
+                grupo = false,
+                festa = false,
+                modoSuportado = listOf("Casal"),
+                quantidadeMaxima = 2,
+                experienceFamily = ExperienceFamily.INTIMIDADE_ADULTA
+            )
+        }
     }
 }

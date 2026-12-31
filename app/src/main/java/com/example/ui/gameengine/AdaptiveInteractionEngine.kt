@@ -4,7 +4,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import kotlin.random.Random
 
 /**
- * Níveis de Interação do Adaptive Interaction Engine (Sprint 80)
+ * Níveis de Interação do Adaptive Interaction Engine (Sprint 80 / Reconstrução Editorial)
  */
 enum class InteractionLevel(val emoji: String, val displayName: String, val description: String) {
     LIVRE("🤝", "Contato Livre", "Aceita qualquer desafio permitido pelo nível da sessão (físicos, sensuais, etc.)."),
@@ -15,40 +15,36 @@ enum class InteractionLevel(val emoji: String, val displayName: String, val desc
 /**
  * Adaptive Interaction Engine (Motor Inteligente de Interações)
  * Responsável por gerenciar as preferências de interação entre participantes
- * e adaptar de forma dinâmica o conteúdo dos desafios em tempo real.
+ * e adaptar de forma dinâmica, variada e sem repetição o conteúdo dos desafios quando necessário.
+ *
+ * Prioridade no pipeline: o ContentDirectorAI seleciona primeiro cartas nativamente compatíveis
+ * no acervo preservando intensidade e objetivo emocional; este motor atua como camada segura
+ * de adaptação não repetitiva caso uma carta física chegue à formatação.
  */
 object AdaptiveInteractionEngine {
 
-    // Matriz de Interação: mapeia de (origemPlayerId, destinoPlayerId) -> Nível de Interação
-    // Utiliza IDs ou apelidos para máxima compatibilidade
     val matrix = mutableStateMapOf<Pair<String, String>, InteractionLevel>()
+    private val recentAdaptedTemplates = ArrayDeque<String>()
 
-    /**
-     * Limpa a matriz de interação (utilizado ao resetar ou iniciar sessões)
-     */
     fun clearMatrix() {
         matrix.clear()
+        recentAdaptedTemplates.clear()
     }
 
-    /**
-     * Define o nível de interação de um participante para outro
-     */
+    fun clearAdaptationHistory() {
+        recentAdaptedTemplates.clear()
+    }
+
     fun setInteraction(fromPlayerId: String, toPlayerId: String, level: InteractionLevel) {
         if (fromPlayerId != toPlayerId) {
             matrix[Pair(fromPlayerId, toPlayerId)] = level
         }
     }
 
-    /**
-     * Obtém o nível de interação configurado de um participante para outro
-     */
     fun getInteraction(fromPlayerId: String, toPlayerId: String): InteractionLevel {
         return matrix[Pair(fromPlayerId, toPlayerId)] ?: InteractionLevel.LIVRE
     }
 
-    /**
-     * Retorna o nível de interação efetivo (mais restritivo) entre dois participantes
-     */
     fun getEffectiveInteraction(player1Id: String, player2Id: String): InteractionLevel {
         if (player1Id == player2Id) return InteractionLevel.LIVRE
         val level1 = matrix[Pair(player1Id, player2Id)] ?: InteractionLevel.LIVRE
@@ -61,69 +57,121 @@ object AdaptiveInteractionEngine {
         }
     }
 
+    private fun pickFreshVariant(variants: List<String>): String {
+        val unseen = variants.filter { it !in recentAdaptedTemplates }
+        val chosen = if (unseen.isNotEmpty()) {
+            unseen[Random.nextInt(unseen.size)]
+        } else {
+            val notLast = variants.filter { it != recentAdaptedTemplates.lastOrNull() }.ifEmpty { variants }
+            notLast[Random.nextInt(notLast.size)]
+        }
+        recentAdaptedTemplates.addLast(chosen)
+        if (recentAdaptedTemplates.size > 16) {
+            recentAdaptedTemplates.removeFirst()
+        }
+        return chosen
+    }
+
     /**
-     * Adapta dinamicamente o texto do desafio baseado no nível de interação efetivo da dupla
+     * Adapta dinamicamente o texto do desafio baseado no nível de interação efetivo da dupla,
+     * preservando intensidade emocional/ousadia verbal sem cair em textos repetitivos.
      */
     fun adaptChallengeText(
         originalText: String,
         activePlayerName: String,
         targetPlayerName: String,
         activePlayerId: String,
-        targetPlayerId: String
+        targetPlayerId: String,
+        intensityLevel: Int = 2,
+        experienceFamily: ExperienceFamily? = null
     ): String {
         val effectiveLevel = getEffectiveInteraction(activePlayerId, targetPlayerId)
         if (effectiveLevel == InteractionLevel.LIVRE) {
             return originalText
         }
 
+        // Se o texto original já for puramente verbal/digital sem contato físico, preserva-o integralmente!
+        val requiresTouch = ContentTaxonomyClassifier.requiresPhysicalContact(
+            text = originalText,
+            category = "Desafio",
+            tags = emptyList()
+        )
+        if (!requiresTouch && effectiveLevel == InteractionLevel.SEM_CONTATO) {
+            return originalText
+        }
+
         val textLower = originalText.lowercase()
+        val target = targetPlayerName.ifBlank { "o outro participante" }
+        val player = activePlayerName.ifBlank { "Jogador" }
 
         if (effectiveLevel == InteractionLevel.SEM_CONTATO) {
-            // Substituição completa para desafios físicos/de toque sob "Sem Contato"
-            return when {
-                textLower.contains("beije") || textLower.contains("beijo") -> {
-                    "Faça um elogio sincero e profundo para $targetPlayerName, destacando o que você mais admira na personalidade de quem está jogando."
-                }
-                textLower.contains("abraço") || textLower.contains("abrace") || textLower.contains("colo") -> {
-                    "Olhe para $targetPlayerName e conte um detalhe sobre a primeira impressão que você teve dessa amizade."
-                }
-                textLower.contains("mão") || textLower.contains("mãos") || textLower.contains("segure") || textLower.contains("toque") -> {
-                    "Conte uma lembrança hilária ou história engraçada envolvendo você e $targetPlayerName."
-                }
-                textLower.contains("olhe") || textLower.contains("olhos") || textLower.contains("olhar") -> {
-                    "Escolha uma música famosa que defina perfeitamente a amizade de vocês com $targetPlayerName e cantarolem o refrão."
-                }
-                textLower.contains("massagem") || textLower.contains("massageie") || textLower.contains("carinho") -> {
-                    "Compartilhem um desejo positivo para o futuro profissional ou pessoal um do outro de forma sincera."
-                }
-                textLower.contains("seduz") || textLower.contains("seduza") || textLower.contains("sensual") -> {
-                    "Fale uma fantasia criativa ou um sonho de viagem incrível que você gostaria de realizar com todos os presentes."
-                }
-                else -> {
-                    // Substituição genérica segura de contato
-                    "Proponha uma pergunta curiosa para $targetPlayerName responder com total sinceridade."
-                }
+            val pool = when {
+                intensityLevel >= 4 || experienceFamily in setOf(ExperienceFamily.INTIMIDADE_ADULTA, ExperienceFamily.SEDUCAO, ExperienceFamily.OUSADIA) -> listOf(
+                    "$player, sem encostar, descreva em 20 segundos a cena mais ousada que você imaginaria num filme estrelado por você e $target.",
+                    "$player, faça uma pergunta direta e sem filtro para $target sobre um limite que ele(a) já teve curiosidade de testar.",
+                    "$player, usando apenas o tom de voz, diga para $target uma frase de puro flerte digna de cena de cinema, mantendo o olhar firme por 10 segundos.",
+                    "$player, revele para $target qual detalhe de atitude ou olhar dele(a) mais gera química imediata em você.",
+                    "$player, conte uma confissão ousada que você nunca contou nesta roda e desafie $target a reagir em apenas uma palavra.",
+                    "$player, narre em voz calma um convite criativo e provocante para um encontro perfeito com $target, sem usar clichês."
+                )
+                textLower.contains("beije") || textLower.contains("beijo") || textLower.contains("sedu") -> listOf(
+                    "$player, diga em voz alta o detalhe do jeito ou sorriso de $target que mais chama atenção e explique o porquê.",
+                    "$player, crie uma cantada bem-humorada e original sob medida para $target e entregue com total confiança.",
+                    "$player, escolha uma música que combine com a energia de $target e conte em que cena ela tocaria.",
+                    "$player, faça um discurso de 15 segundos defendendo por que $target seria a melhor dupla para qualquer aventura."
+                )
+                textLower.contains("abraço") || textLower.contains("abrace") || textLower.contains("colo") || textLower.contains("carinho") -> listOf(
+                    "$player, conte uma lembrança real em que $target melhorou o seu dia ou fez você dar boas risadas.",
+                    "$player, revele qual foi a primeira impressão marcante que você teve ao conhecer $target e como ela mudou.",
+                    "$player, dedique um brinde criativo a $target destacando uma qualidade rara que você admira nele(a).",
+                    "$player, descreva em três palavras a melhor energia que $target traz para a convivência."
+                )
+                textLower.contains("massagem") || textLower.contains("massageie") || textLower.contains("toque") || textLower.contains("mão") -> listOf(
+                    "$player, conduza 15 segundos de relaxamento guiado apenas com a voz para $target, como se fosse narrador de um spa de luxo.",
+                    "$player, improvise um trailer de cinema de 20 segundos sobre a amizade ou história de vocês com $target.",
+                    "$player, invente um desafio mental rápido de 3 perguntas relâmpago para testar o quanto $target te conhece.",
+                    "$player, imite a reação clássica de $target diante de uma situação inesperada até arrancar um sorriso."
+                )
+                else -> listOf(
+                    "$player, proponha um dilema criativo de 'Você Prefere' inventado na hora para $target responder sem enrolar.",
+                    "$player, crie uma manchete de jornal engraçada resumindo uma aventura fictícia sua com $target.",
+                    "$player, faça uma rodada relâmpago de 10 segundos: diga 5 coisas que combinam perfeitamente com a personalidade de $target.",
+                    "$player, improvise um conselho dramático de novela para $target como se fossem personagens de TV."
+                )
             }
+            return pickFreshVariant(pool)
         }
 
         if (effectiveLevel == InteractionLevel.MODERADO) {
-            // Transformação automática para desafios sensuais/íntimos sob "Contato Moderado"
-            // Aceita abraços sociais, toques no ombro, olhar nos olhos, etc.
-            // NUNCA utilizar beijos, toques sensuais ou provocação física direta.
-            return when {
-                textLower.contains("beije") || textLower.contains("beijo") -> {
-                    "Dê um abraço social de 5 segundos em $targetPlayerName e digam uma palavra que resume a sintonia de vocês."
-                }
-                textLower.contains("colo") || textLower.contains("massagem") || textLower.contains("massageie") -> {
-                    "Dê dois tapinhas amigáveis e respeitosos no ombro de $targetPlayerName em sinal de apoio mútuo."
-                }
-                textLower.contains("sensual") || textLower.contains("seduza") || textLower.contains("sedução") -> {
-                    "Tirem uma foto ou selfie premium e super engraçada juntos, fazendo caretas ou poses táticas de poder."
-                }
-                else -> {
-                    originalText
-                }
+            val needsModeration = textLower.contains("beij") ||
+                textLower.contains("colo") ||
+                textLower.contains("massag") ||
+                textLower.contains("sensual") ||
+                textLower.contains("sedu") ||
+                textLower.contains("pescoço") ||
+                textLower.contains("pescoco") ||
+                textLower.contains("coxa") ||
+                textLower.contains("cintura") ||
+                textLower.contains("mord") ||
+                textLower.contains("lamb") ||
+                textLower.contains("tapa") ||
+                textLower.contains("roupa") ||
+                textLower.contains("lingerie") ||
+                intensityLevel >= 3
+
+            if (!needsModeration) {
+                return originalText
             }
+
+            val moderatePool = listOf(
+                "$player, dê um abraço social animado de 5 segundos em $target e digam ao mesmo tempo uma palavra que define a parceria de vocês.",
+                "$player, invente com $target um cumprimento secreto de 3 movimentos com as mãos em até 15 segundos.",
+                "$player, faça um 'toca aqui' cinematográfico com $target e tirem uma pose de capa de revista juntos.",
+                "$player, encoste o ombro com $target em pose de dupla invencível e façam um brinde simbólico à rodada.",
+                "$player, faça uma reverência dramática para $target e ofereça a mão para um giro rápido de dança divertida de 10 segundos.",
+                "$player, dê dois tapinhas amigáveis no ombro de $target e lance uma frase motivacional exagerada de técnico de futebol."
+            )
+            return pickFreshVariant(moderatePool)
         }
 
         return originalText

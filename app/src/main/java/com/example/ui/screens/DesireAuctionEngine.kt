@@ -76,7 +76,9 @@ data class AuctionItemCard(
     val title: String,
     val description: String,
     val rarity: AuctionRarity,
-    val level: Int = 1
+    val level: Int = 1,
+    val semanticGroup: String = "auction_general",
+    val remoteCompatible: Boolean = false
 )
 
 data class AuctionPlayer(
@@ -99,37 +101,8 @@ data class AuctionLog(
     val isAlert: Boolean = false
 )
 
-// Default deck catalog divided by rarity
-val DEFAULT_AUCTION_CARDS = listOf(
-    // COMUM ⭐
-    AuctionItemCard("c1", "💋 Beijo Apaixonado", "Um beijo doce de 30 segundos sem pressa.", AuctionRarity.COMUM, 1),
-    AuctionItemCard("c2", "🤗 Abraço Aconchegante", "Um abraço apertado de 1 minuto mantendo o olhar.", AuctionRarity.COMUM, 1),
-    AuctionItemCard("c3", "💆 Cafuné Relaxante", "Carinho suave nos cabelos por 3 minutos.", AuctionRarity.COMUM, 1),
-    AuctionItemCard("c4", "💬 Elogio Sincero", "Diga 3 qualidades que te encantaram hoje.", AuctionRarity.COMUM, 1),
-
-    // INCOMUM ⭐⭐
-    AuctionItemCard("u1", "🔥 Massagem nos Ombros", "Massagem de 10 minutos com óleo ou creme.", AuctionRarity.INCOMUM, 2),
-    AuctionItemCard("u2", "🎵 Escolher a Playlist", "Controla as músicas do ambiente durante toda a noite.", AuctionRarity.INCOMUM, 2),
-    AuctionItemCard("u3", "🍿 Escolher o Filme", "Direito sagrado de escolher o filme/série sem reclamações.", AuctionRarity.INCOMUM, 2),
-    AuctionItemCard("u4", "🎁 Vale Mimo", "Garante uma sobremesa ou agrado especial no dia.", AuctionRarity.INCOMUM, 2),
-
-    // RARA ⭐⭐⭐
-    AuctionItemCard("r1", "🍝 Preparar Jantar VIP", "O perdedor prepara um prato especial ou pedido surpresa.", AuctionRarity.RARA, 3),
-    AuctionItemCard("r2", "🕯️ Noite Especial", "Uma noite romântica sem telas ou celulares por perto.", AuctionRarity.RARA, 3),
-    AuctionItemCard("r3", "🚗 Passeio Surpresa", "Decide o roteiro do próximo fim de semana juntos.", AuctionRarity.RARA, 3),
-    AuctionItemCard("r4", "📦 Vale Presente Secreto", "Um pequeno mimo surpresa a ser entregue esta semana.", AuctionRarity.RARA, 3),
-
-    // ÉPICA ⭐⭐⭐⭐
-    AuctionItemCard("e1", "🎭 Escolha Qualquer Desafio", "O vencedor cria um desafio feito sob medida para o outro.", AuctionRarity.EPICA, 4),
-    AuctionItemCard("e2", "🃏 Roubar uma Carta", "Rouba uma carta já arrematada pelo parceiro no leilão.", AuctionRarity.EPICA, 4),
-    AuctionItemCard("e3", "✨ Dobrar Recompensa", "Aumenta o XP e o valor da próxima rodada.", AuctionRarity.EPICA, 4),
-    AuctionItemCard("e4", "🔨 Cancelar Leilão", "Cancela a rodada atual e reinicia a disputa.", AuctionRarity.EPICA, 4),
-
-    // LENDÁRIA ⭐⭐⭐⭐⭐
-    AuctionItemCard("l1", "👑 Carta Coringa Vale Tudo", "Direito a pedir 1 desejo sem restrições dentro do combinado.", AuctionRarity.LENDARIA, 5),
-    AuctionItemCard("l2", "👸 Rainha da Noite", "Garante mimos absolutos e massagem completa durante toda a noite.", AuctionRarity.LENDARIA, 5),
-    AuctionItemCard("l3", "🤴 Rei da Noite", "Tem o poder de comando romântico pelo restante do jogo.", AuctionRarity.LENDARIA, 5)
-)
+// Default deck catalog divided by rarity (95 editorial cards preserving all 19 original IDs)
+val DEFAULT_AUCTION_CARDS: List<AuctionItemCard> = DesireAuctionEditorialCatalog.allCards
 
 /**
  * Motor de distribuição sem repetição para o Leilão de Desejos.
@@ -140,18 +113,21 @@ val DEFAULT_AUCTION_CARDS = listOf(
 object DesireAuctionDeck {
     private val sessionUsedIds = mutableSetOf<String>()
     private val crossMatchUsedIds = LinkedHashSet<String>()
+    private val recentSemanticGroups = ArrayDeque<String>()
     private var lastDrawnId: String? = null
     var reshuffleCount: Int = 0
         private set
 
     fun resetSessionCycle() {
         sessionUsedIds.clear()
+        recentSemanticGroups.clear()
         // Preserva crossMatchUsedIds entre partidas/rodadas
     }
 
     fun clearAllHistory() {
         sessionUsedIds.clear()
         crossMatchUsedIds.clear()
+        recentSemanticGroups.clear()
         lastDrawnId = null
         reshuffleCount = 0
     }
@@ -179,13 +155,19 @@ object DesireAuctionDeck {
         sessionUsedIds.addAll(snapshot.sessionUsedIds.filter { it.isNotBlank() })
         crossMatchUsedIds.clear()
         crossMatchUsedIds.addAll(snapshot.crossMatchUsedIds.filter { it.isNotBlank() })
+        recentSemanticGroups.clear()
         lastDrawnId = snapshot.lastDrawnId?.takeIf { it.isNotBlank() }
         reshuffleCount = snapshot.reshuffleCount.coerceAtLeast(0)
     }
 
-    fun drawNextCard(selectedLevel: Int): AuctionItemCard {
+    fun drawNextCard(selectedLevel: Int, remoteOnly: Boolean = false): AuctionItemCard {
         val level = selectedLevel.coerceIn(1, 5)
-        val pool = DEFAULT_AUCTION_CARDS.filter { it.level <= level }.ifEmpty { DEFAULT_AUCTION_CARDS }
+        val levelPool = DEFAULT_AUCTION_CARDS.filter { it.level <= level }.ifEmpty { DEFAULT_AUCTION_CARDS }
+        val pool = if (remoteOnly) {
+            levelPool.filter { it.remoteCompatible }.ifEmpty { levelPool }
+        } else {
+            levelPool
+        }
         val poolIds = pool.map { it.id }.toSet()
 
         var cyclePool = pool.filter { it.id !in sessionUsedIds }
@@ -203,10 +185,20 @@ object DesireAuctionDeck {
             cyclePool
         }
 
-        val chosen = eligible.random()
+        // Anti-repetição semântica: evita sortear o mesmo conceito em rodadas consecutivas
+        val nonConsecutiveSemantic = eligible.filter { it.semanticGroup !in recentSemanticGroups }
+        val finalEligible = nonConsecutiveSemantic.ifEmpty {
+            eligible.filter { it.semanticGroup != recentSemanticGroups.lastOrNull() }.ifEmpty { eligible }
+        }
+
+        val chosen = finalEligible.random()
         sessionUsedIds.add(chosen.id)
         crossMatchUsedIds.add(chosen.id)
         lastDrawnId = chosen.id
+        recentSemanticGroups.addLast(chosen.semanticGroup)
+        if (recentSemanticGroups.size > 4) {
+            recentSemanticGroups.removeFirst()
+        }
         return chosen
     }
 }

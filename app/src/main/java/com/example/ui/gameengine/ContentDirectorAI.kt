@@ -64,7 +64,13 @@ object ContentDirectorAI {
         val modoSuportado: List<String> = emptyList(),
         val isCasal: Boolean = true,
         val isGrupo: Boolean = true,
-        val isFesta: Boolean = true
+        val isFesta: Boolean = true,
+        val experienceFamily: ExperienceFamily = ExperienceFamily.INTERACOES_SOCIAIS,
+        val semanticGroup: String = "general",
+        val requiresPhysicalContact: Boolean = false,
+        val remoteCompatible: Boolean = true,
+        val dimensions: ContentDimensions = ContentDimensions(),
+        val consentRequirement: ConsentRequirement = ConsentRequirement.NONE
     )
 
     /**
@@ -93,6 +99,13 @@ object ContentDirectorAI {
     val recentItemsHistory = mutableListOf<String>()
     val categoryTotalCounts = mutableMapOf<String, Int>()
     var lastSelectedItem: SmartContentItem? = null
+
+    // Semantic, family, interaction-nature & rendered-text anti-repetition windows
+    private val recentFamilyHistory = ArrayDeque<ExperienceFamily>()
+    private val recentSemanticGroupHistory = ArrayDeque<String>()
+    private val recentInteractionNatureHistory = ArrayDeque<ContentInteractionNature>()
+    private val recentRenderedTexts = ArrayDeque<String>()
+    private var lastNhieSemanticGroup: String? = null
 
     // Strict per-session cycle tracking (never evicts prematurely) & cross-match memory
     private val sessionUsedItemIds = LinkedHashSet<String>()
@@ -152,6 +165,11 @@ object ContentDirectorAI {
     fun resetDirector() {
         recentCategoryHistory.clear()
         recentItemsHistory.clear()
+        recentFamilyHistory.clear()
+        recentSemanticGroupHistory.clear()
+        recentInteractionNatureHistory.clear()
+        recentRenderedTexts.clear()
+        lastNhieSemanticGroup = null
         sessionUsedItemIds.clear()
         smartListSessionHistory.clear()
         categoryTotalCounts.clear()
@@ -201,6 +219,12 @@ object ContentDirectorAI {
     fun getSmartListCrossMatchHistorySnapshot(): Set<String> = smartListCrossMatchHistory.toSet()
 
     fun getLastSmartListSelection(): String? = lastSmartListSelection
+
+    fun getRecentFamilyHistorySnapshot(): List<ExperienceFamily> = recentFamilyHistory.toList()
+
+    fun getRecentSemanticGroupHistorySnapshot(): List<String> = recentSemanticGroupHistory.toList()
+
+    fun getRecentRenderedTextsSnapshot(): List<String> = recentRenderedTexts.toList()
 
     /**
      * Exports session and cross-match card history for durable persistence across app restarts.
@@ -431,6 +455,9 @@ object ContentDirectorAI {
      * porém aplica fail-closed ([AMBIGUOUS]) quando a natureza de uma ação não for claramente verbal/social/digital.
      */
     fun classifyInteractionNature(item: SmartContentItem): ContentInteractionNature {
+        if (item.requiresPhysicalContact) {
+            return ContentInteractionNature.PHYSICAL
+        }
         val normCat = normalizeCategoryName(item.category)
         val textLower = item.textTemplate.lowercase()
         val tagsLower = item.tags.map { it.lowercase() }
@@ -477,6 +504,7 @@ object ContentDirectorAI {
      * Fail-closed: exige consentimento físico bilateral tanto para itens [PHYSICAL] quanto [AMBIGUOUS].
      */
     fun isPhysicalContactItem(item: SmartContentItem): Boolean {
+        if (item.requiresPhysicalContact) return true
         val nature = classifyInteractionNature(item)
         return nature == ContentInteractionNature.PHYSICAL || nature == ContentInteractionNature.AMBIGUOUS
     }
@@ -520,11 +548,17 @@ object ContentDirectorAI {
             minIntensity = 0.5f,
             maxIntensity = 1.5f,
             recommendedProfile = "Equilibrado",
-            tags = listOf("Verbal", "Seguro"),
+            tags = listOf("Verbal", "Seguro", "SemContato"),
             modoSuportado = listOf("Todos"),
             isCasal = true,
             isGrupo = true,
-            isFesta = true
+            isFesta = true,
+            experienceFamily = ExperienceFamily.CONEXAO_EMOCIONAL,
+            semanticGroup = "safe_verbal_fallback",
+            requiresPhysicalContact = false,
+            remoteCompatible = true,
+            dimensions = ContentDimensions(emotional = 3, physical = 0, sensual = 0, boldness = 1, personalExposure = 2),
+            consentRequirement = ConsentRequirement.NONE
         )
     }
 
@@ -596,9 +630,18 @@ object ContentDirectorAI {
 
         val hasBilateralPhysicalConsent = InteractionConsentEvaluator.evaluateBilateralPhysicalConsent(p1, p2)
         val isPhysicallyIncompatible = !hasBilateralPhysicalConsent
+        val effectiveInteractionLevel = if (p1 != null && p2 != null) {
+            AdaptiveInteractionEngine.getEffectiveInteraction(p1.id, p2.id)
+        } else {
+            InteractionLevel.LIVRE
+        }
+        val isModerateContactOnly = !isPhysicallyIncompatible && effectiveInteractionLevel == InteractionLevel.MODERADO
 
-        // Determine session mode (Party vs Group vs Couple)
+        // Determine session mode (Party vs Group vs Couple) & remote awareness
         val activeBlueprint = com.example.domain.ExperienceJourneyEngine.activeBlueprint
+        val isRemoteSession = activeBlueprint?.sessionContext?.sessionMode == SessionMode.REMOTE ||
+                activeBlueprint?.relationshipState == RelationshipState.LongDistance ||
+                LocalRoomSyncEngine.isOnlineCloudRoom()
         val playerCount = activeSession?.config?.players?.size ?: 0
         val isPartySession = activeSession?.config?.gameplayMode == com.example.ui.gameengine.GameplayMode.FESTA
         val isGroupSession = isPartySession ||
@@ -678,10 +721,10 @@ object ContentDirectorAI {
                 isCoupleSession -> hasGroupReference(item) || isEventCat
                 isGroupSession -> {
                     when (family) {
-                        "VERDADE", "DESAFIO" -> hasGroupReference(item) || isEventCat
+                        "VERDADE", "DESAFIO" -> isEventCat
                         "EU_NUNCA" -> false
                         "CAOS" -> false
-                        else -> if (isCaosMode) false else (hasGroupReference(item) || isEventCat)
+                        else -> if (isCaosMode) false else isEventCat
                     }
                 }
                 else -> false
@@ -772,7 +815,24 @@ object ContentDirectorAI {
             }
         }
 
-        val poolFinalCount = finalPool.size
+        // Remote-first & Moderate-contact-first native selection (sempre prioriza cartas já compatíveis no catálogo)
+        val remoteScopedPool = if (isRemoteSession) {
+            finalPool.filter { it.remoteCompatible }.ifEmpty { finalPool }
+        } else {
+            finalPool
+        }
+        val effectiveFinalPool = if (isModerateContactOnly) {
+            remoteScopedPool.filter {
+                it.consentRequirement !in setOf(
+                    ConsentRequirement.BILATERAL_PHYSICAL,
+                    ConsentRequirement.EXPLICIT_ADULT_CONSENT
+                ) && it.category !in setOf("Ação Sensual", "Ação Adulta")
+            }.ifEmpty { remoteScopedPool }
+        } else {
+            remoteScopedPool
+        }
+
+        val poolFinalCount = effectiveFinalPool.size
         val warningReason = if (poolFinalCount < 5) {
             "Filtro muito restritivo para o nível $currentLevel com pack ativo."
         } else null
@@ -792,15 +852,15 @@ object ContentDirectorAI {
         )
 
         // --- STEP 4A: Anti-repetição estrita de ciclo + Reembaralhamento no esgotamento ---
-        val poolIdSet = finalPool.map { it.id }.toSet()
-        var cyclePool = finalPool.filter { it.id !in sessionUsedItemIds }
+        val poolIdSet = effectiveFinalPool.map { it.id }.toSet()
+        var cyclePool = effectiveFinalPool.filter { it.id !in sessionUsedItemIds }
         if (cyclePool.isEmpty()) {
             // Todo o pool compatível foi utilizado neste ciclo -> inicia novo ciclo reembaralhado
             sessionUsedItemIds.removeAll(poolIdSet)
             cycleReshuffleCount++
-            cyclePool = finalPool
+            cyclePool = effectiveFinalPool
                 .filter { it.id != lastSelectedItem?.id }
-                .ifEmpty { finalPool }
+                .ifEmpty { effectiveFinalPool }
                 .shuffled()
         }
 
@@ -1042,6 +1102,94 @@ object ContentDirectorAI {
                 }
             }
 
+            // 7.2 Anti-repetição Semântica, de Família de Experiência, de Natureza e de Texto Renderizado
+            val lastSemanticGroup = recentSemanticGroupHistory.lastOrNull()
+            if (item.semanticGroup != "general") {
+                if (item.semanticGroup == lastSemanticGroup) {
+                    score -= 550f
+                } else if (item.semanticGroup in recentSemanticGroupHistory) {
+                    score -= 220f
+                }
+            }
+
+            val lastFamily = recentFamilyHistory.lastOrNull()
+            if (item.experienceFamily == lastFamily) {
+                score -= 260f
+            } else {
+                val familyRecentCount = recentFamilyHistory.count { it == item.experienceFamily }
+                if (familyRecentCount >= 2) {
+                    score -= 140f * familyRecentCount
+                } else if (familyRecentCount == 0 && recentFamilyHistory.isNotEmpty()) {
+                    score += 75f
+                }
+            }
+
+            val itemNature = classifyInteractionNature(item)
+            val lastTwoNatures = recentInteractionNatureHistory.takeLast(2)
+            if (lastTwoNatures.size == 2 && lastTwoNatures.all { it == itemNature }) {
+                score -= 120f
+            }
+
+            val normTemplateForDedup = ContentTaxonomyClassifier.normalizeTextForDedup(item.textTemplate)
+            if (normTemplateForDedup in recentRenderedTexts) {
+                score -= 400f
+            }
+
+            // 7.3 Diferenciação Editorial entre Modalidades (Festa vs Grupo vs Casal)
+            when {
+                isPartySession -> {
+                    if (item.tags.any { it.equals("Festa", true) || it.equals("Energia", true) || it.equals("Coletivo", true) }) {
+                        score += 55f
+                    }
+                    if (item.experienceFamily in setOf(
+                            ExperienceFamily.HUMOR,
+                            ExperienceFamily.CRIATIVIDADE,
+                            ExperienceFamily.ATIVIDADES_COLETIVAS,
+                            ExperienceFamily.COMPETICAO
+                        )
+                    ) {
+                        score += 65f
+                    }
+                }
+                isGroupSession -> {
+                    if (item.tags.any { it.equals("Amigos", true) || it.equals("Grupo", true) } && !item.isFesta) {
+                        score += 65f
+                    }
+                    if (item.experienceFamily in setOf(
+                            ExperienceFamily.CONFISSOES,
+                            ExperienceFamily.CONEXAO_EMOCIONAL,
+                            ExperienceFamily.MEMORIAS_PREFERENCIAS,
+                            ExperienceFamily.INTERACOES_SOCIAIS,
+                            ExperienceFamily.ESTRATEGIA_SURPRESA
+                        )
+                    ) {
+                        score += 55f
+                    }
+                }
+                isCoupleSession -> {
+                    if (item.experienceFamily in setOf(
+                            ExperienceFamily.ROMANCE_CUMPLICIDADE,
+                            ExperienceFamily.CONEXAO_EMOCIONAL,
+                            ExperienceFamily.EXPERIENCIAS_SENSORIAIS
+                        )
+                    ) {
+                        score += 45f
+                    }
+                    if (currentLevel >= 3 && item.experienceFamily in setOf(
+                            ExperienceFamily.SEDUCAO,
+                            ExperienceFamily.INTIMIDADE_ADULTA,
+                            ExperienceFamily.OUSADIA
+                        )
+                    ) {
+                        score += 40f
+                    }
+                }
+            }
+
+            if (isRemoteSession && item.remoteCompatible) {
+                score += 80f
+            }
+
             // Experience Pack active tags boost (Capped/Balanced to prevent single-item domination e.g. the hug challenge)
             if (packProfile != null) {
                 val matchedTags = packProfile.tagsAtivas.filter { activeTag ->
@@ -1164,10 +1312,17 @@ object ContentDirectorAI {
             item to score
         }
 
-        // --- STEP 5: Seleção Final com Amostragem Probabilística Ponderada dos Melhores Candidatos ---
-        val maxScore = scoredItems.maxOfOrNull { it.second } ?: 100f
-        val topCandidates = scoredItems.filter { it.second >= (maxScore - 50f).coerceAtLeast(10f) }
-            .ifEmpty { scoredItems }
+        // --- STEP 5: Seleção Final com Garantia Semântica + Amostragem Probabilística Ponderada ---
+        val lastSemanticForGuard = recentSemanticGroupHistory.lastOrNull()
+        val semanticDiverseScored = if (lastSemanticForGuard != null && lastSemanticForGuard != "general") {
+            scoredItems.filter { it.first.semanticGroup != lastSemanticForGuard }.ifEmpty { scoredItems }
+        } else {
+            scoredItems
+        }
+
+        val maxScore = semanticDiverseScored.maxOfOrNull { it.second } ?: 100f
+        val topCandidates = semanticDiverseScored.filter { it.second >= (maxScore - 50f).coerceAtLeast(10f) }
+            .ifEmpty { semanticDiverseScored }
 
         val weightedCandidates = topCandidates.map { (item, score) -> item to score.coerceAtLeast(1f).toDouble() }
         val totalWeight = weightedCandidates.sumOf { it.second }
@@ -1205,7 +1360,7 @@ object ContentDirectorAI {
         choiceReasonBuilder.append("Narrativa do Mestre alinhada ao estilo '$selectedNarrativeStyle'.")
 
         // --- STEP 7: Registrar o histórico da rodada ---
-        recordSelection(selectedItem, finalPool.size)
+        recordSelection(selectedItem, effectiveFinalPool.size)
 
         // Save diagnostics to the static mutableState Container for development audit
         if (DEBUG_DIAGNOSTICS) {
@@ -1224,15 +1379,18 @@ object ContentDirectorAI {
 
         // Format variables onto template ONLY where explicitly declared in the card structure.
         // Never prepend unwanted prefixes such as "É verdade que..." or unrequested player names.
+        val resolvedIntensity = (selectedItem.minIntensity + 0.5f).toInt().coerceIn(1, 5)
         val formattedText = formatTemplate(
             template = selectedItem.textTemplate,
             active = activePlayer,
             target = targetPlayer,
             activePlayerId = p1?.id ?: activePlayerId,
             targetPlayerId = p2?.id ?: targetPlayerId,
-            isPhysicallyIncompatible = isPhysicallyIncompatible
+            isPhysicallyIncompatible = isPhysicallyIncompatible,
+            intensityLevel = resolvedIntensity,
+            experienceFamily = selectedItem.experienceFamily
         )
-        val resolvedIntensity = (selectedItem.minIntensity + 0.5f).toInt().coerceIn(1, 5)
+        recordRenderedText(formattedText)
         return SelectedCardPayload(
             item = selectedItem,
             cardText = formattedText,
@@ -1287,12 +1445,12 @@ object ContentDirectorAI {
         )
 
         val seenNormalized = HashSet<String>()
-        val combinedPool = mutableListOf<Pair<String, String>>() // id to rawText
+        val combinedPool = mutableListOf<Triple<String, String, String>>() // id, rawText, semanticGroup
 
         libraryItems.forEach { item ->
-            val norm = item.textTemplate.replace(Regex("\\s+"), " ").trim().lowercase()
+            val norm = ContentTaxonomyClassifier.normalizeTextForDedup(item.textTemplate)
             if (seenNormalized.add(norm)) {
-                combinedPool.add(item.id to item.textTemplate)
+                combinedPool.add(Triple(item.id, item.textTemplate, item.semanticGroup))
             }
         }
 
@@ -1301,9 +1459,10 @@ object ContentDirectorAI {
             .toSortedMap()
             .forEach { (lvl, list) ->
                 list.forEachIndexed { idx, text ->
-                    val norm = text.replace(Regex("\\s+"), " ").trim().lowercase()
+                    val norm = ContentTaxonomyClassifier.normalizeTextForDedup(text)
                     if (seenNormalized.add(norm)) {
-                        combinedPool.add("NHIE_CURATED_L${lvl}_${idx + 1}" to text)
+                        val semGroup = ContentTaxonomyClassifier.inferSemanticGroup(text, "Eu Nunca", emptyList())
+                        combinedPool.add(Triple("NHIE_CURATED_L${lvl}_${idx + 1}", text, semGroup))
                     }
                 }
             }
@@ -1313,7 +1472,7 @@ object ContentDirectorAI {
         } else {
             // Fallback to all Eu Nunca cards in library ignoring intensity only if completely empty
             UniversalContentLibrary.getNeverHaveIEverItems(maxIntensity = 5, isCouple = true, isGroup = false, isParty = false)
-                .map { it.id to it.textTemplate }
+                .map { Triple(it.id, it.textTemplate, it.semanticGroup) }
         }
 
         if (effectivePool.isEmpty()) {
@@ -1339,15 +1498,23 @@ object ContentDirectorAI {
             cyclePool
         }
 
-        val chosen = eligible.random()
+        val semanticDiverse = if (lastNhieSemanticGroup != null && lastNhieSemanticGroup != "general") {
+            eligible.filter { it.third != lastNhieSemanticGroup }.ifEmpty { eligible }
+        } else {
+            eligible
+        }
+
+        val chosen = semanticDiverse.random()
         sessionUsedItemIds.add(chosen.first)
         crossMatchUsedItemIds.add(chosen.first)
         lastSmartListSelection = chosen.first
+        lastNhieSemanticGroup = chosen.third
         if (!recentItemsHistory.contains(chosen.first)) {
             recentItemsHistory.add(chosen.first)
         }
 
         val formatted = formatTemplate(chosen.second, activePlayer, targetPlayer)
+        recordRenderedText(formatted)
         return chosen.first to formatted
     }
 
@@ -1540,6 +1707,21 @@ object ContentDirectorAI {
             recentCategoryHistory.removeAt(0)
         }
 
+        recentFamilyHistory.addLast(selectedItem.experienceFamily)
+        if (recentFamilyHistory.size > 6) {
+            recentFamilyHistory.removeFirst()
+        }
+
+        recentSemanticGroupHistory.addLast(selectedItem.semanticGroup)
+        if (recentSemanticGroupHistory.size > 6) {
+            recentSemanticGroupHistory.removeFirst()
+        }
+
+        recentInteractionNatureHistory.addLast(classifyInteractionNature(selectedItem))
+        if (recentInteractionNatureHistory.size > 4) {
+            recentInteractionNatureHistory.removeFirst()
+        }
+
         // Strict per-session cycle tracking (no premature eviction before exhaustion)
         sessionUsedItemIds.add(id)
         crossMatchUsedItemIds.add(id)
@@ -1559,6 +1741,15 @@ object ContentDirectorAI {
 
         categoryTotalCounts[category] = (categoryTotalCounts[category] ?: 0) + 1
         turnStepIndex++
+    }
+
+    private fun recordRenderedText(renderedText: String) {
+        val norm = ContentTaxonomyClassifier.normalizeTextForDedup(renderedText)
+        if (norm.isBlank()) return
+        recentRenderedTexts.addLast(norm)
+        if (recentRenderedTexts.size > 20) {
+            recentRenderedTexts.removeFirst()
+        }
     }
 
     fun hasGroupReference(item: SmartContentItem): Boolean {
@@ -1602,7 +1793,9 @@ object ContentDirectorAI {
         target: String,
         activePlayerId: String? = null,
         targetPlayerId: String? = null,
-        isPhysicallyIncompatible: Boolean? = null
+        isPhysicallyIncompatible: Boolean? = null,
+        intensityLevel: Int = 2,
+        experienceFamily: ExperienceFamily? = null
     ): String {
         val activeSession = com.example.ui.gameengine.SessionConstitution.activeSession
         val activeBlueprint = com.example.domain.ExperienceJourneyEngine.activeBlueprint
@@ -1693,29 +1886,36 @@ object ContentDirectorAI {
         val effectiveIncompatible = isPhysicallyIncompatible
             ?: !InteractionConsentEvaluator.evaluateBilateralPhysicalConsent(p1, p2)
 
-        if (effectiveIncompatible) {
-            text = text
-                .replace("beije-a", "olhe nos olhos e fale algo especial para", ignoreCase = true)
-                .replace("beije-o", "olhe nos olhos e fale algo especial para", ignoreCase = true)
-                .replace("beije", "olhe nos olhos e elogie", ignoreCase = true)
-                .replace("beijo", "elogio sincero", ignoreCase = true)
-                .replace("abrace-a", "olhe bem de perto e elogie", ignoreCase = true)
-                .replace("abrace-o", "olhe bem de perto e elogie", ignoreCase = true)
-                .replace("abrace", "olhe de perto e fale palavras doces para", ignoreCase = true)
-                .replace("abraço", "elogio sincero de conexão", ignoreCase = true)
-                .replace("toque", "fale o que mais admira em", ignoreCase = true)
-                .replace("massageie", "fale mansa e calmamente sobre o que admira em", ignoreCase = true)
-                .replace("massagem", "carícia com palavras bonitas", ignoreCase = true)
-        }
-
-        // --- SPRINT 80: ADAPTIVE INTERACTION ENGINE ---
-        if (p1 != null && p2 != null) {
+        // Adaptação inteligente e coerente sem substituições literais artificiais
+        if (effectiveIncompatible && ContentTaxonomyClassifier.requiresPhysicalContact(text, "Desafio", emptyList())) {
+            val actorId = p1?.id ?: activePlayerId ?: "actor_temp"
+            val targetId = p2?.id ?: targetPlayerId ?: "target_temp"
+            val previousLevel = AdaptiveInteractionEngine.getInteraction(actorId, targetId)
+            val alreadyBlocked = AdaptiveInteractionEngine.getEffectiveInteraction(actorId, targetId) == InteractionLevel.SEM_CONTATO
+            if (!alreadyBlocked && actorId != targetId) {
+                AdaptiveInteractionEngine.setInteraction(actorId, targetId, InteractionLevel.SEM_CONTATO)
+            }
+            text = AdaptiveInteractionEngine.adaptChallengeText(
+                originalText = text,
+                activePlayerName = active,
+                targetPlayerName = target,
+                activePlayerId = actorId,
+                targetPlayerId = targetId,
+                intensityLevel = intensityLevel,
+                experienceFamily = experienceFamily
+            )
+            if (!alreadyBlocked && actorId != targetId) {
+                AdaptiveInteractionEngine.setInteraction(actorId, targetId, previousLevel)
+            }
+        } else if (p1 != null && p2 != null) {
             text = AdaptiveInteractionEngine.adaptChallengeText(
                 originalText = text,
                 activePlayerName = active,
                 targetPlayerName = target,
                 activePlayerId = p1.id,
-                targetPlayerId = p2.id
+                targetPlayerId = p2.id,
+                intensityLevel = intensityLevel,
+                experienceFamily = experienceFamily
             )
         }
         return text
@@ -1741,18 +1941,20 @@ object ContentDirectorAI {
         // Decoupled architecture: Dynamically loads and maps from UniversalContentLibrary
         val items = UniversalContentLibrary.getAllItems()
         items.forEach { uniItem ->
+            val dims = uniItem.dimensions
+            val fam = uniItem.experienceFamily
             val smartItem = SmartContentItem(
                 id = uniItem.id,
                 textTemplate = uniItem.textTemplate,
                 category = uniItem.categoria,
                 subcategory = uniItem.subcategoria,
                 type = uniItem.tipo,
-                emotionalWeight = if (uniItem.tags.any { it.contains("Romântico", true) || it.contains("Conexão", true) }) 0.9f else 0.4f,
-                competitiveWeight = if (uniItem.tags.any { it.contains("Competição", true) || it.contains("Desafio", true) }) 0.9f else 0.4f,
-                sensualWeight = if (uniItem.tags.any { it.contains("Sensual", true) || it.contains("Picante", true) }) 0.9f else 0.3f,
-                romanticWeight = if (uniItem.tags.any { it.contains("Amor", true) || it.contains("Romântico", true) }) 0.9f else 0.3f,
-                humorWeight = if (uniItem.tags.any { it.contains("Humor", true) || it.contains("Engraçado", true) }) 0.9f else 0.4f,
-                psychologicalWeight = 0.5f,
+                emotionalWeight = (dims.emotional / 5f).coerceIn(0.2f, 1.0f),
+                competitiveWeight = if (fam == ExperienceFamily.COMPETICAO || uniItem.tags.any { it.contains("Competição", true) || it.contains("Aposta", true) }) 0.9f else 0.35f,
+                sensualWeight = (dims.sensual / 5f).coerceIn(0.0f, 1.0f),
+                romanticWeight = if (fam == ExperienceFamily.ROMANCE_CUMPLICIDADE || uniItem.tags.any { it.contains("Amor", true) || it.contains("Romântico", true) }) 0.9f else (dims.emotional / 6f).coerceIn(0.15f, 0.7f),
+                humorWeight = if (fam == ExperienceFamily.HUMOR || fam == ExperienceFamily.CRIATIVIDADE || uniItem.tags.any { it.contains("Humor", true) || it.contains("Engraçado", true) }) 0.9f else 0.35f,
+                psychologicalWeight = (dims.personalExposure / 5f).coerceIn(0.25f, 1.0f),
                 averageDurationSeconds = uniItem.tempoEstimado,
                 idealPlayersCount = uniItem.quantidadeMinima..uniItem.quantidadeMaxima,
                 minIntensity = uniItem.nivelIntensidade.toFloat() - 0.5f,
@@ -1762,7 +1964,13 @@ object ContentDirectorAI {
                 modoSuportado = uniItem.modoSuportado,
                 isCasal = uniItem.casal,
                 isGrupo = uniItem.grupo,
-                isFesta = uniItem.festa
+                isFesta = uniItem.festa,
+                experienceFamily = fam,
+                semanticGroup = uniItem.semanticGroup,
+                requiresPhysicalContact = uniItem.requiresPhysicalContact,
+                remoteCompatible = uniItem.remoteCompatible,
+                dimensions = dims,
+                consentRequirement = uniItem.consentRequirement
             )
             registerContent(smartItem)
         }

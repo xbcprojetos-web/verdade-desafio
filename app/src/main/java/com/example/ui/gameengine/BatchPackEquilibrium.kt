@@ -30,7 +30,7 @@ object BatchPackEquilibrium {
             UniversalContentLibrary.createTruth("TRUTH_0304", "[PLAYER], você prefere quando a iniciativa parte de mim de forma sutil ou quando sou totalmente direto(a)?", 3, listOf("Sedução", "Iniciativa")),
             UniversalContentLibrary.createTruth("TRUTH_0305", "[PLAYER], qual olhada de [TARGET] é o seu sinal claro de que a noite vai ser quente?", 3, listOf("Olhar", "Sedução")),
             UniversalContentLibrary.createTruth("TRUTH_0306", "[PLAYER], se pudéssemos tirar um fim de semana inteiro isolados num chalé, o que não poderia faltar?", 3, listOf("Fantasias", "Viagem")),
-            UniversalContentLibrary.createTruth("TRUTH_0307", "[PLAYER], qual perfume ou cheiro meu te deixa mais vulnerável aos meus charms?", 3, listOf("Cheiro", "Atração")),
+            UniversalContentLibrary.createTruth("TRUTH_0307", "[PLAYER], qual perfume ou cheiro meu te deixa mais vulnerável ao meu charme?", 3, listOf("Cheiro", "Atração")),
             UniversalContentLibrary.createTruth("TRUTH_0308", "[PLAYER], qual foi o momento mais 'quase fomos pegos' da nossa história?", 3, listOf("Adrenalina", "Ousadia")),
             UniversalContentLibrary.createTruth("TRUTH_0309", "[PLAYER], você se considera mais romântico(a) ou mais safado(a) quando estamos sozinhos no quarto?", 3, listOf("Perfil", "Intimidade")),
             UniversalContentLibrary.createTruth("TRUTH_0310", "[PLAYER], qual é a sua foto minha favorita salva no seu celular e por quê?", 3, listOf("Visual", "Cuidado")),
@@ -45,7 +45,7 @@ object BatchPackEquilibrium {
             UniversalContentLibrary.createTruth("TRUTH_0319", "[PLAYER], você gosta quando sussurro coisas no seu ouvido durante um abraço longo?", 3, listOf("Sussurro", "Afeto")),
 
             // --- NÍVEL 4 (Ousadia & Intimidade) ---
-            UniversalContentLibrary.createTruth("TRUTH_0411", "[PLAYER], qual é o horário do dia em que sua tesão por [TARGET] fica mais aflorada?", 4, listOf("Libido", "Timing")),
+            UniversalContentLibrary.createTruth("TRUTH_0411", "[PLAYER], qual é o horário do dia em que seu tesão por [TARGET] fica mais aflorado?", 4, listOf("Libido", "Timing")),
             UniversalContentLibrary.createTruth("TRUTH_0412", "[PLAYER], qual foi a provocação mais audaciosa que [TARGET] fez e que te pegou totalmente de surpresa?", 4, listOf("Surpresa", "Provocação")),
             UniversalContentLibrary.createTruth("TRUTH_0413", "[PLAYER], se fôssemos escolher uma lingerie/cueca nova juntos hoje, qual modelo você escolheria para mim?", 4, listOf("Visual", "Escolha")),
             UniversalContentLibrary.createTruth("TRUTH_0414", "[PLAYER], qual é a sua preliminar favorita sem a qual uma transa não é completa?", 4, listOf("Preliminares", "Preferência")),
@@ -69,7 +69,7 @@ object BatchPackEquilibrium {
             UniversalContentLibrary.createTruth("TRUTH_0522", "[PLAYER], qual é o fetiche com restrição ou amarração que você tem mais vontade de praticar comigo?", 5, listOf("BDSM", "Bondage")),
             UniversalContentLibrary.createTruth("TRUTH_0523", "[PLAYER], qual é a confissão erótica mais profunda sobre seu próprio corpo que você só teria coragem de dizer sob penumbra?", 5, listOf("Confissão", "Tabu")),
             UniversalContentLibrary.createTruth("TRUTH_0524", "[PLAYER], qual é o comando mais dominador que você gostaria de ouvir da minha boca enquanto está preso(a)?", 5, listOf("Dominação", "Comando")),
-            UniversalContentLibrary.createTruth("TRUTH_0525", "[PLAYER], qual é a sensação de me ver totalmente desarmado(a) e entregue ao prazer nas suas mãos?", 5, listOf("Entrega", "Podre")),
+            UniversalContentLibrary.createTruth("TRUTH_0525", "[PLAYER], qual é a sensação de me ver totalmente desarmado(a) e entregue ao prazer nas suas mãos?", 5, listOf("Entrega", "Poder")),
             UniversalContentLibrary.createTruth("TRUTH_0526", "[PLAYER], qual brinquedo erótico ou acessório você gostaria de estrear comigo ainda esta semana?", 5, listOf("Acessórios", "Fetiche")),
             UniversalContentLibrary.createTruth("TRUTH_0527", "[PLAYER], qual é o limite de tempo máximo que você aguentaria em um jogo de negação de orgasmo (edging) comandado por mim?", 5, listOf("Edging", "Controle")),
             UniversalContentLibrary.createTruth("TRUTH_0528", "[PLAYER], se eu te desafiasse a um strip-tease completo agora com os olhos vendados, qual seria sua reação?", 5, listOf("StripTease", "Venda")),
@@ -81,12 +81,12 @@ object BatchPackEquilibrium {
 
             // --- NÍVEL 1 (Suave / Quebra-Gelo) ---
             UniversalContentLibrary.createDare("DARE_0104", "[PLAYER], dê uma risada exagerada de vilão de cinema enquanto olha para [TARGET] por 15 segundos.", 1, listOf("Humor", "Brincadeira")),
-            UniversalContentLibrary.createDare("DARE_0105", "[PLAYER], faça uma cafuné de 1 minuto na cabeça de [TARGET] mantendo um sorriso carinhoso.", 1, listOf("Carinho", "Achego")),
-            UniversalContentLibrary.createDare("DARE_0106", "[PLAYER], cante o refrão de uma música romântica brega olhando nos olhos de [TARGET].", 1, listOf("Música", "Descontraído")),
-            UniversalContentLibrary.createDare("DARE_0107", "[PLAYER], faça uma imitação rápida de um trejeito engraçado de [TARGET] até ele(a) rir.", 1, listOf("Imitação", "Humor")),
+            UniversalContentLibrary.createDare("DARE_0105", "[PLAYER], faça um cafuné de 1 minuto na cabeça de [TARGET] mantendo um sorriso carinhoso.", 1, listOf("Carinho", "Achego")),
+            UniversalContentLibrary.createDare("DARE_0106", "[PLAYER], invente em 20 segundos a abertura de um podcast fictício apresentando [TARGET] como convidado(a) celebridade.", 1, listOf("Criatividade", "Improviso", "SemContato")),
+            UniversalContentLibrary.createDare("DARE_0107", "[PLAYER], faça uma imitação rápida de um trejeito engraçado de [TARGET] até ele(a) rir.", 1, listOf("Imitação", "Humor", "SemContato")),
             UniversalContentLibrary.createDare("DARE_0108", "[PLAYER], deite a cabeça no ombro de [TARGET] e dê dois suspiros profundos de relaxamento.", 1, listOf("Achego", "Relaxamento")),
-            UniversalContentLibrary.createDare("DARE_0109", "[PLAYER], invente um apelido carinhoso totalmente novo e ridículo para [TARGET] e use-o pelas próximas 3 rodadas.", 1, listOf("Apelido", "Brincadeira")),
-            UniversalContentLibrary.createDare("DARE_0110", "[PLAYER], segure as mãos de [TARGET] e faça uma declaração poética inventada na hora sobre os olhos dele(a).", 1, listOf("Declaração", "Poesia")),
+            UniversalContentLibrary.createDare("DARE_0109", "[PLAYER], invente um apelido carinhoso totalmente novo e ridículo para [TARGET] e use-o pelas próximas 3 rodadas.", 1, listOf("Apelido", "Brincadeira", "SemContato")),
+            UniversalContentLibrary.createDare("DARE_0110", "[PLAYER], descreva [TARGET] como se fosse protagonista de um filme romântico premiado, narrando o trailer em 20 segundos.", 1, listOf("Romance", "Criatividade", "SemContato")),
             UniversalContentLibrary.createDare("DARE_0111", "[PLAYER], dê três beijinhos estalados no nariz de [TARGET].", 1, listOf("Fofo", "Beijo")),
             UniversalContentLibrary.createDare("DARE_0112", "[PLAYER], faça uma massagem rápida de 30 segundos nas mãos de [TARGET] usando os polegares.", 1, listOf("Massagem", "Toque")),
             UniversalContentLibrary.createDare("DARE_0113", "[PLAYER], pisque o olho de forma charmosa para [TARGET] e mande um beijo no ar.", 1, listOf("Charme", "Gestos")),
@@ -126,7 +126,7 @@ object BatchPackEquilibrium {
             // --- NÍVEL 4 (Ousadia & Intimidade) ---
             UniversalContentLibrary.createDare("DARE_0406", "[PLAYER], passe a língua suavemente desde a clavícula até o queixo de [TARGET] em um movimento lento.", 4, listOf("Língua", "Pescoço")),
             UniversalContentLibrary.createDare("DARE_0407", "[PLAYER], abra 2 botões ou levante a blusa de [TARGET] e dê beijos de sucção mornos na região do abdômen.", 4, listOf("Abdômen", "BeijoQuente")),
-            UniversalContentLibrary.createDare("DARE_0408", "[PLAYER], coloque a mão por dentro do calçado/meia ou calça de [TARGET] e faça carícias na pele quente por 1 min.", 4, listOf("ToquePele", "Intimidade")),
+            UniversalContentLibrary.createDare("DARE_0408", "[PLAYER], deslize a mão por baixo da camisa ou blusa de [TARGET] e faça carícias lentas na pele quente das costas por 1 minuto.", 4, listOf("ToquePele", "Intimidade", "Sensual")),
             UniversalContentLibrary.createDare("DARE_0409", "[PLAYER], sente no colo de [TARGET] e faça rebolados lentos de quadril enquanto sussurra um desejo quente.", 4, listOf("LapDance", "Sussurro")),
             UniversalContentLibrary.createDare("DARE_0410", "[PLAYER], dê 3 tapinhas provocantes no bumbum de [TARGET] seguidos de um beijo demorado na boca.", 4, listOf("SpankingLeve", "Beijo")),
             UniversalContentLibrary.createDare("DARE_0411", "[PLAYER], use os dentes para puxar delicadamente a alça ou gola da roupa de [TARGET] para o lado.", 4, listOf("SemMãos", "Provocação")),

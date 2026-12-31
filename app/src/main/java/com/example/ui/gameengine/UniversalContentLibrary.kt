@@ -44,10 +44,40 @@ object UniversalContentLibrary {
         val probabilidade: Float = 1.0f, // 0.0f to 1.0f base likelihood
         val tags: List<String> = emptyList(),
         val idioma: String = "pt-BR",
-        val versao: String = "1.0.0",
+        val versao: String = "2.0.0",
         val autor: String = "Plataforma Central",
-        val data: String = "2026-06-29"
-    )
+        val data: String = "2026-12-31",
+        val requiresPhysicalContact: Boolean = ContentTaxonomyClassifier.requiresPhysicalContact(textTemplate, categoria, tags),
+        val remoteCompatible: Boolean = ContentTaxonomyClassifier.isRemoteCompatible(textTemplate, categoria, tags, requiresPhysicalContact),
+        val experienceFamily: ExperienceFamily = ContentTaxonomyClassifier.inferExperienceFamily(
+            text = textTemplate,
+            category = categoria,
+            subcategory = subcategoria,
+            tags = tags,
+            isGroupOnly = !casal && grupo,
+            remoteCompatible = remoteCompatible
+        ),
+        val semanticGroup: String = ContentTaxonomyClassifier.inferSemanticGroup(textTemplate, categoria, tags),
+        val dimensions: ContentDimensions = ContentTaxonomyClassifier.inferDimensions(
+            level = nivelIntensidade,
+            nature = ContentTaxonomyClassifier.inferContentNature(textTemplate, tags, categoria),
+            requiresPhysical = requiresPhysicalContact,
+            family = experienceFamily
+        ),
+        val consentRequirement: ConsentRequirement = ContentTaxonomyClassifier.inferConsentRequirement(
+            nature = ContentTaxonomyClassifier.inferContentNature(textTemplate, tags, categoria),
+            requiresPhysical = requiresPhysicalContact,
+            level = nivelIntensidade,
+            family = experienceFamily
+        ),
+        val intencaoPrincipal: String = objetivoEmocional
+    ) {
+        val intensidadeEmocional: Int get() = dimensions.emotional
+        val intensidadeFisica: Int get() = dimensions.physical
+        val sensualidade: Int get() = dimensions.sensual
+        val ousadia: Int get() = dimensions.boldness
+        val exposicaoPessoal: Int get() = dimensions.personalExposure
+    }
 
     // =========================================================================
     // 2. CENTRAL REGISTRY & ANTI-REPETITION CACHE
@@ -58,6 +88,7 @@ object UniversalContentLibrary {
     private val registeredTexts = HashSet<String>()
     private val sessionHistoryCache = mutableStateListOf<String>() // Session-level cycle cache
     private val globalMatchHistoryCache = LinkedHashSet<String>()  // Cross-match history cache
+    private val recentSemanticGroupsCache = ArrayDeque<String>()
     private var lastQueriedId: String? = null
     var queryReshuffleCount: Int = 0
         private set
@@ -69,7 +100,7 @@ object UniversalContentLibrary {
         private set
 
     private fun normalizeContentText(text: String): String {
-        return text.replace(Regex("\\s+"), " ").trim().lowercase()
+        return ContentTaxonomyClassifier.normalizeTextForDedup(text)
     }
 
     init {
@@ -92,7 +123,7 @@ object UniversalContentLibrary {
         registerSubLibrary(SensualActionsLibrary.items)
         registerSubLibrary(AdultActionsLibrary.items)
 
-        // Enterprise Batch Content Packs (2,600+ Physical Cards)
+        // Curated & Expansion Content Packs
         registerSubLibrary(BatchPack01.items)
         registerSubLibrary(BatchPack02.items)
         registerSubLibrary(BatchPack03.items)
@@ -103,6 +134,13 @@ object UniversalContentLibrary {
         registerSubLibrary(BatchPackRomanticAndSensual.items)
         registerSubLibrary(BatchPackEquilibrium.items)
         registerSubLibrary(BatchPackFastGames.items)
+
+        // Editorial Reconstruction Expansion Packs (Sprint Editorial)
+        registerSubLibrary(BatchPackEditorialTruthsGroupParty.items)
+        registerSubLibrary(BatchPackEditorialTruthsCoupleAndWyr.items)
+        registerSubLibrary(BatchPackEditorialDaresGroupParty.items)
+        registerSubLibrary(BatchPackEditorialDaresRemoteAndCouple.items)
+        registerSubLibrary(BatchPackEditorialNeverHaveIEver.items)
     }
 
     /**
@@ -162,6 +200,7 @@ object UniversalContentLibrary {
      */
     fun clearSessionCache() {
         sessionHistoryCache.clear()
+        recentSemanticGroupsCache.clear()
         lastQueriedId = null
     }
 
@@ -171,6 +210,7 @@ object UniversalContentLibrary {
     fun clearAllCaches() {
         sessionHistoryCache.clear()
         globalMatchHistoryCache.clear()
+        recentSemanticGroupsCache.clear()
         lastQueriedId = null
         queryReshuffleCount = 0
     }
@@ -321,6 +361,13 @@ object UniversalContentLibrary {
                 score += 40f
             }
 
+            // Semantic anti-repetition penalty for queryContent
+            if (recentSemanticGroupsCache.lastOrNull() == item.semanticGroup) {
+                score -= 120f
+            } else if (item.semanticGroup in recentSemanticGroupsCache) {
+                score -= 45f
+            }
+
             // Random variance to preserve freshness and variety
             score += Random.nextFloat() * 30f
 
@@ -347,6 +394,10 @@ object UniversalContentLibrary {
             sessionHistoryCache.add(bestItem.id)
         }
         lastQueriedId = bestItem.id
+        recentSemanticGroupsCache.addLast(bestItem.semanticGroup)
+        if (recentSemanticGroupsCache.size > 5) {
+            recentSemanticGroupsCache.removeFirst()
+        }
         globalMatchHistoryCache.add(bestItem.id)
         if (globalMatchHistoryCache.size > 600) {
             val firstItem = globalMatchHistoryCache.firstOrNull()
@@ -385,17 +436,40 @@ object UniversalContentLibrary {
         level: Int,
         tags: List<String>,
         casal: Boolean = true,
-        grupo: Boolean = true
+        grupo: Boolean = true,
+        festa: Boolean = grupo,
+        explicitSubcategory: String? = null,
+        remoteCompatible: Boolean? = null,
+        experienceFamily: ExperienceFamily? = null,
+        semanticGroup: String? = null,
+        objetivoEmocional: String? = null,
+        perfilPsicologico: String? = null
     ): UniversalContentItem {
         val modoSuportado = mutableListOf<String>()
         if (casal) modoSuportado.add("Casal")
         if (grupo) modoSuportado.add("Grupo")
-        val isSpicy = level >= 3 || tags.any { it.contains("Picante", true) || it.contains("Sensual", true) || it.contains("Safado", true) || it.contains("Ousado", true) }
-        val isRomantic = tags.any { it.contains("Romântico", true) || it.contains("Amor", true) || it.contains("Conexão", true) }
-        val subCat = when {
-            isSpicy -> "Sedução"
-            isRomantic -> "Romance"
-            else -> "Curiosidades"
+        if (festa) modoSuportado.add("Festa")
+        val nature = ContentTaxonomyClassifier.inferContentNature(text, tags, "Pergunta")
+        val subCat = ContentTaxonomyClassifier.resolveTruthSubcategoryByNature(text, tags, explicitSubcategory)
+        val isNsfw = ContentTaxonomyClassifier.isNsfwByNature(text, "Pergunta", tags)
+        val remote = remoteCompatible ?: ContentTaxonomyClassifier.isRemoteCompatible(text, "Pergunta", tags, requiresPhysical = false)
+        val resolvedFamily = experienceFamily ?: ContentTaxonomyClassifier.inferExperienceFamily(
+            text = text,
+            category = "Pergunta",
+            subcategory = subCat,
+            tags = tags,
+            isGroupOnly = !casal && grupo,
+            remoteCompatible = remote
+        )
+        val resolvedSemantic = semanticGroup ?: ContentTaxonomyClassifier.inferSemanticGroup(text, "Pergunta", tags)
+        val resolvedDims = ContentTaxonomyClassifier.inferDimensions(level, nature, requiresPhysical = false, family = resolvedFamily)
+        val resolvedConsent = ContentTaxonomyClassifier.inferConsentRequirement(nature, requiresPhysical = false, level = level, family = resolvedFamily)
+        val resolvedProfile = perfilPsicologico ?: when (nature) {
+            ContentNature.ADULT, ContentNature.SENSUAL -> "Sensual"
+            ContentNature.ROMANTIC -> "Romântico"
+            ContentNature.COMPETITIVE -> "Competitivo"
+            ContentNature.HUMOR_FUN, ContentNature.CREATIVE -> "Engraçado"
+            else -> if (festa && !casal) "Festa" else "Qualquer"
         }
         return UniversalContentItem(
             id = id,
@@ -405,14 +479,14 @@ object UniversalContentLibrary {
             tipo = "Texto",
             modoSuportado = modoSuportado,
             quantidadeMinima = 2,
-            quantidadeMaxima = if (grupo) 12 else 2,
-            nivelIntensidade = level,
-            idadeMinima = 18,
-            premium = level >= 4,
-            nsfw = level >= 3,
+            quantidadeMaxima = if (grupo || festa) 12 else 2,
+            nivelIntensidade = level.coerceIn(1, 5),
+            idadeMinima = if (isNsfw) 18 else 16,
+            premium = level >= 4 && isNsfw,
+            nsfw = isNsfw,
             casal = casal,
             grupo = grupo,
-            festa = grupo,
+            festa = festa,
             swing = false,
             lgbt = true,
             hetero = true,
@@ -420,7 +494,7 @@ object UniversalContentLibrary {
             poliamor = false,
             tempoEstimado = 45,
             tempoIdealSessao = 800,
-            perfilPsicologicoRecomendado = if (isSpicy) "Sensual" else if (isRomantic) "Romântico" else "Engraçado",
+            perfilPsicologicoRecomendado = resolvedProfile,
             climaIdeal = when (level) {
                 1 -> "Aquecimento"
                 2 -> "Conexão"
@@ -428,10 +502,16 @@ object UniversalContentLibrary {
                 4 -> "Clímax"
                 else -> "Clímax"
             },
-            objetivoEmocional = "Sinceridade e Descoberta",
-            pesoNarrativo = "medio",
+            objetivoEmocional = objetivoEmocional ?: "Sinceridade e Descoberta",
+            pesoNarrativo = if (level >= 4) "alto" else "medio",
             probabilidade = 1.0f,
-            tags = tags
+            tags = tags,
+            requiresPhysicalContact = false,
+            remoteCompatible = remote,
+            experienceFamily = resolvedFamily,
+            semanticGroup = resolvedSemantic,
+            dimensions = resolvedDims,
+            consentRequirement = resolvedConsent
         )
     }
 
@@ -441,35 +521,68 @@ object UniversalContentLibrary {
         level: Int,
         tags: List<String>,
         casal: Boolean = true,
-        grupo: Boolean = true
+        grupo: Boolean = true,
+        festa: Boolean = grupo,
+        explicitCategory: String? = null,
+        remoteCompatible: Boolean? = null,
+        requiresPhysicalContact: Boolean? = null,
+        experienceFamily: ExperienceFamily? = null,
+        semanticGroup: String? = null,
+        objetivoEmocional: String? = null,
+        perfilPsicologico: String? = null
     ): UniversalContentItem {
         val modoSuportado = mutableListOf<String>()
         if (casal) modoSuportado.add("Casal")
         if (grupo) modoSuportado.add("Grupo")
-        val isSpicy = level >= 3 || tags.any { it.contains("Picante", true) || it.contains("Sensual", true) || it.contains("Safado", true) || it.contains("Ousado", true) }
-        val isRomantic = tags.any { it.contains("Romântico", true) || it.contains("Amor", true) || it.contains("Conexão", true) }
-        val categoryName = when {
-            level >= 4 -> "Ação Adulta"
-            level >= 3 -> "Ação Sensual"
-            isRomantic -> "Ação Romântica"
-            else -> "Ação Física"
+        if (festa) modoSuportado.add("Festa")
+        val nature = ContentTaxonomyClassifier.inferContentNature(text, tags, explicitCategory ?: "")
+        val needsPhysical = requiresPhysicalContact ?: ContentTaxonomyClassifier.requiresPhysicalContact(
+            text = text,
+            category = explicitCategory ?: "Desafio",
+            tags = tags
+        )
+        val categoryName = ContentTaxonomyClassifier.resolveDareCategoryByNature(
+            text = text,
+            tags = tags,
+            requiresPhysical = needsPhysical,
+            explicitCategory = explicitCategory
+        )
+        val isNsfw = ContentTaxonomyClassifier.isNsfwByNature(text, categoryName, tags)
+        val remote = remoteCompatible ?: ContentTaxonomyClassifier.isRemoteCompatible(text, categoryName, tags, needsPhysical)
+        val resolvedFamily = experienceFamily ?: ContentTaxonomyClassifier.inferExperienceFamily(
+            text = text,
+            category = categoryName,
+            subcategory = "Desafio",
+            tags = tags,
+            isGroupOnly = !casal && grupo,
+            remoteCompatible = remote
+        )
+        val resolvedSemantic = semanticGroup ?: ContentTaxonomyClassifier.inferSemanticGroup(text, categoryName, tags)
+        val resolvedDims = ContentTaxonomyClassifier.inferDimensions(level, nature, needsPhysical, resolvedFamily)
+        val resolvedConsent = ContentTaxonomyClassifier.inferConsentRequirement(nature, needsPhysical, level, resolvedFamily)
+        val resolvedProfile = perfilPsicologico ?: when (nature) {
+            ContentNature.ADULT, ContentNature.SENSUAL -> "Sensual"
+            ContentNature.ROMANTIC -> "Romântico"
+            ContentNature.COMPETITIVE -> "Competitivo"
+            ContentNature.HUMOR_FUN, ContentNature.CREATIVE -> "Festa"
+            else -> if (festa) "Festa" else "Qualquer"
         }
         return UniversalContentItem(
             id = id,
             textTemplate = text,
             categoria = categoryName,
             subcategoria = "Desafio",
-            tipo = "Ação",
+            tipo = if (needsPhysical) "Ação" else "Desafio",
             modoSuportado = modoSuportado,
             quantidadeMinima = 2,
-            quantidadeMaxima = if (grupo) 12 else 2,
-            nivelIntensidade = level,
-            idadeMinima = 18,
-            premium = level >= 4,
-            nsfw = level >= 3,
+            quantidadeMaxima = if (grupo || festa) 12 else 2,
+            nivelIntensidade = level.coerceIn(1, 5),
+            idadeMinima = if (isNsfw) 18 else 16,
+            premium = level >= 4 && isNsfw,
+            nsfw = isNsfw,
             casal = casal,
             grupo = grupo,
-            festa = grupo,
+            festa = festa,
             swing = false,
             lgbt = true,
             hetero = true,
@@ -477,7 +590,7 @@ object UniversalContentLibrary {
             poliamor = false,
             tempoEstimado = 45,
             tempoIdealSessao = 800,
-            perfilPsicologicoRecomendado = if (isSpicy) "Sensual" else if (isRomantic) "Romântico" else "Festa",
+            perfilPsicologicoRecomendado = resolvedProfile,
             climaIdeal = when (level) {
                 1 -> "Aquecimento"
                 2 -> "Conexão"
@@ -485,10 +598,148 @@ object UniversalContentLibrary {
                 4 -> "Clímax"
                 else -> "Clímax"
             },
-            objetivoEmocional = "Desafio e Entrega",
-            pesoNarrativo = "medio",
+            objetivoEmocional = objetivoEmocional ?: "Desafio e Entrega",
+            pesoNarrativo = if (level >= 4) "alto" else "medio",
             probabilidade = 1.0f,
-            tags = tags
+            tags = tags,
+            requiresPhysicalContact = needsPhysical,
+            remoteCompatible = remote,
+            experienceFamily = resolvedFamily,
+            semanticGroup = resolvedSemantic,
+            dimensions = resolvedDims,
+            consentRequirement = resolvedConsent
+        )
+    }
+
+    fun createNeverHaveIEver(
+        id: String,
+        text: String,
+        level: Int,
+        tags: List<String>,
+        casal: Boolean = true,
+        grupo: Boolean = true,
+        festa: Boolean = grupo,
+        experienceFamily: ExperienceFamily? = null,
+        semanticGroup: String? = null
+    ): UniversalContentItem {
+        val modoSuportado = mutableListOf<String>()
+        if (casal) modoSuportado.add("Casal")
+        if (grupo) modoSuportado.add("Grupo")
+        if (festa) modoSuportado.add("Festa")
+        val nature = ContentTaxonomyClassifier.inferContentNature(text, tags, "Eu Nunca")
+        val isNsfw = ContentTaxonomyClassifier.isNsfwByNature(text, "Eu Nunca", tags)
+        val resolvedFamily = experienceFamily ?: ContentTaxonomyClassifier.inferExperienceFamily(
+            text = text,
+            category = "Eu Nunca",
+            subcategory = "Confissão",
+            tags = tags,
+            isGroupOnly = !casal && grupo,
+            remoteCompatible = true
+        )
+        val resolvedSemantic = semanticGroup ?: ContentTaxonomyClassifier.inferSemanticGroup(text, "Eu Nunca", tags)
+        val resolvedDims = ContentTaxonomyClassifier.inferDimensions(level, nature, requiresPhysical = false, family = resolvedFamily)
+        val resolvedConsent = ContentTaxonomyClassifier.inferConsentRequirement(nature, requiresPhysical = false, level = level, family = resolvedFamily)
+        return UniversalContentItem(
+            id = id,
+            textTemplate = text,
+            categoria = "Eu Nunca",
+            subcategoria = if (isNsfw) "Ousado" else "Confissão",
+            tipo = "Texto",
+            modoSuportado = modoSuportado,
+            quantidadeMinima = 2,
+            quantidadeMaxima = if (grupo || festa) 12 else 2,
+            nivelIntensidade = level.coerceIn(1, 5),
+            idadeMinima = if (isNsfw) 18 else 16,
+            premium = level >= 4 && isNsfw,
+            nsfw = isNsfw,
+            casal = casal,
+            grupo = grupo,
+            festa = festa,
+            tempoEstimado = 25,
+            tempoIdealSessao = 500,
+            perfilPsicologicoRecomendado = if (festa) "Festa" else "Qualquer",
+            climaIdeal = when (level) {
+                1 -> "Aquecimento"
+                2 -> "Conexão"
+                3 -> "Provocação"
+                else -> "Clímax"
+            },
+            objetivoEmocional = "Descontração e Revelação",
+            pesoNarrativo = "baixo",
+            probabilidade = 1.0f,
+            tags = tags,
+            requiresPhysicalContact = false,
+            remoteCompatible = true,
+            experienceFamily = resolvedFamily,
+            semanticGroup = resolvedSemantic,
+            dimensions = resolvedDims,
+            consentRequirement = resolvedConsent
+        )
+    }
+
+    fun createWouldYouRather(
+        id: String,
+        text: String,
+        level: Int,
+        tags: List<String>,
+        casal: Boolean = true,
+        grupo: Boolean = true,
+        festa: Boolean = grupo,
+        experienceFamily: ExperienceFamily? = null,
+        semanticGroup: String? = null
+    ): UniversalContentItem {
+        val modoSuportado = mutableListOf<String>()
+        if (casal) modoSuportado.add("Casal")
+        if (grupo) modoSuportado.add("Grupo")
+        if (festa) modoSuportado.add("Festa")
+        val nature = ContentTaxonomyClassifier.inferContentNature(text, tags, "Você Prefere")
+        val isNsfw = ContentTaxonomyClassifier.isNsfwByNature(text, "Você Prefere", tags)
+        val resolvedFamily = experienceFamily ?: ContentTaxonomyClassifier.inferExperienceFamily(
+            text = text,
+            category = "Você Prefere",
+            subcategory = "Escolha",
+            tags = tags,
+            isGroupOnly = !casal && grupo,
+            remoteCompatible = true
+        )
+        val resolvedSemantic = semanticGroup ?: ContentTaxonomyClassifier.inferSemanticGroup(text, "Você Prefere", tags)
+        val resolvedDims = ContentTaxonomyClassifier.inferDimensions(level, nature, requiresPhysical = false, family = resolvedFamily)
+        val resolvedConsent = ContentTaxonomyClassifier.inferConsentRequirement(nature, requiresPhysical = false, level = level, family = resolvedFamily)
+        return UniversalContentItem(
+            id = id,
+            textTemplate = text,
+            categoria = "Você Prefere",
+            subcategoria = "Escolha",
+            tipo = "Texto",
+            modoSuportado = modoSuportado,
+            quantidadeMinima = 2,
+            quantidadeMaxima = if (grupo || festa) 12 else 2,
+            nivelIntensidade = level.coerceIn(1, 5),
+            idadeMinima = if (isNsfw) 18 else 16,
+            premium = level >= 4 && isNsfw,
+            nsfw = isNsfw,
+            casal = casal,
+            grupo = grupo,
+            festa = festa,
+            tempoEstimado = 30,
+            tempoIdealSessao = 600,
+            perfilPsicologicoRecomendado = if (festa) "Festa" else "Qualquer",
+            climaIdeal = when (level) {
+                1 -> "Aquecimento"
+                2 -> "Conexão"
+                3 -> "Provocação"
+                else -> "Clímax"
+            },
+            objetivoEmocional = "Dilema e Sintonia",
+            pesoNarrativo = "baixo",
+            probabilidade = 1.0f,
+            tags = tags,
+            requiresPhysicalContact = false,
+            remoteCompatible = true,
+            experienceFamily = resolvedFamily,
+            semanticGroup = resolvedSemantic,
+            dimensions = resolvedDims,
+            consentRequirement = resolvedConsent
         )
     }
 
@@ -507,7 +758,7 @@ object UniversalContentLibrary {
                 casal = true, grupo = true, festa = true, swing = false, lgbt = true, hetero = true, trisal = false, poliamor = false,
                 tempoEstimado = 30, tempoIdealSessao = 600, perfilPsicologicoRecomendado = "Tímido", climaIdeal = "Aquecimento",
                 objetivoEmocional = "Quebrar gelo", pesoNarrativo = "baixo", probabilidade = 1.0f,
-                tags = listOf("Engraçado", "Mias", "Leve", "Quebra-gelo")
+                tags = listOf("Engraçado", "Manias", "Leve", "Quebra-gelo")
             ),
             UniversalContentItem(
                 id = "QUESTION_0002",
@@ -593,10 +844,10 @@ object UniversalContentLibrary {
             createTruth("TRUTH_3005", "[PLAYER], é verdade que um toque discreto na sua cintura em público te deixa eletrizado(a)?", 1, listOf("Picante", "Toque"), casal = true, grupo = true),
 
             // --- PICANTE / PIMENTA - NÍVEL 2 ---
-            createTruth("TRUTH_3006", "[PLAYER], é verdade que você prefere quando as carícias de [TARGET] começam bem lentas e vão esquentando o clima?", 2, listOf("Picante", "Toque", "Calor"), casal = true, grupo = true),
-            createTruth("TRUTH_3007", "[PLAYER], é verdade que você já sentiu um desejo repentino por [TARGET] num lugar totalmente inadequado?", 2, listOf("Picante", "Desejo"), casal = true, grupo = true),
-            createTruth("TRUTH_3008", "[PLAYER], é verdade que a voz rouca ou sussurrada de [TARGET] é o seu maior gatilho de sedução?", 2, listOf("Picante", "Voz"), casal = true, grupo = true),
-            createTruth("TRUTH_3009", "[PLAYER], é verdade que você adora quando [TARGET] toma a iniciativa de surpresa e te puxa para um beijo quente?", 2, listOf("Picante", "Iniciativa"), casal = true, grupo = true),
+            createTruth("TRUTH_3006", "[PLAYER], é verdade que você prefere quando as carícias de [TARGET] começam bem lentas e vão esquentando o clima?", 2, listOf("Picante", "Toque", "Calor"), casal = true, grupo = false, festa = false),
+            createTruth("TRUTH_3007", "[PLAYER], é verdade que você já sentiu um desejo repentino por [TARGET] num lugar totalmente inesperado?", 2, listOf("Picante", "Desejo"), casal = true, grupo = false, festa = false),
+            createTruth("TRUTH_3008", "[PLAYER], é verdade que a voz rouca ou sussurrada de [TARGET] é o seu maior gatilho de sedução?", 2, listOf("Picante", "Voz"), casal = true, grupo = false, festa = false),
+            createTruth("TRUTH_3009", "[PLAYER], é verdade que você adora quando [TARGET] toma a iniciativa de surpresa e te puxa para um beijo quente?", 2, listOf("Picante", "Iniciativa"), casal = true, grupo = false, festa = false),
 
             // --- PICANTE / PIMENTA - NÍVEL 3 ---
             createTruth("TRUTH_3010", "[PLAYER], é verdade que você guarda uma fantasia sensual com [TARGET] que ainda não colocaram em prática?", 3, listOf("Picante", "Fantasia"), casal = true, grupo = false),
@@ -605,8 +856,8 @@ object UniversalContentLibrary {
             createTruth("TRUTH_3013", "[PLAYER], é verdade que você já acordou de um sonho erótico intenso com [TARGET] querendo realizar imediatamente?", 3, listOf("Picante", "Sonho"), casal = true, grupo = false),
 
             // --- PICANTE / PIMENTA - NÍVEIS 4 E 5 ---
-            createTruth("TRUTH_3014", "[PLAYER], é verdade que você topo ria um jogo de papéis (roleplay) bem ousado com [TARGET] para apimentar a noite?", 4, listOf("Picante", "Roleplay"), casal = true, grupo = false),
-            createTruth("TRUTH_3015", "[PLAYER], é verdade que o toque firme das mãos de [TARGET] deslisando pelas suas costas te deixa entregue ao momento?", 4, listOf("Picante", "Pele"), casal = true, grupo = false),
+            createTruth("TRUTH_3014", "[PLAYER], é verdade que você toparia um jogo de papéis (roleplay) bem ousado com [TARGET] para apimentar a noite?", 4, listOf("Picante", "Roleplay"), casal = true, grupo = false),
+            createTruth("TRUTH_3015", "[PLAYER], é verdade que o toque firme das mãos de [TARGET] deslizando pelas suas costas te deixa entregue ao momento?", 4, listOf("Picante", "Pele"), casal = true, grupo = false),
             createTruth("TRUTH_3016", "[PLAYER], é verdade que se [TARGET] te desafiasse agora para uma experiência íntima nova e audaciosa, você aceitaria sem hesitar?", 5, listOf("Picante", "Ousadia"), casal = true, grupo = false),
             createTruth("TRUTH_3017", "[PLAYER], é verdade que o beijo quente de [TARGET] misturado a toques na pele é sua experiência sensorial favorita?", 5, listOf("Picante", "Paixão"), casal = true, grupo = false),
             createTruth("TRUTH_3018", "[PLAYER], é verdade que você deseja uma noite inteira dedicada exclusivamente às fantasias mais ardentes de vocês dois?", 5, listOf("Picante", "Intimidade"), casal = true, grupo = false)
@@ -648,25 +899,25 @@ object UniversalContentLibrary {
             // --- ROMANCE / CONEXÃO - NÍVEL 3 ---
             createDare("DARE_2009", "[PLAYER], dê um selinho demorado de 10 segundos nos lábios de [TARGET] finalizando com um sorriso carinhoso.", 3, listOf("Romântico", "Beijo"), casal = true, grupo = false),
             createDare("DARE_2010", "[PLAYER], faça uma massagem relaxante e suave nos ombros e pescoço de [TARGET] por 1 minuto inteiro.", 3, listOf("Romântico", "Massagem"), casal = true, grupo = false),
-            createDare("DARE_2011", "[PLAYER], dançe abraçado(a) bem de devagar com [TARGET] por 30 segundos, mesmo sem música de fundo.", 3, listOf("Romântico", "Dança"), casal = true, grupo = false),
+            createDare("DARE_2011", "[PLAYER], dance abraçado(a) bem devagar com [TARGET] por 30 segundos, mesmo sem música de fundo.", 3, listOf("Romântico", "Dança"), casal = true, grupo = false),
 
             // --- ROMANCE / CONEXÃO - NÍVEIS 4 E 5 ---
             createDare("DARE_2012", "[PLAYER], abrace [TARGET] pela cintura por trás, recoste o queixo no ombro dele(a) e sussurre uma promessa romântica.", 4, listOf("Romântico", "Abraço"), casal = true, grupo = false),
             createDare("DARE_2013", "[PLAYER], dê um beijo apaixonado e profundo no pescoço e lábios de [TARGET] fazendo o tempo parar por 15s.", 5, listOf("Romântico", "Paixão"), casal = true, grupo = false),
 
-            // --- PICANTE / PIMENTA - NÍVEL 1 ---
-            createDare("DARE_3001", "[PLAYER], passe os dedos devagar pelo pescoço de [TARGET] até a sabonetosa, mantendo um olhar provocante.", 1, listOf("Picante", "Pescoço"), casal = true, grupo = true),
-            createDare("DARE_3002", "[PLAYER], sussurre uma frase audaciosa bem perto da orelha de [TARGET] e dê uma leve mordidinha na lóbulo.", 1, listOf("Picante", "Sussurro"), casal = true, grupo = true),
-            createDare("DARE_3003", "[PLAYER], deslize a mão suavemente pela cintura de [TARGET] e puxe-o(a) para bem perto do seu corpo.", 1, listOf("Picante", "Cintura"), casal = true, grupo = true),
+            // --- PICANTE / PIMENTA - NÍVEL 2 E 3 (CALIBRADOS POR NATUREZA) ---
+            createDare("DARE_3001", "[PLAYER], passe os dedos devagar pelo pescoço de [TARGET] até a clavícula, mantendo um olhar provocante.", 3, listOf("Picante", "Pescoço"), casal = true, grupo = false, festa = false),
+            createDare("DARE_3002", "[PLAYER], sussurre uma frase audaciosa bem perto da orelha de [TARGET] e dê uma leve mordidinha no lóbulo.", 3, listOf("Picante", "Sussurro"), casal = true, grupo = false, festa = false),
+            createDare("DARE_3003", "[PLAYER], sustente um olhar provocante para [TARGET] por 10 segundos e diga, sem quebrar o clima, o que mais chama sua atenção no jeito dele(a).", 2, listOf("Flerte", "Olhar", "SemContato"), casal = true, grupo = true, festa = true),
 
-            // --- PICANTE / PIMENTA - NÍVEL 2 ---
-            createDare("DARE_3002B", "[PLAYER], dê um beijo provocante no pescoço de [TARGET] e sopre suavemente no local para dar arrepios.", 2, listOf("Picante", "Sensual"), casal = true, grupo = true),
-            createDare("DARE_3004", "[PLAYER], olhe bem nos olhos de [TARGET], morda suavemente seu próprio lábio inferior e dê um beijo intenso.", 2, listOf("Picante", "Atração"), casal = true, grupo = true),
-            createDare("DARE_3005", "[PLAYER], deslize suas mãos pelas costas de [TARGET] por baixo da barra da camisa por 20 segundos.", 2, listOf("Picante", "Toque"), casal = true, grupo = false),
+            // --- PICANTE / PIMENTA - NÍVEL 3 ---
+            createDare("DARE_3002B", "[PLAYER], dê um beijo provocante no pescoço de [TARGET] e sopre suavemente no local para dar arrepios.", 3, listOf("Picante", "Sensual"), casal = true, grupo = false, festa = false),
+            createDare("DARE_3004", "[PLAYER], olhe bem nos olhos de [TARGET], morda suavemente seu próprio lábio inferior e dê um beijo intenso.", 3, listOf("Picante", "Atração"), casal = true, grupo = false, festa = false),
+            createDare("DARE_3005", "[PLAYER], deslize suas mãos pelas costas de [TARGET] por baixo da barra da camisa por 20 segundos.", 3, listOf("Picante", "Toque"), casal = true, grupo = false),
 
             // --- PICANTE / PIMENTA - NÍVEL 3 ---
             createDare("DARE_3006", "[PLAYER], dê uma massagem sensual nos ombros e parte superior do peito de [TARGET] usando movimentos lentos.", 3, listOf("Picante", "Massagem"), casal = true, grupo = false),
-            createDare("DARE_3007", "[PLAYER], sente-se no colo de [TARGET] (ou puxes-o(a) para seu colo) e deem um beijo apaixonado de 15s.", 3, listOf("Picante", "Colo"), casal = true, grupo = false),
+            createDare("DARE_3007", "[PLAYER], sente-se no colo de [TARGET] (ou puxe-o(a) para seu colo) e deem um beijo apaixonado de 15s.", 3, listOf("Picante", "Colo"), casal = true, grupo = false),
             createDare("DARE_3008", "[PLAYER], passe seus lábios bem perto dos lábios de [TARGET] sem encostar por 10s até ele(a) pedir o beijo.", 3, listOf("Picante", "Provocação"), casal = true, grupo = false),
 
             // --- PICANTE / PIMENTA - NÍVEIS 4 E 5 ---
@@ -1257,7 +1508,7 @@ object UniversalContentLibrary {
             ),
             UniversalContentItem(
                 id = "EVENT_0004",
-                textTemplate = "EVENTO - ABRAÇO SINCRETIZADO: Todos os casais presentes devem se abraçar apertado por 1 minuto sentindo os batimentos cardíacos.",
+                textTemplate = "EVENTO - ABRAÇO SINCRONIZADO: Todos os casais presentes devem se abraçar apertado por 1 minuto sentindo os batimentos cardíacos.",
                 categoria = "Evento", subcategoria = "Abraço", tipo = "Ação",
                 modoSuportado = listOf("Casal"), quantidadeMinima = 2, quantidadeMaxima = 2,
                 nivelIntensidade = 2, idadeMinima = 18, premium = false, nsfw = false,
@@ -1312,7 +1563,7 @@ object UniversalContentLibrary {
             ),
             UniversalContentItem(
                 id = "EVENT_0009",
-                textTemplate = "EVENTO - SEGREDO MUTUO: Escrevam uma palavra secreta no chat de forma oculta e entreguem de presente para o parceiro sintonizar.",
+                textTemplate = "EVENTO - SEGREDO MÚTUO: Escrevam uma palavra secreta no chat de forma oculta e entreguem de presente para o parceiro sintonizar.",
                 categoria = "Evento", subcategoria = "Sintonia", tipo = "Texto",
                 modoSuportado = listOf("Casal"), quantidadeMinima = 2, quantidadeMaxima = 2,
                 nivelIntensidade = 2, idadeMinima = 18, premium = false, nsfw = false,
@@ -1403,7 +1654,7 @@ object UniversalContentLibrary {
         val items = listOf(
             UniversalContentItem(
                 id = "PHYSICAL_0001",
-                textTemplate = "[PLAYER], faça um carinho suave no cabelo de [TARGET] enquanto sussurra o que você mais gosta no cafuné dele.",
+                textTemplate = "[PLAYER], faça um carinho suave no cabelo de [TARGET] enquanto sussurra o que você mais gosta no cafuné dele(a).",
                 categoria = "Ação Física", subcategoria = "Contato", tipo = "Ação",
                 modoSuportado = listOf("Casal"), quantidadeMinima = 2, quantidadeMaxima = 2,
                 nivelIntensidade = 2, idadeMinima = 18, premium = false, nsfw = false,
@@ -1451,14 +1702,14 @@ object UniversalContentLibrary {
         val items = listOf(
             UniversalContentItem(
                 id = "ADULT_0001",
-                textTemplate = "[PLAYER], dê um beijo extremamente apaixonado e longo em [TARGET] e sussurre no pescoço dele a fantasia mais ultra secreta que quer realizar hoje.",
+                textTemplate = "[PLAYER], dê um beijo extremamente apaixonado e longo em [TARGET] e sussurre no pescoço dele(a) a fantasia mais secreta que quer realizar hoje.",
                 categoria = "Ação Adulta", subcategoria = "Ousado", tipo = "Ação",
                 modoSuportado = listOf("Casal"), quantidadeMinima = 2, quantidadeMaxima = 2,
                 nivelIntensidade = 4, idadeMinima = 18, premium = true, nsfw = true,
                 casal = true, grupo = false, festa = false, swing = true, lgbt = true, hetero = true, trisal = false, poliamor = false,
                 tempoEstimado = 60, tempoIdealSessao = 2000, perfilPsicologicoRecomendado = "Muito Ousado", climaIdeal = "Clímax",
                 objetivoEmocional = "Clímax ardente", pesoNarrativo = "alto", probabilidade = 0.95f,
-                tags = listOf("Beijo", "Pescorço", "Arrepios", "Adulto")
+                tags = listOf("Beijo", "Pescoço", "Arrepios", "Adulto")
             )
         )
     }

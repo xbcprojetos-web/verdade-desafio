@@ -512,9 +512,10 @@ class ContentDistributionSprint2Test {
         val fullCycle2 = listOf(firstOfCycle2) + restOfCycle2
         assertEquals(poolSize, fullCycle2.toSet().size)
 
-        // Validar também no DesireAuctionDeck (pool nível 1 = 4 cartas)
-        val aCycle1 = (1..4).map { DesireAuctionDeck.drawNextCard(1).id }
-        assertEquals(4, aCycle1.toSet().size)
+        // Validar também no DesireAuctionDeck (pool nível 1 dinâmico)
+        val auctionL1Size = DEFAULT_AUCTION_CARDS.count { it.level <= 1 }
+        val aCycle1 = (1..auctionL1Size).map { DesireAuctionDeck.drawNextCard(1).id }
+        assertEquals(auctionL1Size, aCycle1.toSet().size)
         val aFirstCycle2 = DesireAuctionDeck.drawNextCard(1).id
         assertEquals(1, DesireAuctionDeck.reshuffleCount)
         assertNotEquals(aCycle1.last(), aFirstCycle2)

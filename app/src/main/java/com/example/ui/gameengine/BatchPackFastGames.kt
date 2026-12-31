@@ -27,7 +27,7 @@ object BatchPackFastGames {
             ),
             UniversalContentItem(
                 id = "WOULD_0101", 
-                textTemplate = "[PLAYER], você prefere passar o fim de semana inteiro vendo filmes debaixo do coberta com [TARGET] ou ir para uma festa animada juntos?", 
+                textTemplate = "[PLAYER], você prefere passar o fim de semana inteiro vendo filmes debaixo do cobertor com [TARGET] ou ir para uma festa animada juntos?", 
                 categoria = "Você Prefere", 
                 subcategoria = "Escolha", 
                 nivelIntensidade = 1, 
@@ -65,7 +65,7 @@ object BatchPackFastGames {
                 categoria = "Você Prefere", 
                 subcategoria = "Escolha", 
                 nivelIntensidade = 2, 
-                tags = listOf("Manhã", "Mime")
+                tags = listOf("Manhã", "Mimo")
             ),
             UniversalContentItem(
                 id = "WOULD_0202", 

@@ -171,84 +171,145 @@ data class ChaosEvent(
     val name: String,
     val description: String,
     val penaltyDouble: Boolean = false,
-    val multiPlayerCount: Int = 1
+    val multiPlayerCount: Int = 1,
+    val requiresPhysicalContact: Boolean = false,
+    val remoteCompatible: Boolean = true,
+    val semanticGroup: String = "chaos_general"
 )
 
 object ChaosEventSystem {
-    private val groupEvents = listOf(
-        ChaosEvent("RODADA DUPLA ⚔️", "Dois participantes devem realizar um desafio de toque mútuo imediato!", multiPlayerCount = 2),
-        ChaosEvent("RODADA INVERSA 🔄", "A mesa de jogo ou grupo cria em segredo e estabelece o desafio que você deve cumprir!"),
-        ChaosEvent("RODADA SECRETA 🔒", "O desafio deve ser respondido no sigilo por mensagem enviada temporariamente."),
-        ChaosEvent("RODADA SILENCIOSA 🤫", "Sem proferir uma única sílaba, represente um gesto picante até que te decifrem."),
-        ChaosEvent("RODADA COLETIVA 🥂", "Todos na dinâmica tomam uma dose ou recebem um toque ao mesmo tempo!", multiPlayerCount = 99),
-        ChaosEvent("RODADA DOMINADOR 👑", "O participante sorteado assume as rédeas e dita uma ordem para qualquer outro cumprir."),
-        ChaosEvent("RODADA ELIMINAÇÃO 🚨", "Responda sinceramente se você tem coragem de tirar um item específico. Se recusar, perderá metade do seu XP.")
-    )
-
-    private val coupleEvents = listOf(
-        ChaosEvent("RODADA DUPLA ⚔️", "Vocês dois devem realizar um desafio de toque mútuo imediato!", multiPlayerCount = 2),
-        ChaosEvent("RODADA INVERSA 🔄", "Seu parceiro cria em segredo o desafio que você deve cumprir!"),
-        ChaosEvent("RODADA SECRETA 🔒", "O desafio deve ser respondido no sigilo por mensagem secreta."),
-        ChaosEvent("RODADA SILENCIOSA 🤫", "Sem proferir uma única sílaba, represente um gesto provocante até que seu parceiro adivinhe."),
-        ChaosEvent("RODADA DUPLA ROMÂNTICA 🥂", "Vocês dois tomam uma dose ou trocam um carinho especial ao mesmo tempo!"),
-        ChaosEvent("RODADA DOMINADOR 👑", "Seu parceiro assume as rédeas e dita uma ordem para você cumprir."),
-        ChaosEvent("RODADA ELIMINAÇÃO 🚨", "Responda sinceramente se você tem coragem de cumprir a tarefa sorteada. Se recusar, perderá metade do XP.")
-    )
+    val groupEvents: List<ChaosEvent> get() = ChaosEventsEditorialCatalog.groupEvents
+    val coupleEvents: List<ChaosEvent> get() = ChaosEventsEditorialCatalog.coupleEvents
 
     private val usedGroupEvents = mutableSetOf<String>()
     private val usedCoupleEvents = mutableSetOf<String>()
+    private val recentSemanticGroups = ArrayDeque<String>()
     private var lastEventName: String? = null
 
     fun resetHistory() {
         usedGroupEvents.clear()
         usedCoupleEvents.clear()
+        recentSemanticGroups.clear()
         lastEventName = null
     }
 
-    fun triggerEvent(isCoupleMode: Boolean = false): ChaosEvent {
-        val list = if (isCoupleMode) coupleEvents else groupEvents
+    fun getAllEvents(isCoupleMode: Boolean = false): List<ChaosEvent> {
+        return if (isCoupleMode) coupleEvents else groupEvents
+    }
+
+    fun triggerEvent(
+        isCoupleMode: Boolean = false,
+        remoteOnly: Boolean = false,
+        allowPhysicalContact: Boolean = true
+    ): ChaosEvent {
+        val baseList = if (isCoupleMode) coupleEvents else groupEvents
+        val filteredList = baseList.filter { ev ->
+            (!remoteOnly || ev.remoteCompatible) &&
+                (allowPhysicalContact || !ev.requiresPhysicalContact)
+        }.ifEmpty { baseList }
         val used = if (isCoupleMode) usedCoupleEvents else usedGroupEvents
-        var available = list.filter { it.name !in used }
+
+        var available = filteredList.filter { it.name !in used }
         if (available.isEmpty()) {
-            used.clear()
-            available = list.filter { it.name != lastEventName }.ifEmpty { list }
+            used.removeAll(filteredList.map { it.name }.toSet())
+            available = filteredList.filter { it.name != lastEventName }.ifEmpty { filteredList }
         }
-        val chosen = available[Random.nextInt(available.size)]
+
+        // Anti-repetição semântica: evita dois eventos do mesmo grupo semântico em sequência
+        val nonConsecutiveSemantic = available.filter { it.semanticGroup != recentSemanticGroups.lastOrNull() }
+        val pool = nonConsecutiveSemantic.ifEmpty { available }
+        val chosen = pool[Random.nextInt(pool.size)]
+
         used.add(chosen.name)
         lastEventName = chosen.name
+        recentSemanticGroups.addLast(chosen.semanticGroup)
+        if (recentSemanticGroups.size > 4) {
+            recentSemanticGroups.removeFirst()
+        }
         return chosen
     }
 }
 
 // 5. Procedural Dynamic Prompt Generator based on Profiles
 object DynamicPromptEngine {
-    fun translateChallengeToRemote(originalText: String): String {
-        var text = originalText
-        val replacements = mapOf(
-            "beije" to "envie um áudio sussurrando um carinho ou grave um vídeo mandando um beijo carinhoso",
-            "beijo" to "beijo virtual ou mensagem carinhosa de áudio",
-            "abrace" to "grave uma mensagem de vídeo de 15 segundos olhando nos olhos dizendo por que o parceiro é especial",
-            "abraço" to "abraço virtual com declaração em áudio",
-            "toque" to "mande uma foto nostálgica que simbolize o melhor toque ou momento de vocês",
-            "toque-o" to "fale em detalhes exatos o que faria se estivessem lado a lado",
-            "toque-a" to "fale em detalhes exatos o que faria se estivessem lado a lado",
-            "massageie" to "descreva com riqueza de detalhes sensoriais o roteiro exato de uma massagem relaxante",
-            "massagem" to "massagem virtual guiada por áudio",
-            "olhe nos olhos" to "façam uma chamada de vídeo curta ou se encarem por foto por 10 segundos sussurrando elogios"
-        )
-        for ((phys, dig) in replacements) {
-            text = text.replace(phys, dig, ignoreCase = true)
-            text = text.replace(phys.uppercase(), dig.uppercase(), ignoreCase = true)
-            text = text.replace(phys.replaceFirstChar { it.uppercase() }, dig.replaceFirstChar { it.uppercase() }, ignoreCase = true)
+    private val recentRemoteAdaptations = ArrayDeque<String>()
+
+    fun clearRemoteAdaptationHistory() {
+        recentRemoteAdaptations.clear()
+    }
+
+    private fun pickFreshRemote(variants: List<String>): String {
+        val unseen = variants.filter { it !in recentRemoteAdaptations }
+        val chosen = if (unseen.isNotEmpty()) {
+            unseen[Random.nextInt(unseen.size)]
+        } else {
+            val nonLast = variants.filter { it != recentRemoteAdaptations.lastOrNull() }.ifEmpty { variants }
+            nonLast[Random.nextInt(nonLast.size)]
         }
-        return text
+        recentRemoteAdaptations.addLast(chosen)
+        if (recentRemoteAdaptations.size > 12) {
+            recentRemoteAdaptations.removeFirst()
+        }
+        return chosen
+    }
+
+    /**
+     * Adapta desafios físicos para formato à distância com redação natural em português,
+     * sem substituição mecânica de palavras e sem exigir fotos ou vídeos íntimos.
+     * Se o texto já for nativamente compatível com partida remota, preserva-o integralmente.
+     */
+    fun translateChallengeToRemote(originalText: String): String {
+        val alreadyRemoteSafe = com.example.ui.gameengine.ContentTaxonomyClassifier.isRemoteCompatible(
+            text = originalText,
+            category = "Desafio",
+            tags = emptyList()
+        )
+        if (alreadyRemoteSafe) {
+            return originalText
+        }
+
+        val lower = originalText.lowercase()
+        val variants = when {
+            lower.contains("beij") || lower.contains("pescoço") || lower.contains("pescoco") || lower.contains("lábio") || lower.contains("labio") -> listOf(
+                "Envie um áudio de 15 segundos descrevendo, com calma e sem pressa, exatamente como gostaria que fosse o próximo encontro de vocês.",
+                "Mande uma mensagem curta e provocante contando qual detalhe da voz ou do olhar do seu par mais mexe com você à distância.",
+                "Grave uma nota de voz sussurrada dizendo o que você faria nos primeiros 30 segundos assim que estivessem frente a frente.",
+                "Escolha uma música que traduza o clima entre vocês agora e envie o link com uma frase marcante explicando o trecho escolhido."
+            )
+            lower.contains("massag") || lower.contains("carícia") || lower.contains("caricia") || lower.contains("cafuné") || lower.contains("cafune") || lower.contains("pele") -> listOf(
+                "Guie um momento de relaxamento à distância por áudio de 20 segundos, usando sua voz mais calma e acolhedora.",
+                "Descreva em detalhes sensoriais o roteiro completo da noite perfeita que você prepararia quando estiverem juntos pessoalmente.",
+                "Conte por mensagem ou voz qual gesto de carinho você mais sente falta quando estão longe um do outro.",
+                "Envie 3 emojis que representem o clima que você quer criar no próximo encontro e desafie o outro a decifrar cada um."
+            )
+            lower.contains("abraç") || lower.contains("abrac") || lower.contains("mão") || lower.contains("mãos") || lower.contains("danç") -> listOf(
+                "Façam uma contagem simultânea de 3 a 1 e enviem ao mesmo tempo a primeira palavra que vem à mente quando pensam na sintonia de vocês.",
+                "Conte por áudio uma lembrança real de vocês que sempre faz você sorrir quando bate a saudade.",
+                "Escolha uma música especial para os dois ouvirem ao mesmo tempo agora e comentem juntos a parte favorita.",
+                "Escreva uma declaração curta e autêntica sem usar clichês e envie imediatamente na conversa."
+            )
+            lower.contains("colo") || lower.contains("sedu") || lower.contains("sensual") || lower.contains("roupa") || lower.contains("lingerie") || lower.contains("tapa") || lower.contains("oral") -> listOf(
+                "Revele por voz ou texto uma fantasia criativa que você gostaria de viver no próximo encontro presencial, mantendo o mistério no ar.",
+                "Envie uma pergunta ousada e direta que você sempre teve curiosidade de fazer, dando 20 segundos para uma resposta sem filtro.",
+                "Crie um convite provocante em duas frases para a próxima noite juntos e envie agora no chat da partida.",
+                "Conte qual cena ou gesto simples do seu par mais desperta desejo em você, mesmo estando à distância."
+            )
+            else -> listOf(
+                "Envie um áudio de 15 segundos cumprindo esta rodada com interpretação criativa e personalidade para animar quem está do outro lado.",
+                "Escreva no chat um desafio rápido de imaginação ou adivinhação para o outro participante responder em 10 segundos.",
+                "Faça uma pequena narração ao vivo por voz como se estivessem dividindo o mesmo sofá agora.",
+                "Proponha uma escolha rápida de 'Você Prefere' criada na hora para testar a sintonia à distância."
+            )
+        }
+        return pickFreshRemote(variants)
     }
 
     private fun applyRemoteTranslationIfNeeded(payload: com.example.ui.gameengine.ContentDirectorAI.SelectedCardPayload): com.example.ui.gameengine.ContentDirectorAI.SelectedCardPayload {
         val activeBlueprint = com.example.domain.ExperienceJourneyEngine.activeBlueprint
         val needsRemoteTranslation = activeBlueprint?.sessionContext?.sessionMode == com.example.domain.SessionMode.REMOTE ||
-                activeBlueprint?.relationshipState == com.example.domain.RelationshipState.LongDistance
-        return if (needsRemoteTranslation) {
+                activeBlueprint?.relationshipState == com.example.domain.RelationshipState.LongDistance ||
+                com.example.ui.gameengine.LocalRoomSyncEngine.isOnlineCloudRoom()
+        return if (needsRemoteTranslation && !payload.item.remoteCompatible) {
             payload.copy(cardText = translateChallengeToRemote(payload.cardText))
         } else {
             payload

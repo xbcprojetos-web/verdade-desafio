@@ -71,9 +71,9 @@ object BatchPackRomanticAndSensual {
             ),
             UniversalContentLibrary.createDare(
                 "DARE_0102", 
-                "[PLAYER], faça um elogio sincero e detalhado sobre três qualidades que você mais admira em [TARGET], segurando as duas mãos dele(a).", 
+                "[PLAYER], crie um título de livro que resuma a história de vocês até hoje e explique para [TARGET] por que escolheu esse nome.", 
                 1, 
-                listOf("Elogio", "ToqueSuave", "Declaração")
+                listOf("Romance", "Criatividade", "SemContato")
             ),
             UniversalContentLibrary.createDare(
                 "DARE_0103", 
@@ -117,9 +117,9 @@ object BatchPackRomanticAndSensual {
             ),
             UniversalContentLibrary.createDare(
                 "DARE_0303", 
-                "[PLAYER], coloque a música mais sensual da sua playlist e use apenas a ponta das unhas para fazer arfar as costas e braços de [TARGET] no ritmo do som por 90 segundos.", 
+                "[PLAYER], coloque a música mais sensual da sua playlist e use apenas a ponta das unhas para fazer arrepiar as costas e braços de [TARGET] no ritmo do som por 90 segundos.", 
                 3, 
-                listOf("Música", "ToqueLeve", "Arrepio")
+                listOf("Música", "ToqueLeve", "Arrepio", "Sensual")
             ),
             UniversalContentLibrary.createDare(
                 "DARE_0401", 
@@ -153,7 +153,7 @@ object BatchPackRomanticAndSensual {
                 "DARE_0306", 
                 "[PLAYER], proíba [TARGET] de tocar em você com as mãos por 60 segundos. Durante esse tempo, provoque o corpo dele(a) usando apenas o seu rosto, boca e respiração.", 
                 3, 
-                listOf("LimiteDeTempo", "Provocação", "Autocontrol")
+                listOf("LimiteDeTempo", "Provocação", "Autocontrole", "Sensual")
             ),
             UniversalContentLibrary.createDare(
                 "DARE_0403", 
