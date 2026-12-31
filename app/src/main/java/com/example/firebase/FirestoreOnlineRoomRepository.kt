@@ -157,27 +157,72 @@ class FirestoreOnlineRoomRepository(
         }
     }
 
+    /**
+     * Atomically closes the online room (Action 1C):
+     * - Persists terminal state `ENDED` and resets `countdownSeconds = 0`.
+     * - Revokes all guest UIDs from `memberUids` (`listOf(hostUid)`), immediately terminating
+     *   guest snapshot listeners and blocking any further reads, actions, secrets, or re-joins.
+     * - Idempotent: if the room is already `ENDED` (or already deleted), returns `Result.success(Unit)`.
+     * - Resilient: retries up to 3 times on transient network/availability errors.
+     */
     override suspend fun closeRoom(roomCode: String): Result<Unit> {
-        runCatching { requireUserId() }.getOrElse { return Result.failure(it) }
+        val hostUid = runCatching { requireUserId() }.getOrElse { return Result.failure(it) }
         val path = "$COLLECTION_ROOMS/$roomCode"
-        return try {
-            db.collection(COLLECTION_ROOMS)
-                .document(roomCode)
-                .update(
-                    mapOf(
-                        "roomState" to "ENDED",
-                        "countdownSeconds" to 0,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                )
-                .await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed closing online room $path: ${e.message}")
-            Result.failure(e)
+        val docRef = db.collection(COLLECTION_ROOMS).document(roomCode)
+        val closePayload = mapOf(
+            "roomState" to "ENDED",
+            "countdownSeconds" to 0,
+            "memberUids" to listOf(hostUid),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        var lastError: Exception? = null
+        val retryDelaysMs = longArrayOf(0L, 250L, 600L)
+        for (attempt in retryDelaysMs.indices) {
+            if (retryDelaysMs[attempt] > 0L) {
+                kotlinx.coroutines.delay(retryDelaysMs[attempt])
+            }
+            try {
+                docRef.update(closePayload).await()
+                return Result.success(Unit)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: FirebaseFirestoreException) {
+                lastError = e
+                when (e.code) {
+                    FirebaseFirestoreException.Code.NOT_FOUND -> {
+                        // Room document already removed: treat closure as idempotently completed.
+                        return Result.success(Unit)
+                    }
+                    FirebaseFirestoreException.Code.PERMISSION_DENIED -> {
+                        // Terminal lock rejects repeated updates on an already-ENDED room.
+                        // Verify idempotently via Host's authorized get().
+                        val alreadyEnded = runCatching {
+                            val snap = docRef.get().await()
+                            !snap.exists() || snap.getString("roomState") == "ENDED"
+                        }.getOrDefault(false)
+                        if (alreadyEnded) {
+                            return Result.success(Unit)
+                        }
+                        Log.w(TAG, "Permission denied closing online room $path: ${e.message}")
+                        return Result.failure(e)
+                    }
+                    FirebaseFirestoreException.Code.UNAVAILABLE,
+                    FirebaseFirestoreException.Code.DEADLINE_EXCEEDED,
+                    FirebaseFirestoreException.Code.ABORTED,
+                    FirebaseFirestoreException.Code.RESOURCE_EXHAUSTED -> {
+                        Log.w(TAG, "Transient error closing online room $path (attempt ${attempt + 1}/3): ${e.code}")
+                    }
+                    else -> {
+                        Log.w(TAG, "Failed closing online room $path: ${e.message}")
+                        return Result.failure(e)
+                    }
+                }
+            } catch (e: Exception) {
+                lastError = e
+                Log.w(TAG, "Failed closing online room $path (attempt ${attempt + 1}/3): ${e.message}")
+            }
         }
+        return Result.failure(lastError ?: IllegalStateException("Falha ao encerrar sala online #$roomCode."))
     }
 
     override suspend fun joinRoom(

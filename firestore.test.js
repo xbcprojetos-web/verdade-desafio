@@ -547,3 +547,206 @@ test("User profiles: owner CRUD succeeds and cross-user access is denied", async
     })
   );
 });
+
+// =========================================================================
+// 6. TERMINAL ONLINE ROOM CLOSURE & POST-CLOSURE ACCESS REVOCATION
+// =========================================================================
+
+test("Terminal closure (Action 1C): Host MUST revoke all guest memberUids on ENDED; guests lose get, list, actions, secrets, and rejoin", async () => {
+  await seedRoom(ROOM_PIN, {
+    roomState: "GAME_IN_PROGRESS",
+    memberUids: [HOST_UID, GUEST_BOB_UID, GUEST_CAROL_UID],
+  });
+
+  // Seed a secret card for Bob while room is active
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const ts = pastTimestamp(3000);
+    await ctx
+      .firestore()
+      .collection("online_rooms")
+      .doc(ROOM_PIN)
+      .collection("secrets")
+      .doc(GUEST_BOB_UID)
+      .set({
+        targetUid: GUEST_BOB_UID,
+        hostUid: HOST_UID,
+        roomCode: ROOM_PIN,
+        cardId: "sec_1",
+        targetPlayerId: "CLOUD_guestuidbob",
+        targetPlayerName: "Bob",
+        senderName: "Alice",
+        title: "Missão Secreta",
+        challengeText: "Faça todos rirem sem dizer a palavra sim.",
+        secretType: "SECRET_MISSION",
+        completed: false,
+        revealed: false,
+        createdAt: ts,
+        updatedAt: ts,
+      });
+  });
+
+  const hostDb = testEnv.authenticatedContext(HOST_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(GUEST_BOB_UID).firestore();
+  const carolDb = testEnv.authenticatedContext(GUEST_CAROL_UID).firestore();
+  const eveDb = testEnv.authenticatedContext(OUTSIDER_EVE_UID).firestore();
+
+  const hostRoomRef = hostDb.collection("online_rooms").doc(ROOM_PIN);
+  const bobRoomRef = bobDb.collection("online_rooms").doc(ROOM_PIN);
+  const carolRoomRef = carolDb.collection("online_rooms").doc(ROOM_PIN);
+  const eveRoomRef = eveDb.collection("online_rooms").doc(ROOM_PIN);
+
+  // Sanity: while active, Bob can read room and own secret
+  await assertSucceeds(bobRoomRef.get());
+  await assertSucceeds(bobRoomRef.collection("secrets").doc(GUEST_BOB_UID).get());
+
+  // Host CANNOT close room while leaving guests inside memberUids (Action 1A & 1C both block this)
+  await assertFails(
+    hostRoomRef.update({
+      roomState: "ENDED",
+      countdownSeconds: 0,
+      updatedAt: pastTimestamp(1000),
+    })
+  );
+
+  // Host CANNOT close room with non-zero countdown
+  await assertFails(
+    hostRoomRef.update({
+      roomState: "ENDED",
+      countdownSeconds: 3,
+      memberUids: [HOST_UID],
+      updatedAt: pastTimestamp(1000),
+    })
+  );
+
+  // Action 1C: Host atomic terminal closure succeeds and revokes all guests
+  await assertSucceeds(
+    hostRoomRef.update({
+      roomState: "ENDED",
+      countdownSeconds: 0,
+      memberUids: [HOST_UID],
+      updatedAt: pastTimestamp(800),
+    })
+  );
+
+  const closedSnap = await assertSucceeds(hostRoomRef.get());
+  assert.equal(closedSnap.data().roomState, "ENDED");
+  assert.deepEqual(closedSnap.data().memberUids, [HOST_UID]);
+
+  // Former guests IMMEDIATELY lose get, list, action create, rejoin, and secret access
+  await assertFails(bobRoomRef.get());
+  await assertFails(carolRoomRef.get());
+
+  const bobList = await assertSucceeds(
+    bobDb.collection("online_rooms").where("memberUids", "array-contains", GUEST_BOB_UID).get()
+  );
+  assert.equal(bobList.size, 0);
+
+  await assertFails(
+    bobRoomRef
+      .collection("actions")
+      .doc("act_after_close")
+      .set(buildValidRoomActionPayload(GUEST_BOB_UID, { actionType: "SEND_REACTION", payloadJson: '{"emoji":"🔥"}' }))
+  );
+  await assertFails(
+    carolRoomRef
+      .collection("actions")
+      .doc("act_carol_after_close")
+      .set(buildValidRoomActionPayload(GUEST_CAROL_UID, { actionType: "TURN_ACTION", payloadJson: '{"action":"SELECT_TRUTH"}' }))
+  );
+
+  // Former guests and new outsiders CANNOT rejoin the closed room
+  await assertFails(
+    bobRoomRef.update({
+      memberUids: [HOST_UID, GUEST_BOB_UID],
+      updatedAt: pastTimestamp(400),
+    })
+  );
+  await assertFails(
+    eveRoomRef.update({
+      memberUids: [HOST_UID, OUTSIDER_EVE_UID],
+      updatedAt: pastTimestamp(400),
+    })
+  );
+
+  // Former guest loses read and update access to room secrets after closure
+  await assertFails(bobRoomRef.collection("secrets").doc(GUEST_BOB_UID).get());
+  await assertFails(
+    bobRoomRef.collection("secrets").doc(GUEST_BOB_UID).update({
+      completed: true,
+      updatedAt: pastTimestamp(300),
+    })
+  );
+
+  // Terminal lock: even Host cannot re-open or mutate an ENDED room
+  await assertFails(
+    hostRoomRef.update({
+      roomState: "LOBBY_WAITING",
+      updatedAt: pastTimestamp(200),
+    })
+  );
+  await assertFails(
+    hostRoomRef.update({
+      roomState: "ENDED",
+      countdownSeconds: 0,
+      memberUids: [HOST_UID],
+      updatedAt: pastTimestamp(100),
+    })
+  );
+});
+
+test("Concurrency on Emulator: Host terminal closure racing with guest join/action converges to ENDED with all guests revoked", async () => {
+  await seedRoom(ROOM_PIN, {
+    roomState: "LOBBY_WAITING",
+    memberUids: [HOST_UID, GUEST_BOB_UID],
+  });
+
+  const hostDb = testEnv.authenticatedContext(HOST_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(GUEST_BOB_UID).firestore();
+  const carolDb = testEnv.authenticatedContext(GUEST_CAROL_UID).firestore();
+
+  const hostRoomRef = hostDb.collection("online_rooms").doc(ROOM_PIN);
+  const bobRoomRef = bobDb.collection("online_rooms").doc(ROOM_PIN);
+  const carolRoomRef = carolDb.collection("online_rooms").doc(ROOM_PIN);
+
+  // Race: Host closes room atomically while Carol attempts to join and Bob attempts an action
+  const [closeOutcome] = await Promise.allSettled([
+    hostRoomRef.update({
+      roomState: "ENDED",
+      countdownSeconds: 0,
+      memberUids: [HOST_UID],
+      updatedAt: pastTimestamp(500),
+    }),
+    carolRoomRef.update({
+      memberUids: [HOST_UID, GUEST_BOB_UID, GUEST_CAROL_UID],
+      updatedAt: pastTimestamp(500),
+    }),
+    bobRoomRef
+      .collection("actions")
+      .doc("act_race_bob")
+      .set(buildValidRoomActionPayload(GUEST_BOB_UID, { actionType: "TOGGLE_READY", payloadJson: "{}" })),
+  ]);
+
+  assert.equal(closeOutcome.status, "fulfilled");
+
+  // Regardless of interleaving, final persisted state MUST be ENDED with ONLY HOST_UID in memberUids
+  const finalSnap = await assertSucceeds(hostRoomRef.get());
+  assert.equal(finalSnap.data().roomState, "ENDED");
+  assert.deepEqual(finalSnap.data().memberUids, [HOST_UID]);
+
+  // Neither Bob nor Carol has any read or action access after the race
+  await assertFails(bobRoomRef.get());
+  await assertFails(carolRoomRef.get());
+  await assertFails(
+    bobRoomRef
+      .collection("actions")
+      .doc("act_bob_post_race")
+      .set(buildValidRoomActionPayload(GUEST_BOB_UID, { actionType: "SEND_REACTION", payloadJson: "{}" }))
+  );
+  await assertFails(
+    carolRoomRef
+      .collection("actions")
+      .doc("act_carol_post_race")
+      .set(buildValidRoomActionPayload(GUEST_CAROL_UID, { actionType: "JOIN_ROOM", payloadJson: "{}" }))
+  );
+});
+

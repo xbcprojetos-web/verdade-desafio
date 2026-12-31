@@ -447,7 +447,7 @@ fun ProfileScreen(
                                 context = context,
                                 onBeforeSignOut = {
                                     if (LocalRoomSyncEngine.currentRoom.value != null) {
-                                        LocalRoomSyncEngine.leaveRoom()
+                                        LocalRoomSyncEngine.leaveRoomAndAwaitOnlineTeardown()
                                     }
                                 }
                             )
@@ -1128,7 +1128,7 @@ fun ProfileScreen(
                         context = context,
                         onBeforeAuthDelete = {
                             if (LocalRoomSyncEngine.currentRoom.value != null) {
-                                LocalRoomSyncEngine.leaveRoom()
+                                LocalRoomSyncEngine.leaveRoomAndAwaitOnlineTeardown()
                             }
                         },
                         onAfterSuccess = {

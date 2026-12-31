@@ -508,7 +508,7 @@ fun GameLobbyScreen(
                                             lobbyCoroutineScope.launch {
                                                 signOutGoogleAccount(context) {
                                                     if (LocalRoomSyncEngine.isOnlineCloudRoom()) {
-                                                        LocalRoomSyncEngine.leaveRoom()
+                                                        LocalRoomSyncEngine.leaveRoomAndAwaitOnlineTeardown()
                                                     }
                                                 }
                                             }

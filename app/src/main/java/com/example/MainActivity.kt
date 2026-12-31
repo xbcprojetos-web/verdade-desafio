@@ -395,6 +395,9 @@ class MainActivity : ComponentActivity() {
                                             recoveredPendingClosure = resolvedTerminal
                                             vm.recordCompletedMatchSummary(resolvedTerminal.summary)
                                             com.example.ui.gameengine.SessionConstitution.activeSession = null
+                                            if (com.example.ui.gameengine.LocalRoomSyncEngine.isOnlineCloudRoom()) {
+                                                com.example.ui.gameengine.LocalRoomSyncEngine.leaveRoom()
+                                            }
                                             isGameplayActive = false
                                             vm.navigateTo("SUMMARY")
                                         }
@@ -436,6 +439,9 @@ class MainActivity : ComponentActivity() {
                                                         // 6. Entrega o resumo consolidado
                                                         vm.recordCompletedMatchSummary(completeResult.record.summary)
                                                         com.example.ui.gameengine.SessionConstitution.activeSession = null
+                                                        if (com.example.ui.gameengine.LocalRoomSyncEngine.isOnlineCloudRoom()) {
+                                                            com.example.ui.gameengine.LocalRoomSyncEngine.leaveRoom()
+                                                        }
                                                         isGameplayActive = false
                                                         vm.navigateTo("SUMMARY")
                                                     }
@@ -524,7 +530,12 @@ class MainActivity : ComponentActivity() {
                                             onAddXpDurable = { amount -> vm.addXpDurable(amount) },
                                             onAddXpForEventDurable = { eventId, amount -> vm.addXpForEventDurable(eventId, amount) },
                                             onCheckXpEventApplied = { eventId -> vm.isXpEventApplied(eventId) },
-                                            onNavigateHome = { vm.navigateTo("HOME") }
+                                            onNavigateHome = {
+                                                if (com.example.ui.gameengine.LocalRoomSyncEngine.isOnlineCloudRoom()) {
+                                                    com.example.ui.gameengine.LocalRoomSyncEngine.leaveRoom()
+                                                }
+                                                vm.navigateTo("HOME")
+                                            }
                                         )
                                     }
                                 }
@@ -587,6 +598,9 @@ class MainActivity : ComponentActivity() {
                                         ) {
                                             com.example.domain.SessionPersistence.clearActiveGameSession(this@MainActivity)
                                             com.example.ui.gameengine.SessionConstitution.activeSession = null
+                                        }
+                                        if (com.example.ui.gameengine.LocalRoomSyncEngine.isOnlineCloudRoom()) {
+                                            com.example.ui.gameengine.LocalRoomSyncEngine.leaveRoom()
                                         }
                                         vm.navigateTo("HOME")
                                     }
@@ -651,6 +665,9 @@ class MainActivity : ComponentActivity() {
                                     onBackToHome = {
                                         com.example.domain.SessionPersistence.acknowledgeTerminalSummary(this@MainActivity)
                                         recoveredPendingClosure = null
+                                        if (com.example.ui.gameengine.LocalRoomSyncEngine.isOnlineCloudRoom()) {
+                                            com.example.ui.gameengine.LocalRoomSyncEngine.leaveRoom()
+                                        }
                                         vm.navigateTo("HOME")
                                     }
                                 )
@@ -683,6 +700,9 @@ class MainActivity : ComponentActivity() {
                                                 if (activeSession.lifecycleState == com.example.ui.gameengine.MatchLifecycleState.ACTIVE) {
                                                     com.example.domain.SessionPersistence.saveActiveGameSessionDurable(this@MainActivity, activeSession)
                                                 }
+                                            }
+                                            if (com.example.ui.gameengine.LocalRoomSyncEngine.isOnlineCloudRoom()) {
+                                                com.example.ui.gameengine.LocalRoomSyncEngine.leaveRoom()
                                             }
                                             showExitConfirmationDialog = false
                                             isGameplayActive = false

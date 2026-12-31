@@ -6,28 +6,38 @@ import com.example.ui.gameengine.ConnectedDevice
 import com.example.ui.gameengine.LocalRoomSession
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Coordinates real-time Firestore transport for Online Multiplayer rooms while keeping
  * all authoritative game rules inside LocalRoomSyncEngine.
  *
- * Concurrency & Security Invariants (Sprint A):
+ * Concurrency, Security & Terminal Closure Invariants:
  * - Room creation never performs unauthorized `get()` PIN probes; codes are 6-digit random PINs
  *   validated atomically by Firestore `create` rules with collision retry.
  * - Host session publications NEVER write `memberUids`, eliminating stale-snapshot overwrites of
  *   concurrent guest `arrayUnion` joins.
  * - Explicit participant removals (kick / leave cleanup) use atomic `FieldValue.arrayRemove(uid)`
  *   serialized through `membershipMutex` without touching any other participant's UID.
+ * - Terminal room closure (`teardownOnLeave` / `teardownOnLeaveAndAwait`) advances `sessionGeneration`,
+ *   cancels listeners immediately, serializes `closeRoom` after any in-flight `publishMutex` /
+ *   `membershipMutex` work, and supports awaiting Firestore persistence before sign-out.
+ * - Guest action failures with `PERMISSION_DENIED` / `NOT_FOUND` immediately trigger local guest
+ *   termination on the active session generation so closed rooms cannot accept stale actions.
  */
 object OnlineRoomTransportController {
 
@@ -37,6 +47,7 @@ object OnlineRoomTransportController {
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val publishMutex = Mutex()
     private val membershipMutex = Mutex()
+    private val sessionGeneration = AtomicLong(0L)
 
     private val trivialCodes = setOf(
         "000000", "111111", "222222", "333333", "444444",
@@ -70,6 +81,18 @@ object OnlineRoomTransportController {
     @Volatile
     private var pendingSessionToPublish: LocalRoomSession? = null
 
+    @Volatile
+    private var pendingSessionGeneration: Long = 0L
+
+    @Volatile
+    private var activeGuestOnRoomEnded: ((String) -> Unit)? = null
+
+    @Volatile
+    private var activeGuestEndedNotified: AtomicBoolean? = null
+
+    @Volatile
+    private var lastTeardownJob: Job? = null
+
     private val deviceIdToUid = ConcurrentHashMap<String, String>()
     private val uidToDeviceId = ConcurrentHashMap<String, String>()
     private val processedActionIds = ConcurrentHashMap.newKeySet<String>()
@@ -91,6 +114,8 @@ object OnlineRoomTransportController {
 
     private fun resolveUid(): String? =
         testUidOverride ?: runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
+
+    internal fun currentAuthenticatedUid(): String? = resolveUid()
 
     private fun resolveBackend(context: Context): OnlineRoomBackend? {
         testBackendOverride?.let { return it }
@@ -132,6 +157,7 @@ object OnlineRoomTransportController {
         }
 
         stopTransportOnly()
+        val generation = sessionGeneration.incrementAndGet()
         backend = resolvedBackend
         activeRoomCode = session.roomCode
         activeHostUid = hostUid
@@ -142,9 +168,11 @@ object OnlineRoomTransportController {
 
         listenerJob = scope.launch {
             resolvedBackend.observeHostActions(session.roomCode, hostUid).collect { actions ->
+                if (sessionGeneration.get() != generation) return@collect
                 actions
                     .sortedBy { it.createdAt?.toDate()?.time ?: 0L }
                     .forEach { action ->
+                        if (sessionGeneration.get() != generation) return@forEach
                         if (action.actionId.isNotBlank() && processedActionIds.add(action.actionId)) {
                             runCatching { onIncomingAction(action) }
                                 .onFailure { Log.e(TAG, "Error handling online action ${action.actionType}", it) }
@@ -191,21 +219,38 @@ object OnlineRoomTransportController {
             return joinResult
         }
         val initialDoc = joinResult.getOrThrow()
+        if (initialDoc.roomState == "ENDED" || uid !in initialDoc.memberUids) {
+            return Result.failure(IllegalStateException("Esta sala online já foi encerrada."))
+        }
 
         stopTransportOnly()
+        val generation = sessionGeneration.incrementAndGet()
+        val endedNotified = AtomicBoolean(false)
         backend = resolvedBackend
         activeRoomCode = roomCode
         activeHostUid = initialDoc.hostUid
         activeRoomInstanceId = initialDoc.roomInstanceId
         isHostSession = false
+        activeGuestOnRoomEnded = onRoomEnded
+        activeGuestEndedNotified = endedNotified
         deviceIdToUid[guestDevice.id] = uid
         uidToDeviceId[uid] = guestDevice.id
 
         listenerJob = scope.launch {
             resolvedBackend.observeRoom(roomCode).collectLatest { doc ->
-                if (doc == null || doc.roomState == "ENDED") {
-                    onRoomEnded("Sala online encerrada pelo anfitrião.")
-                } else {
+                if (sessionGeneration.get() != generation) return@collectLatest
+                if (doc == null || doc.roomState == "ENDED" || uid !in doc.memberUids) {
+                    notifyGuestRoomEndedOnce(
+                        generation = generation,
+                        endedNotified = endedNotified,
+                        callback = onRoomEnded,
+                        reason = if (doc != null && doc.roomState != "ENDED" && uid !in doc.memberUids) {
+                            "Você foi removido da sala pelo anfitrião."
+                        } else {
+                            "Sala online encerrada pelo anfitrião."
+                        }
+                    )
+                } else if (!endedNotified.get()) {
                     onRoomUpdated(doc)
                 }
             }
@@ -221,6 +266,20 @@ object OnlineRoomTransportController {
         }
 
         return Result.success(initialDoc)
+    }
+
+    private fun notifyGuestRoomEndedOnce(
+        generation: Long,
+        endedNotified: AtomicBoolean,
+        callback: (String) -> Unit,
+        reason: String
+    ) {
+        if (sessionGeneration.get() != generation) return
+        if (endedNotified.compareAndSet(false, true)) {
+            stopTransportOnly()
+            runCatching { callback(reason) }
+                .onFailure { Log.e(TAG, "Error handling guest room termination", it) }
+        }
     }
 
     fun registerGuestUid(deviceId: String, uid: String) {
@@ -248,10 +307,12 @@ object OnlineRoomTransportController {
         val activeBackend = backend ?: return
         val roomCode = activeRoomCode ?: return
         val hostUid = activeHostUid ?: return
+        val generation = sessionGeneration.get()
         if (removedUid.isNullOrBlank() || removedUid == hostUid) return
 
         scope.launch {
             membershipMutex.withLock {
+                if (sessionGeneration.get() != generation) return@withLock
                 activeBackend.removeMemberUid(roomCode, removedUid)
             }
         }
@@ -263,9 +324,11 @@ object OnlineRoomTransportController {
         val activeBackend = backend ?: return Result.success(Unit)
         val roomCode = activeRoomCode ?: return Result.success(Unit)
         val hostUid = activeHostUid ?: return Result.success(Unit)
+        val generation = sessionGeneration.get()
         if (removedUid.isNullOrBlank() || removedUid == hostUid) return Result.success(Unit)
 
         return membershipMutex.withLock {
+            if (sessionGeneration.get() != generation) return@withLock Result.success(Unit)
             activeBackend.removeMemberUid(roomCode, removedUid)
         }
     }
@@ -280,10 +343,12 @@ object OnlineRoomTransportController {
         if (!isHostSession) return
         val activeBackend = backend ?: return
         if (activeRoomCode != session.roomCode) return
+        val generation = sessionGeneration.get()
 
         pendingSessionToPublish = session
+        pendingSessionGeneration = generation
         scope.launch {
-            publishLatestPendingSession(activeBackend)
+            publishLatestPendingSession(activeBackend, generation)
         }
     }
 
@@ -291,16 +356,25 @@ object OnlineRoomTransportController {
         if (!isHostSession) return Result.success(Unit)
         val activeBackend = backend ?: return Result.success(Unit)
         if (activeRoomCode != session.roomCode) return Result.success(Unit)
+        val generation = sessionGeneration.get()
 
         pendingSessionToPublish = session
-        return publishLatestPendingSession(activeBackend)
+        pendingSessionGeneration = generation
+        return publishLatestPendingSession(activeBackend, generation)
     }
 
-    private suspend fun publishLatestPendingSession(activeBackend: OnlineRoomBackend): Result<Unit> {
+    private suspend fun publishLatestPendingSession(
+        activeBackend: OnlineRoomBackend,
+        expectedGeneration: Long
+    ): Result<Unit> {
         return publishMutex.withLock {
+            if (sessionGeneration.get() != expectedGeneration) {
+                return@withLock Result.success(Unit)
+            }
             val latest = pendingSessionToPublish ?: return@withLock Result.success(Unit)
+            val latestGen = pendingSessionGeneration
             pendingSessionToPublish = null
-            if (!isHostSession || activeRoomCode != latest.roomCode) {
+            if (!isHostSession || latestGen != expectedGeneration || activeRoomCode != latest.roomCode) {
                 return@withLock Result.success(Unit)
             }
             activeBackend.publishRoomState(latest)
@@ -317,9 +391,12 @@ object OnlineRoomTransportController {
         val roomCode = activeRoomCode ?: return false
         val hostUid = activeHostUid ?: return false
         val roomInstanceId = activeRoomInstanceId ?: return false
+        val generation = sessionGeneration.get()
+        val endedCallback = activeGuestOnRoomEnded
+        val endedNotified = activeGuestEndedNotified
 
         scope.launch {
-            activeBackend.sendGuestAction(
+            val result = activeBackend.sendGuestAction(
                 roomCode = roomCode,
                 hostUid = hostUid,
                 roomInstanceId = roomInstanceId,
@@ -327,10 +404,27 @@ object OnlineRoomTransportController {
                 actionType = actionType,
                 payloadJson = payloadJson
             )
+            if (result.isFailure && endedCallback != null && endedNotified != null) {
+                val fsErr = result.exceptionOrNull() as? FirebaseFirestoreException
+                if (fsErr?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED ||
+                    fsErr?.code == FirebaseFirestoreException.Code.NOT_FOUND
+                ) {
+                    notifyGuestRoomEndedOnce(
+                        generation = generation,
+                        endedNotified = endedNotified,
+                        callback = endedCallback,
+                        reason = "Sala online encerrada pelo anfitrião."
+                    )
+                }
+            }
         }
         return true
     }
 
+    /**
+     * Initiates terminal closure / guest departure without blocking the UI thread.
+     * Serializes remote Firestore closure after any in-flight publish/membership operations.
+     */
     fun teardownOnLeave(wasHost: Boolean, senderDeviceId: String) {
         val activeBackend = backend
         val roomCode = activeRoomCode
@@ -340,7 +434,56 @@ object OnlineRoomTransportController {
         stopTransportOnly()
 
         if (activeBackend != null && !roomCode.isNullOrBlank()) {
-            scope.launch {
+            lastTeardownJob = scope.launch {
+                executeSerializedRemoteTeardown(
+                    activeBackend = activeBackend,
+                    wasHost = wasHost,
+                    roomCode = roomCode,
+                    hostUid = hostUid,
+                    roomInstanceId = roomInstanceId,
+                    senderDeviceId = senderDeviceId
+                )
+            }
+        }
+    }
+
+    /**
+     * Suspends until the remote Firestore closure / guest departure completes under NonCancellable.
+     * Used before Google Sign-Out, account deletion, and deterministic verification tests.
+     */
+    suspend fun teardownOnLeaveAndAwait(wasHost: Boolean, senderDeviceId: String): Result<Unit> {
+        val activeBackend = backend
+        val roomCode = activeRoomCode
+        val hostUid = activeHostUid
+        val roomInstanceId = activeRoomInstanceId
+
+        stopTransportOnly()
+
+        if (activeBackend == null || roomCode.isNullOrBlank()) {
+            return Result.success(Unit)
+        }
+        return withContext(NonCancellable) {
+            executeSerializedRemoteTeardown(
+                activeBackend = activeBackend,
+                wasHost = wasHost,
+                roomCode = roomCode,
+                hostUid = hostUid,
+                roomInstanceId = roomInstanceId,
+                senderDeviceId = senderDeviceId
+            )
+        }
+    }
+
+    private suspend fun executeSerializedRemoteTeardown(
+        activeBackend: OnlineRoomBackend,
+        wasHost: Boolean,
+        roomCode: String,
+        hostUid: String?,
+        roomInstanceId: String?,
+        senderDeviceId: String
+    ): Result<Unit> {
+        return publishMutex.withLock {
+            membershipMutex.withLock {
                 if (wasHost) {
                     activeBackend.closeRoom(roomCode)
                 } else if (!hostUid.isNullOrBlank() && !roomInstanceId.isNullOrBlank()) {
@@ -350,23 +493,35 @@ object OnlineRoomTransportController {
                         roomInstanceId = roomInstanceId,
                         senderDeviceId = senderDeviceId
                     )
+                } else {
+                    Result.success(Unit)
                 }
             }
         }
     }
 
     fun stopTransportOnly() {
+        sessionGeneration.incrementAndGet()
         listenerJob?.cancel()
         listenerJob = null
         pendingSessionToPublish = null
+        pendingSessionGeneration = 0L
         activeRoomCode = null
         activeHostUid = null
         activeRoomInstanceId = null
         isHostSession = false
+        activeGuestOnRoomEnded = null
+        activeGuestEndedNotified = null
         deviceIdToUid.clear()
         uidToDeviceId.clear()
         processedActionIds.clear()
     }
+
+    internal suspend fun awaitPendingTeardownForTests() {
+        lastTeardownJob?.join()
+    }
+
+    internal fun isListenerActiveForTests(): Boolean = listenerJob?.isActive == true
 
     internal fun installTestBackendForTests(
         testBackend: OnlineRoomBackend,
@@ -380,6 +535,8 @@ object OnlineRoomTransportController {
 
     internal fun resetForTests() {
         stopTransportOnly()
+        lastTeardownJob?.cancel()
+        lastTeardownJob = null
         testBackendOverride = null
         testUidOverride = null
         backend = null

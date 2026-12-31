@@ -128,6 +128,8 @@ object LocalRoomSyncEngine {
     @Volatile
     private var hasSeenSelfInOnlineRoom: Boolean = false
 
+    private val onlineGuestSessionGeneration = AtomicLong(0L)
+
     fun isOnlineCloudRoom(): Boolean =
         _transportMode.value == RoomTransportMode.CLOUD_FIREBASE && _currentRoom.value != null
 
@@ -385,7 +387,7 @@ object LocalRoomSyncEngine {
         hostAvatar: String = ""
     ): Result<LocalRoomSession> {
         if (_currentRoom.value != null) {
-            leaveRoom()
+            leaveRoomAndAwaitOnlineTeardown()
         }
 
         val codeResult = OnlineRoomTransportController.allocateAvailableRoomCode(context)
@@ -511,7 +513,7 @@ object LocalRoomSyncEngine {
             return Result.failure(IllegalArgumentException(msg))
         }
 
-        val uid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
+        val uid = OnlineRoomTransportController.currentAuthenticatedUid()
         if (uid.isNullOrBlank()) {
             val msg = "Entre com sua conta Google para participar de salas online."
             connectionStatusMessage = msg
@@ -519,7 +521,7 @@ object LocalRoomSyncEngine {
         }
 
         if (_currentRoom.value != null) {
-            leaveRoom()
+            leaveRoomAndAwaitOnlineTeardown()
         }
 
         val guestDeviceId = OnlineRoomTransportController.canonicalCloudDeviceId(uid)
@@ -535,30 +537,49 @@ object LocalRoomSyncEngine {
             connectionStatus = ParticipantConnectionStatus.CONNECTED
         )
 
+        val joinGeneration = onlineGuestSessionGeneration.incrementAndGet()
+        val terminatedDuringJoin = java.util.concurrent.atomic.AtomicBoolean(false)
         hasSeenSelfInOnlineRoom = false
         val joinResult = OnlineRoomTransportController.joinGuestOnlineRoom(
             context = context,
             roomCode = cleanPin,
             guestDevice = guestDevice,
             onRoomUpdated = { doc ->
-                val synced = OnlineRoomSerializer.toLocalRoomSession(doc)
-                val isSelfPresent = synced.devices.any { it.id == guestDeviceId }
-                if (isSelfPresent) {
-                    hasSeenSelfInOnlineRoom = true
-                }
-                if (hasSeenSelfInOnlineRoom && (!isSelfPresent || uid !in doc.memberUids)) {
-                    handleGuestRoomTerminated("Você foi removido da sala pelo anfitrião.")
-                } else {
-                    val effectiveSession = if (!isSelfPresent && !hasSeenSelfInOnlineRoom) {
-                        synced.copy(devices = synced.devices + guestDevice)
-                    } else {
-                        synced
+                synchronized(lifecycleLock) {
+                    if (onlineGuestSessionGeneration.get() != joinGeneration || terminatedDuringJoin.get()) {
+                        return@synchronized
                     }
-                    handleGuestSyncedSession(effectiveSession)
+                    if (doc.roomState == "ENDED" || doc.roomCode in closedRoomCodes) {
+                        terminatedDuringJoin.set(true)
+                        handleGuestRoomTerminated("Sala online encerrada pelo anfitrião.")
+                        return@synchronized
+                    }
+                    val synced = OnlineRoomSerializer.toLocalRoomSession(doc)
+                    val isSelfPresent = synced.devices.any { it.id == guestDeviceId }
+                    if (isSelfPresent) {
+                        hasSeenSelfInOnlineRoom = true
+                    }
+                    if (uid !in doc.memberUids || (hasSeenSelfInOnlineRoom && !isSelfPresent)) {
+                        terminatedDuringJoin.set(true)
+                        handleGuestRoomTerminated("Você foi removido da sala pelo anfitrião.")
+                    } else {
+                        val effectiveSession = if (!isSelfPresent && !hasSeenSelfInOnlineRoom) {
+                            synced.copy(devices = synced.devices + guestDevice)
+                        } else {
+                            synced
+                        }
+                        handleGuestSyncedSession(effectiveSession)
+                    }
                 }
             },
             onRoomEnded = { reason ->
-                handleGuestRoomTerminated(reason)
+                synchronized(lifecycleLock) {
+                    terminatedDuringJoin.set(true)
+                    if (onlineGuestSessionGeneration.get() == joinGeneration) {
+                        closedRoomCodes.add(cleanPin)
+                        handleGuestRoomTerminated(reason)
+                    }
+                }
             }
         )
 
@@ -578,6 +599,18 @@ object LocalRoomSyncEngine {
         }
 
         synchronized(lifecycleLock) {
+            // Guard against closure arriving between joinRoom() completion and local session publication.
+            if (terminatedDuringJoin.get() ||
+                onlineGuestSessionGeneration.get() != joinGeneration ||
+                initialDoc.roomState == "ENDED" ||
+                uid !in initialDoc.memberUids
+            ) {
+                closedRoomCodes.add(cleanPin)
+                OnlineRoomTransportController.stopTransportOnly()
+                val msg = "Esta sala online já foi encerrada."
+                connectionStatusMessage = msg
+                return Result.failure(IllegalStateException(msg))
+            }
             closedRoomCodes.remove(cleanPin)
             activeGuestDeviceId = guestDeviceId
             cloudRelayEnabledForCurrentRoom = false
@@ -903,18 +936,22 @@ object LocalRoomSyncEngine {
     }
 
     private fun handleGuestRoomTerminated(reason: String) {
-        val current = _currentRoom.value
-        if (current != null) {
-            closedRoomCodes.add(current.roomCode)
-            activeRoomsRegistry.remove(current.roomCode)
+        synchronized(lifecycleLock) {
+            onlineGuestSessionGeneration.incrementAndGet()
+            val current = _currentRoom.value
+            if (current != null) {
+                closedRoomCodes.add(current.roomCode)
+                activeRoomsRegistry.remove(current.roomCode)
+            }
+            connectionStatusMessage = reason
+            activeGuestDeviceId = null
+            hasSeenSelfInOnlineRoom = false
+            _transportMode.value = RoomTransportMode.LOCAL_LAN
+            _currentRoom.value = null
+            _recentReactions.clear()
+            _recentReactionsFlow.value = emptyList()
+            _remoteTurnCommand.value = null
         }
-        connectionStatusMessage = reason
-        activeGuestDeviceId = null
-        hasSeenSelfInOnlineRoom = false
-        _transportMode.value = RoomTransportMode.LOCAL_LAN
-        _currentRoom.value = null
-        _recentReactions.clear()
-        _recentReactionsFlow.value = emptyList()
         runCatching { LocalNetworkEngine.disconnectGuest() }
         runCatching { OnlineRoomTransportController.stopTransportOnly() }
     }
@@ -2187,12 +2224,37 @@ object LocalRoomSyncEngine {
      * - Stops TCP HostServer, HTTP WebGuestHttpServer, TCP GuestClient, and CloudRoomRelayEngine.
      * - Marks room code as closed to block reconnect attempts.
      */
+    /**
+     * Suspends until the remote Online Firebase room closure/departure completes before returning.
+     * Essential before Google Sign-Out or account deletion so Firestore rules see an authenticated caller.
+     */
+    suspend fun leaveRoomAndAwaitOnlineTeardown(): Result<Unit> {
+        val wasHost: Boolean
+        val wasCloud: Boolean
+        val leavingDeviceId: String
+        synchronized(lifecycleLock) {
+            onlineGuestSessionGeneration.incrementAndGet()
+            val closingRoom = _currentRoom.value
+            wasHost = closingRoom != null && closingRoom.hostDeviceId == myDeviceId && activeGuestDeviceId == null
+            wasCloud = _transportMode.value == RoomTransportMode.CLOUD_FIREBASE
+            leavingDeviceId = getMyDeviceId()
+        }
+        val remoteResult = if (wasCloud) {
+            OnlineRoomTransportController.teardownOnLeaveAndAwait(wasHost, leavingDeviceId)
+        } else {
+            Result.success(Unit)
+        }
+        leaveRoom()
+        return remoteResult
+    }
+
     fun leaveRoom() {
         val closingRoom: LocalRoomSession?
         val wasHost: Boolean
         val wasCloud: Boolean
         val leavingDeviceId: String
         synchronized(lifecycleLock) {
+            onlineGuestSessionGeneration.incrementAndGet()
             isShuttingDownRoom = true
             countdownJob?.cancel()
             countdownJob = null
