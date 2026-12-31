@@ -65,6 +65,7 @@ object OnlineRoomTransportController {
     private var testUidOverride: String? = null
 
     private var listenerJob: Job? = null
+    private var consentListenerJob: Job? = null
 
     @Volatile
     private var activeRoomCode: String? = null
@@ -96,9 +97,10 @@ object OnlineRoomTransportController {
     private val deviceIdToUid = ConcurrentHashMap<String, String>()
     private val uidToDeviceId = ConcurrentHashMap<String, String>()
     private val processedActionIds = ConcurrentHashMap.newKeySet<String>()
+    private val processedConsentRevisionByUid = ConcurrentHashMap<String, Long>()
 
     fun canonicalCloudDeviceId(uid: String): String {
-        val clean = uid.replace(Regex("[^A-Za-z0-9]"), "").take(12)
+        val clean = uid.replace(Regex("[^A-Za-z0-9]"), "").take(48)
         return "CLOUD_${clean.ifBlank { "GUEST" }}"
     }
 
@@ -143,7 +145,8 @@ object OnlineRoomTransportController {
         context: Context,
         session: LocalRoomSession,
         hostProfile: ConnectedDevice,
-        onIncomingAction: (RoomActionDoc) -> Unit
+        onIncomingAction: (RoomActionDoc) -> Unit,
+        onMemberConsentUpdated: (MemberConsentDoc) -> Boolean = { false }
     ): Result<Unit> {
         val resolvedBackend = resolveBackend(context)
             ?: return Result.failure(IllegalStateException("Firebase indisponível neste dispositivo."))
@@ -184,6 +187,35 @@ object OnlineRoomTransportController {
             }
         }
 
+        consentListenerJob = scope.launch {
+            resolvedBackend.observeRoomMemberConsents(session.roomCode, hostUid).collect { consents ->
+                if (sessionGeneration.get() != generation) return@collect
+                consents.forEach { doc ->
+                    if (sessionGeneration.get() != generation) return@forEach
+                    if (doc.memberUid.isBlank() || doc.memberUid == hostUid) return@forEach
+                    if (doc.roomCode != session.roomCode || doc.roomInstanceId != session.roomInstanceId) return@forEach
+                    val alreadyProcessedRev = processedConsentRevisionByUid[doc.memberUid] ?: 0L
+                    if (doc.revision > alreadyProcessedRev || doc.confirmedRevision < doc.revision) {
+                        val applied = runCatching { onMemberConsentUpdated(doc) }
+                            .onFailure { Log.e(TAG, "Error handling member consent for ${doc.memberUid}", it) }
+                            .getOrDefault(false)
+                        if (applied) {
+                            processedConsentRevisionByUid[doc.memberUid] = doc.revision
+                            scope.launch {
+                                if (sessionGeneration.get() == generation) {
+                                    resolvedBackend.confirmMemberDigitalConsent(
+                                        roomCode = session.roomCode,
+                                        memberUid = doc.memberUid,
+                                        confirmedRevision = doc.revision
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         scope.launch {
             resolvedBackend.saveUserProfile(
                 displayName = hostProfile.name,
@@ -201,7 +233,8 @@ object OnlineRoomTransportController {
         roomCode: String,
         guestDevice: ConnectedDevice,
         onRoomUpdated: (OnlineRoomDoc) -> Unit,
-        onRoomEnded: (String) -> Unit
+        onRoomEnded: (String) -> Unit,
+        onOwnConsentUpdated: (MemberConsentDoc?) -> Unit = {}
     ): Result<OnlineRoomDoc> {
         val resolvedBackend = testBackendOverride ?: run {
             if (!isFirebaseAvailable(context)) {
@@ -252,6 +285,20 @@ object OnlineRoomTransportController {
                     )
                 } else if (!endedNotified.get()) {
                     onRoomUpdated(doc)
+                }
+            }
+        }
+
+        consentListenerJob = scope.launch {
+            resolvedBackend.observeOwnDigitalConsent(roomCode, uid).collectLatest { consentDoc ->
+                if (sessionGeneration.get() != generation || endedNotified.get()) return@collectLatest
+                if (consentDoc == null ||
+                    (consentDoc.roomCode == roomCode &&
+                        consentDoc.roomInstanceId == initialDoc.roomInstanceId &&
+                        consentDoc.memberUid == uid)
+                ) {
+                    runCatching { onOwnConsentUpdated(consentDoc) }
+                        .onFailure { Log.e(TAG, "Error handling own digital consent snapshot", it) }
                 }
             }
         }
@@ -422,6 +469,79 @@ object OnlineRoomTransportController {
     }
 
     /**
+     * Submits the authenticated participant's private digital consent preferences to
+     * `/online_rooms/{roomCode}/member_consents/{uid}` (never to the shared room document).
+     * Guests receive individual confirmation via `confirmedRevision` updated by the room host.
+     */
+    fun submitOwnDigitalConsentAsync(
+        senderDeviceId: String,
+        preferences: com.example.domain.DigitalInteractionPreferences,
+        revision: Long,
+        onResult: (Result<MemberConsentDoc>) -> Unit = {}
+    ): Boolean {
+        val activeBackend = backend ?: return false
+        val roomCode = activeRoomCode ?: return false
+        val hostUid = activeHostUid ?: return false
+        val roomInstanceId = activeRoomInstanceId ?: return false
+        val isHostSelf = isHostSession
+        val generation = sessionGeneration.get()
+        val endedCallback = activeGuestOnRoomEnded
+        val endedNotified = activeGuestEndedNotified
+
+        scope.launch {
+            val result = activeBackend.upsertOwnDigitalConsent(
+                roomCode = roomCode,
+                hostUid = hostUid,
+                roomInstanceId = roomInstanceId,
+                deviceId = senderDeviceId,
+                preferences = preferences,
+                revision = revision,
+                isHostSelf = isHostSelf
+            )
+            if (sessionGeneration.get() != generation) return@launch
+            if (result.isFailure && !isHostSelf && endedCallback != null && endedNotified != null) {
+                val fsErr = result.exceptionOrNull() as? FirebaseFirestoreException
+                if (fsErr?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED ||
+                    fsErr?.code == FirebaseFirestoreException.Code.NOT_FOUND
+                ) {
+                    notifyGuestRoomEndedOnce(
+                        generation = generation,
+                        endedNotified = endedNotified,
+                        callback = endedCallback,
+                        reason = "Sala online encerrada pelo anfitrião."
+                    )
+                }
+            }
+            runCatching { onResult(result) }
+        }
+        return true
+    }
+
+    internal suspend fun submitOwnDigitalConsentSuspended(
+        senderDeviceId: String,
+        preferences: com.example.domain.DigitalInteractionPreferences,
+        revision: Long
+    ): Result<MemberConsentDoc> {
+        val activeBackend = backend
+            ?: return Result.failure(IllegalStateException("Transporte online inativo."))
+        val roomCode = activeRoomCode
+            ?: return Result.failure(IllegalStateException("Sala online inativa."))
+        val hostUid = activeHostUid
+            ?: return Result.failure(IllegalStateException("Anfitrião da sala indisponível."))
+        val roomInstanceId = activeRoomInstanceId
+            ?: return Result.failure(IllegalStateException("Instância da sala indisponível."))
+        return activeBackend.upsertOwnDigitalConsent(
+            roomCode = roomCode,
+            hostUid = hostUid,
+            roomInstanceId = roomInstanceId,
+            deviceId = senderDeviceId,
+            preferences = preferences,
+            revision = revision,
+            isHostSelf = isHostSession
+        )
+    }
+
+    /**
      * Initiates terminal closure / guest departure without blocking the UI thread.
      * Serializes remote Firestore closure after any in-flight publish/membership operations.
      */
@@ -504,6 +624,8 @@ object OnlineRoomTransportController {
         sessionGeneration.incrementAndGet()
         listenerJob?.cancel()
         listenerJob = null
+        consentListenerJob?.cancel()
+        consentListenerJob = null
         pendingSessionToPublish = null
         pendingSessionGeneration = 0L
         activeRoomCode = null
@@ -515,6 +637,7 @@ object OnlineRoomTransportController {
         deviceIdToUid.clear()
         uidToDeviceId.clear()
         processedActionIds.clear()
+        processedConsentRevisionByUid.clear()
     }
 
     internal suspend fun awaitPendingTeardownForTests() {

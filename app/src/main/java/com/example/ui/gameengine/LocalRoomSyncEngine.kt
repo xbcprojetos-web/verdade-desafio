@@ -3,6 +3,7 @@ package com.example.ui.gameengine
 import android.content.Context
 import android.util.Log
 import androidx.compose.runtime.State
+import com.example.firebase.MemberConsentDoc
 import com.example.firebase.OnlineRoomSerializer
 import com.example.firebase.OnlineRoomTransportController
 import com.example.firebase.RoomActionDoc
@@ -129,6 +130,63 @@ object LocalRoomSyncEngine {
     private var hasSeenSelfInOnlineRoom: Boolean = false
 
     private val onlineGuestSessionGeneration = AtomicLong(0L)
+    private val onlineSelfConsentRevision = AtomicLong(0L)
+
+    @Volatile
+    private var onlineConfirmedSelfDigitalPrefs: com.example.domain.DigitalInteractionPreferences =
+        com.example.domain.DigitalInteractionPreferences.DEFAULT_DISABLED
+
+    @Volatile
+    private var onlineConfirmedSelfConsentRevision: Long = 0L
+
+    @Volatile
+    private var onlinePendingSelfDigitalPrefs: com.example.domain.DigitalInteractionPreferences? = null
+
+    @Volatile
+    private var onlinePendingSelfConsentRevision: Long = 0L
+
+    private fun resetOnlineSelfConsentState() {
+        onlineSelfConsentRevision.set(0L)
+        onlineConfirmedSelfDigitalPrefs = com.example.domain.DigitalInteractionPreferences.DEFAULT_DISABLED
+        onlineConfirmedSelfConsentRevision = 0L
+        onlinePendingSelfDigitalPrefs = null
+        onlinePendingSelfConsentRevision = 0L
+    }
+
+    /**
+     * Fail-closed effective online self digital preferences:
+     * - Enabling a flag ONLY takes effect once confirmed by the host (`confirmedRevision >= pendingRevision`).
+     * - Revoking a flag (`false`) takes immediate restrictive effect locally while awaiting confirmation.
+     */
+    internal fun effectiveOnlineSelfDigitalPreferences(): com.example.domain.DigitalInteractionPreferences {
+        val confirmed = onlineConfirmedSelfDigitalPrefs
+        val pending = onlinePendingSelfDigitalPrefs
+        if (pending == null || onlineConfirmedSelfConsentRevision >= onlinePendingSelfConsentRevision) {
+            return confirmed
+        }
+        return confirmed.intersectRestrictive(pending)
+    }
+
+    internal fun isOnlineSelfConsentPendingConfirmation(): Boolean =
+        onlinePendingSelfDigitalPrefs != null &&
+            onlineConfirmedSelfConsentRevision < onlinePendingSelfConsentRevision
+
+    private fun applyOnlineSelfConsentOverlay(
+        session: LocalRoomSession,
+        selfDeviceId: String
+    ): LocalRoomSession {
+        if (selfDeviceId.isBlank()) return session
+        val effectiveSelfPrefs = effectiveOnlineSelfDigitalPreferences()
+        val updatedDevices = session.devices.map { dev ->
+            if (dev.id == selfDeviceId) {
+                dev.copy(digitalPreferences = effectiveSelfPrefs)
+            } else {
+                // Shared online room docs never expose other participants' digital preferences
+                dev.copy(digitalPreferences = com.example.domain.DigitalInteractionPreferences.DEFAULT_DISABLED)
+            }
+        }
+        return session.copy(devices = updatedDevices)
+    }
 
     fun isOnlineCloudRoom(): Boolean =
         _transportMode.value == RoomTransportMode.CLOUD_FIREBASE && _currentRoom.value != null
@@ -429,7 +487,8 @@ object LocalRoomSyncEngine {
             context = context,
             session = newRoom,
             hostProfile = hostDevice,
-            onIncomingAction = { action -> handleOnlineActionOnHost(action) }
+            onIncomingAction = { action -> handleOnlineActionOnHost(action) },
+            onMemberConsentUpdated = { doc -> handleOnlineMemberConsentOnHost(doc) }
         )
         var retries = 0
         while (startResult.isFailure && retries < 4) {
@@ -448,7 +507,8 @@ object LocalRoomSyncEngine {
                 context = context,
                 session = newRoom,
                 hostProfile = hostDevice,
-                onIncomingAction = { action -> handleOnlineActionOnHost(action) }
+                onIncomingAction = { action -> handleOnlineActionOnHost(action) },
+                onMemberConsentUpdated = { doc -> handleOnlineMemberConsentOnHost(doc) }
             )
         }
 
@@ -459,6 +519,7 @@ object LocalRoomSyncEngine {
         }
 
         synchronized(lifecycleLock) {
+            resetOnlineSelfConsentState()
             closedRoomCodes.remove(code)
             activeGuestDeviceId = null
             cloudRelayEnabledForCurrentRoom = false
@@ -540,6 +601,9 @@ object LocalRoomSyncEngine {
         val joinGeneration = onlineGuestSessionGeneration.incrementAndGet()
         val terminatedDuringJoin = java.util.concurrent.atomic.AtomicBoolean(false)
         hasSeenSelfInOnlineRoom = false
+        synchronized(lifecycleLock) {
+            resetOnlineSelfConsentState()
+        }
         val joinResult = OnlineRoomTransportController.joinGuestOnlineRoom(
             context = context,
             roomCode = cleanPin,
@@ -568,7 +632,7 @@ object LocalRoomSyncEngine {
                         } else {
                             synced
                         }
-                        handleGuestSyncedSession(effectiveSession)
+                        handleGuestSyncedSession(applyOnlineSelfConsentOverlay(effectiveSession, guestDeviceId))
                     }
                 }
             },
@@ -580,6 +644,13 @@ object LocalRoomSyncEngine {
                         handleGuestRoomTerminated(reason)
                     }
                 }
+            },
+            onOwnConsentUpdated = { consentDoc ->
+                handleOnlineOwnConsentSnapshot(
+                    consentDoc = consentDoc,
+                    expectedGeneration = joinGeneration,
+                    selfDeviceId = guestDeviceId
+                )
             }
         )
 
@@ -598,7 +669,7 @@ object LocalRoomSyncEngine {
             initialSession.copy(devices = initialSession.devices + guestDevice)
         }
 
-        synchronized(lifecycleLock) {
+        val overlaidInitialSession = synchronized(lifecycleLock) {
             // Guard against closure arriving between joinRoom() completion and local session publication.
             if (terminatedDuringJoin.get() ||
                 onlineGuestSessionGeneration.get() != joinGeneration ||
@@ -616,12 +687,81 @@ object LocalRoomSyncEngine {
             cloudRelayEnabledForCurrentRoom = false
             _transportMode.value = RoomTransportMode.CLOUD_FIREBASE
             isShuttingDownRoom = false
-            _currentRoom.value = seededSession
-            _recentReactionsFlow.value = seededSession.activeReactions
+            val overlaid = applyOnlineSelfConsentOverlay(seededSession, guestDeviceId)
+            _currentRoom.value = overlaid
+            _recentReactionsFlow.value = overlaid.activeReactions
             connectionStatusMessage = "Conectado à sala online #$cleanPin 🌐"
+            overlaid
         }
 
-        return Result.success(seededSession)
+        return Result.success(overlaidInitialSession)
+    }
+
+    internal fun handleOnlineOwnConsentSnapshot(
+        consentDoc: MemberConsentDoc?,
+        expectedGeneration: Long,
+        selfDeviceId: String
+    ) {
+        synchronized(lifecycleLock) {
+            if (onlineGuestSessionGeneration.get() != expectedGeneration) return
+            if (isMyDeviceHost()) return
+            if (consentDoc == null) {
+                // Fail-closed: no confirmed consent document exists yet
+                onlineConfirmedSelfDigitalPrefs = com.example.domain.DigitalInteractionPreferences.DEFAULT_DISABLED
+                onlineConfirmedSelfConsentRevision = 0L
+            } else {
+                val docRev = consentDoc.revision.coerceAtLeast(0L)
+                val docConfirmedRev = consentDoc.confirmedRevision.coerceAtLeast(0L)
+                if (docRev > onlineSelfConsentRevision.get()) {
+                    onlineSelfConsentRevision.set(docRev)
+                }
+                if (docConfirmedRev >= docRev && docRev > 0L) {
+                    // Individually confirmed by the room host for this revision
+                    onlineConfirmedSelfDigitalPrefs = consentDoc.toDigitalPreferences()
+                    onlineConfirmedSelfConsentRevision = docConfirmedRev
+                    if (onlinePendingSelfConsentRevision <= docConfirmedRev) {
+                        onlinePendingSelfDigitalPrefs = null
+                        onlinePendingSelfConsentRevision = 0L
+                    }
+                } else if (docRev > 0L && docConfirmedRev < docRev) {
+                    // Update submitted to Firestore but NOT yet confirmed by the host -> remain fail-closed
+                    onlinePendingSelfDigitalPrefs = consentDoc.toDigitalPreferences()
+                    onlinePendingSelfConsentRevision = maxOf(onlinePendingSelfConsentRevision, docRev)
+                    if (docConfirmedRev > onlineConfirmedSelfConsentRevision) {
+                        onlineConfirmedSelfConsentRevision = docConfirmedRev
+                    }
+                }
+            }
+            val current = _currentRoom.value ?: return
+            if (!current.roomState.isTerminal()) {
+                _currentRoom.value = applyOnlineSelfConsentOverlay(current, selfDeviceId)
+            }
+        }
+    }
+
+    internal fun handleOnlineMemberConsentOnHost(doc: MemberConsentDoc): Boolean {
+        synchronized(lifecycleLock) {
+            val room = _currentRoom.value ?: return false
+            if (!isMyDeviceHost() || _transportMode.value != RoomTransportMode.CLOUD_FIREBASE) return false
+            if (isShuttingDownRoom || room.roomState.isTerminal()) return false
+            if (doc.roomCode != room.roomCode || doc.roomInstanceId != room.roomInstanceId) return false
+            if (doc.memberUid.isBlank()) return false
+
+            val boundDeviceId = OnlineRoomTransportController.resolveDeviceIdForUid(doc.memberUid)
+                ?: OnlineRoomTransportController.canonicalCloudDeviceId(doc.memberUid)
+            if (doc.deviceId.isNotBlank() && doc.deviceId != boundDeviceId) {
+                Log.w(TAG, "Rejected member consent with mismatched deviceId=${doc.deviceId} for uid=${doc.memberUid}")
+                return false
+            }
+            val existingDevice = room.devices.find { it.id == boundDeviceId } ?: return false
+            if (existingDevice.role == DeviceRole.HOST) return false
+
+            return applyAuthorizedProfileUpdate(
+                actorDeviceId = boundDeviceId,
+                targetDeviceId = boundDeviceId,
+                digitalPreferences = doc.toDigitalPreferences()
+            )
+        }
     }
 
     internal fun handleOnlineActionOnHost(action: RoomActionDoc): Boolean {
@@ -688,13 +828,6 @@ object LocalRoomSyncEngine {
                             gender = if (payload.has("gender")) payload.optString("gender", "") else null,
                             physicalPreference = if (payload.has("physicalPreference")) {
                                 payload.optString("physicalPreference", "")
-                            } else {
-                                null
-                            },
-                            digitalPreferences = if (payload.has("digitalPreferences")) {
-                                com.example.domain.DigitalInteractionPreferences.fromJson(
-                                    payload.optJSONObject("digitalPreferences")
-                                )
                             } else {
                                 null
                             }
@@ -938,13 +1071,19 @@ object LocalRoomSyncEngine {
             handleGuestRoomTerminated("Sala encerrada pelo anfitrião.")
             return
         }
-        _currentRoom.value = updatedSession
-        _recentReactionsFlow.value = updatedSession.activeReactions
+        val effectiveSession = if (_transportMode.value == RoomTransportMode.CLOUD_FIREBASE && !isMyDeviceHost()) {
+            applyOnlineSelfConsentOverlay(updatedSession, getMyDeviceId())
+        } else {
+            updatedSession
+        }
+        _currentRoom.value = effectiveSession
+        _recentReactionsFlow.value = effectiveSession.activeReactions
     }
 
     private fun handleGuestRoomTerminated(reason: String) {
         synchronized(lifecycleLock) {
             onlineGuestSessionGeneration.incrementAndGet()
+            resetOnlineSelfConsentState()
             val current = _currentRoom.value
             if (current != null) {
                 closedRoomCodes.add(current.roomCode)
@@ -1536,6 +1675,85 @@ object LocalRoomSyncEngine {
         val selfId = getMyDeviceId()
 
         if (!isMyDeviceHost()) {
+            if (_transportMode.value == RoomTransportMode.CLOUD_FIREBASE) {
+                var consentOk = true
+                if (digitalPreferences != null) {
+                    val nextRev = synchronized(lifecycleLock) {
+                        val rev = onlineSelfConsentRevision.incrementAndGet()
+                        onlinePendingSelfDigitalPrefs = digitalPreferences
+                        onlinePendingSelfConsentRevision = rev
+                        // Immediately apply fail-closed local overlay:
+                        // revocations restrict immediately; enablements wait for host confirmation.
+                        _currentRoom.value?.let { active ->
+                            if (!active.roomState.isTerminal()) {
+                                _currentRoom.value = applyOnlineSelfConsentOverlay(active, selfId)
+                            }
+                        }
+                        rev
+                    }
+                    val generationSnapshot = onlineGuestSessionGeneration.get()
+                    consentOk = OnlineRoomTransportController.submitOwnDigitalConsentAsync(
+                        senderDeviceId = selfId,
+                        preferences = digitalPreferences,
+                        revision = nextRev,
+                        onResult = { res ->
+                            if (res.isFailure) {
+                                synchronized(lifecycleLock) {
+                                    if (onlineGuestSessionGeneration.get() == generationSnapshot &&
+                                        onlinePendingSelfConsentRevision == nextRev
+                                    ) {
+                                        // Keep confirmed state safe (fail-closed) when submission fails
+                                        onlinePendingSelfDigitalPrefs = null
+                                        onlinePendingSelfConsentRevision = 0L
+                                        _currentRoom.value?.let { active ->
+                                            if (!active.roomState.isTerminal()) {
+                                                _currentRoom.value = applyOnlineSelfConsentOverlay(active, selfId)
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                res.getOrNull()?.let { savedDoc ->
+                                    handleOnlineOwnConsentSnapshot(savedDoc, generationSnapshot, selfId)
+                                }
+                            }
+                        }
+                    )
+                    if (!consentOk) {
+                        synchronized(lifecycleLock) {
+                            if (onlinePendingSelfConsentRevision == nextRev) {
+                                onlinePendingSelfDigitalPrefs = null
+                                onlinePendingSelfConsentRevision = 0L
+                                _currentRoom.value?.let { active ->
+                                    if (!active.roomState.isTerminal()) {
+                                        _currentRoom.value = applyOnlineSelfConsentOverlay(active, selfId)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                val hasPublicProfileFields = displayName != null ||
+                    avatarEmoji != null ||
+                    gender != null ||
+                    physicalPreference != null
+                val profileOk = if (hasPublicProfileFields) {
+                    val publicPayload = JSONObject().apply {
+                        displayName?.trim()?.take(24)?.takeIf { it.isNotBlank() }?.let { put("name", it) }
+                        avatarEmoji?.trim()?.take(8)?.takeIf { it.isNotBlank() }?.let { put("avatar", it) }
+                        gender?.let { put("gender", sanitizeGender(it)) }
+                        physicalPreference?.let { put("physicalPreference", sanitizePhysicalPreference(it)) }
+                    }.toString()
+                    OnlineRoomTransportController.sendGuestActionAsync(
+                        senderDeviceId = selfId,
+                        actionType = "UPDATE_PROFILE",
+                        payloadJson = publicPayload
+                    )
+                } else {
+                    true
+                }
+                return consentOk && profileOk
+            }
             val payload = JSONObject().apply {
                 displayName?.trim()?.take(24)?.takeIf { it.isNotBlank() }?.let { put("name", it) }
                 avatarEmoji?.trim()?.take(8)?.takeIf { it.isNotBlank() }?.let { put("avatar", it) }
@@ -1543,13 +1761,6 @@ object LocalRoomSyncEngine {
                 physicalPreference?.let { put("physicalPreference", sanitizePhysicalPreference(it)) }
                 digitalPreferences?.let { put("digitalPreferences", it.toJson()) }
             }.toString()
-            if (_transportMode.value == RoomTransportMode.CLOUD_FIREBASE) {
-                return OnlineRoomTransportController.sendGuestActionAsync(
-                    senderDeviceId = selfId,
-                    actionType = "UPDATE_PROFILE",
-                    payloadJson = payload
-                )
-            }
             val netMsg = RoomSyncProtocol.NetMessage(
                 type = RoomSyncProtocol.MessageType.UPDATE_PROFILE,
                 senderId = selfId,
@@ -1654,12 +1865,13 @@ object LocalRoomSyncEngine {
         newDigitalPreferences: com.example.domain.DigitalInteractionPreferences? = null
     ) {
         val activeSession = SessionConstitution.activeSession ?: return
+        val cleanId = participantId.trim()
+        // Strictly isolate participant preferences by unique authenticated participantId.
+        // Never match by display name/nickname so duplicate nicknames cannot overwrite third parties.
+        if (cleanId.isBlank()) return
         var matched = false
         val updatedPlayers = activeSession.config.players.map { player ->
-            val matches = player.id == participantId ||
-                player.nickname.equals(previousName, ignoreCase = true) ||
-                player.name.equals(previousName, ignoreCase = true)
-            if (matches) {
+            if (player.id == cleanId) {
                 matched = true
                 player.copy(
                     name = newName,
@@ -2341,6 +2553,7 @@ object LocalRoomSyncEngine {
         }
 
         synchronized(lifecycleLock) {
+            resetOnlineSelfConsentState()
             cloudRelayEnabledForCurrentRoom = false
             _transportMode.value = RoomTransportMode.LOCAL_LAN
             hasSeenSelfInOnlineRoom = false

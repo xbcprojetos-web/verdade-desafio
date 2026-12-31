@@ -750,3 +750,248 @@ test("Concurrency on Emulator: Host terminal closure racing with guest join/acti
   );
 });
 
+// =========================================================================
+// 7. PRIVATE MEMBER DIGITAL CONSENTS (/online_rooms/{roomCode}/member_consents/{memberUid})
+// =========================================================================
+
+function buildValidMemberConsentPayload(memberUid, overrides = {}) {
+  const ts = pastTimestamp(2000);
+  return {
+    memberUid,
+    hostUid: HOST_UID,
+    deviceId: `CLOUD_${memberUid.slice(0, 12)}`,
+    roomCode: ROOM_PIN,
+    roomInstanceId: ROOM_INSTANCE_ID,
+    adultConfirmed18Plus: true,
+    allowText: true,
+    allowSendAudio: false,
+    allowReceiveAudio: false,
+    allowSendPhoto: false,
+    allowReceivePhoto: false,
+    allowSendRecordedVideo: false,
+    allowReceiveRecordedVideo: false,
+    allowVideoCall: false,
+    revision: 1,
+    confirmedRevision: 0,
+    createdAt: ts,
+    updatedAt: ts,
+    ...overrides,
+  };
+}
+
+test("Member digital consents: owner create/update, host-only confirmation, no self-confirm, no host boolean tampering", async () => {
+  await seedRoom(ROOM_PIN, {
+    roomState: "GAME_IN_PROGRESS",
+    memberUids: [HOST_UID, GUEST_BOB_UID, GUEST_CAROL_UID],
+  });
+
+  const hostDb = testEnv.authenticatedContext(HOST_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(GUEST_BOB_UID).firestore();
+  const bobConsentRef = bobDb
+    .collection("online_rooms")
+    .doc(ROOM_PIN)
+    .collection("member_consents")
+    .doc(GUEST_BOB_UID);
+  const hostBobConsentRef = hostDb
+    .collection("online_rooms")
+    .doc(ROOM_PIN)
+    .collection("member_consents")
+    .doc(GUEST_BOB_UID);
+
+  // Guest CANNOT self-confirm on create (confirmedRevision must be 0)
+  await assertFails(
+    bobConsentRef.set(buildValidMemberConsentPayload(GUEST_BOB_UID, { revision: 1, confirmedRevision: 1 }))
+  );
+
+  // Guest CANNOT inject extra fields (contacts, media URLs, external chat payloads)
+  await assertFails(
+    bobConsentRef.set({
+      ...buildValidMemberConsentPayload(GUEST_BOB_UID),
+      phoneNumber: "+5511999999999",
+    })
+  );
+
+  // Guest valid create (revision=1, confirmedRevision=0) succeeds
+  await assertSucceeds(bobConsentRef.set(buildValidMemberConsentPayload(GUEST_BOB_UID)));
+
+  // Guest can read own private consent doc
+  const ownSnap = await assertSucceeds(bobConsentRef.get());
+  assert.equal(ownSnap.data().allowText, true);
+  assert.equal(ownSnap.data().confirmedRevision, 0);
+
+  // Host can list room consents filtered by hostUid and read Bob's consent
+  const hostList = await assertSucceeds(
+    hostDb
+      .collection("online_rooms")
+      .doc(ROOM_PIN)
+      .collection("member_consents")
+      .where("hostUid", "==", HOST_UID)
+      .get()
+  );
+  assert.equal(hostList.size, 1);
+  await assertSucceeds(hostBobConsentRef.get());
+
+  // Host CANNOT tamper with guest's consent booleans
+  await assertFails(
+    hostBobConsentRef.update({
+      allowSendPhoto: true,
+      confirmedRevision: 1,
+      updatedAt: pastTimestamp(1000),
+    })
+  );
+
+  // Host CANNOT confirm beyond existing revision
+  await assertFails(
+    hostBobConsentRef.update({
+      confirmedRevision: 2,
+      updatedAt: pastTimestamp(1000),
+    })
+  );
+
+  // Host confirms revision 1 (ONLY confirmedRevision + updatedAt) -> ALLOWED
+  await assertSucceeds(
+    hostBobConsentRef.update({
+      confirmedRevision: 1,
+      updatedAt: pastTimestamp(1000),
+    })
+  );
+
+  // Guest CANNOT forge confirmedRevision on update
+  await assertFails(
+    bobConsentRef.update({
+      allowSendAudio: true,
+      revision: 2,
+      confirmedRevision: 2,
+      updatedAt: pastTimestamp(800),
+    })
+  );
+
+  // Guest CANNOT update without incrementing revision
+  await assertFails(
+    bobConsentRef.update({
+      allowText: false,
+      revision: 1,
+      updatedAt: pastTimestamp(800),
+    })
+  );
+
+  // Guest revokes allowText with revision=2 (confirmedRevision stays 1) -> ALLOWED
+  await assertSucceeds(
+    bobConsentRef.update({
+      adultConfirmed18Plus: true,
+      allowText: false,
+      allowSendAudio: false,
+      allowReceiveAudio: false,
+      allowSendPhoto: false,
+      allowReceivePhoto: false,
+      allowSendRecordedVideo: false,
+      allowReceiveRecordedVideo: false,
+      allowVideoCall: false,
+      revision: 2,
+      updatedAt: pastTimestamp(600),
+    })
+  );
+
+  // Host confirms revocation revision 2 -> ALLOWED
+  await assertSucceeds(
+    hostBobConsentRef.update({
+      confirmedRevision: 2,
+      updatedAt: pastTimestamp(400),
+    })
+  );
+  const confirmedSnap = await assertSucceeds(bobConsentRef.get());
+  assert.equal(confirmedSnap.data().allowText, false);
+  assert.equal(confirmedSnap.data().confirmedRevision, 2);
+});
+
+test("Member digital consents privacy isolation: other guests and outsiders DENIED get, list, create, update, delete; post-closure revoked", async () => {
+  await seedRoom(ROOM_PIN, {
+    roomState: "GAME_IN_PROGRESS",
+    memberUids: [HOST_UID, GUEST_BOB_UID, GUEST_CAROL_UID],
+  });
+
+  const hostDb = testEnv.authenticatedContext(HOST_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(GUEST_BOB_UID).firestore();
+  const carolDb = testEnv.authenticatedContext(GUEST_CAROL_UID).firestore();
+  const eveDb = testEnv.authenticatedContext(OUTSIDER_EVE_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+
+  await assertSucceeds(
+    bobDb
+      .collection("online_rooms")
+      .doc(ROOM_PIN)
+      .collection("member_consents")
+      .doc(GUEST_BOB_UID)
+      .set(buildValidMemberConsentPayload(GUEST_BOB_UID, { allowSendPhoto: true }))
+  );
+
+  const carolTargetBobRef = carolDb
+    .collection("online_rooms")
+    .doc(ROOM_PIN)
+    .collection("member_consents")
+    .doc(GUEST_BOB_UID);
+
+  // Another active guest (Carol) CANNOT read, list, create for Bob, update, or delete Bob's preferences
+  await assertFails(carolTargetBobRef.get());
+  await assertFails(
+    carolDb.collection("online_rooms").doc(ROOM_PIN).collection("member_consents").get()
+  );
+  await assertFails(
+    carolDb
+      .collection("online_rooms")
+      .doc(ROOM_PIN)
+      .collection("member_consents")
+      .where("hostUid", "==", HOST_UID)
+      .get()
+  );
+  await assertFails(
+    carolTargetBobRef.update({
+      allowSendPhoto: false,
+      revision: 2,
+      updatedAt: pastTimestamp(500),
+    })
+  );
+  await assertFails(carolTargetBobRef.delete());
+
+  // Outsider Eve and unauthenticated caller DENIED all operations
+  await assertFails(
+    eveDb.collection("online_rooms").doc(ROOM_PIN).collection("member_consents").doc(GUEST_BOB_UID).get()
+  );
+  await assertFails(
+    eveDb
+      .collection("online_rooms")
+      .doc(ROOM_PIN)
+      .collection("member_consents")
+      .doc(OUTSIDER_EVE_UID)
+      .set(buildValidMemberConsentPayload(OUTSIDER_EVE_UID))
+  );
+  await assertFails(
+    unauthDb.collection("online_rooms").doc(ROOM_PIN).collection("member_consents").doc(GUEST_BOB_UID).get()
+  );
+
+  // After Host closes room (ENDED + memberUids=[HOST_UID]), Bob loses get/update/delete immediately
+  await assertSucceeds(
+    hostDb.collection("online_rooms").doc(ROOM_PIN).update({
+      roomState: "ENDED",
+      countdownSeconds: 0,
+      memberUids: [HOST_UID],
+      updatedAt: pastTimestamp(400),
+    })
+  );
+  const bobSelfRef = bobDb
+    .collection("online_rooms")
+    .doc(ROOM_PIN)
+    .collection("member_consents")
+    .doc(GUEST_BOB_UID);
+  await assertFails(bobSelfRef.get());
+  await assertFails(
+    bobSelfRef.update({
+      allowText: false,
+      revision: 2,
+      updatedAt: pastTimestamp(200),
+    })
+  );
+  await assertFails(bobSelfRef.delete());
+});
+
+

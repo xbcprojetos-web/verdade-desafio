@@ -51,6 +51,24 @@ internal interface OnlineRoomBackend {
         gender: String,
         physicalPreference: String
     ): Result<Unit>
+    suspend fun upsertOwnDigitalConsent(
+        roomCode: String,
+        hostUid: String,
+        roomInstanceId: String,
+        deviceId: String,
+        preferences: com.example.domain.DigitalInteractionPreferences,
+        revision: Long,
+        isHostSelf: Boolean
+    ): Result<MemberConsentDoc> = Result.failure(UnsupportedOperationException("Not implemented in test double"))
+    suspend fun confirmMemberDigitalConsent(
+        roomCode: String,
+        memberUid: String,
+        confirmedRevision: Long
+    ): Result<Unit> = Result.success(Unit)
+    fun observeOwnDigitalConsent(roomCode: String, memberUid: String): Flow<MemberConsentDoc?> =
+        kotlinx.coroutines.flow.emptyFlow()
+    fun observeRoomMemberConsents(roomCode: String, hostUid: String): Flow<List<MemberConsentDoc>> =
+        kotlinx.coroutines.flow.emptyFlow()
 }
 
 class FirestoreOnlineRoomRepository(
@@ -66,6 +84,7 @@ class FirestoreOnlineRoomRepository(
         private const val TAG = "FirestoreOnlineRoomRepo"
         private const val COLLECTION_ROOMS = "online_rooms"
         private const val COLLECTION_ACTIONS = "actions"
+        private const val COLLECTION_MEMBER_CONSENTS = "member_consents"
         private const val COLLECTION_USERS = "users"
     }
 
@@ -492,6 +511,170 @@ class FirestoreOnlineRoomRepository(
                     emit(emptyList())
                 } else {
                     Log.e(TAG, "Error observing host actions on $path", cause)
+                    emit(emptyList())
+                }
+            }
+    }
+
+    override suspend fun upsertOwnDigitalConsent(
+        roomCode: String,
+        hostUid: String,
+        roomInstanceId: String,
+        deviceId: String,
+        preferences: com.example.domain.DigitalInteractionPreferences,
+        revision: Long,
+        isHostSelf: Boolean
+    ): Result<MemberConsentDoc> {
+        val uid = runCatching { requireUserId() }.getOrElse { return Result.failure(it) }
+        val path = "$COLLECTION_ROOMS/$roomCode/$COLLECTION_MEMBER_CONSENTS/$uid"
+        return try {
+            val docRef = db.collection(COLLECTION_ROOMS)
+                .document(roomCode)
+                .collection(COLLECTION_MEMBER_CONSENTS)
+                .document(uid)
+            val existing = docRef.get().await()
+            val effectiveRev: Long
+            val confirmedRev: Long
+            if (existing.exists() && existing.getString("roomInstanceId") == roomInstanceId) {
+                val prevRev = (existing.get("revision") as? Number)?.toLong() ?: 0L
+                val prevConfirmed = (existing.get("confirmedRevision") as? Number)?.toLong() ?: 0L
+                effectiveRev = maxOf(revision.coerceAtLeast(1L), prevRev + 1L).coerceAtMost(100000L)
+                confirmedRev = if (isHostSelf) effectiveRev else prevConfirmed
+                val updatePayload = OnlineRoomSerializer.buildMemberConsentOwnerUpdateMap(
+                    preferences = preferences,
+                    revision = effectiveRev,
+                    isHostSelf = isHostSelf
+                )
+                docRef.update(updatePayload).await()
+            } else {
+                effectiveRev = revision.coerceIn(1L, 100000L)
+                confirmedRev = if (isHostSelf) effectiveRev else 0L
+                val createPayload = OnlineRoomSerializer.buildMemberConsentCreateMap(
+                    memberUid = uid,
+                    hostUid = hostUid,
+                    deviceId = deviceId,
+                    roomCode = roomCode,
+                    roomInstanceId = roomInstanceId,
+                    preferences = preferences,
+                    revision = effectiveRev,
+                    confirmedRevision = confirmedRev
+                )
+                docRef.set(createPayload).await()
+            }
+            Result.success(
+                MemberConsentDoc(
+                    docId = uid,
+                    memberUid = uid,
+                    hostUid = hostUid,
+                    deviceId = deviceId,
+                    roomCode = roomCode,
+                    roomInstanceId = roomInstanceId,
+                    adultConfirmed18Plus = preferences.adultConfirmed18Plus,
+                    allowText = preferences.allowText,
+                    allowSendAudio = preferences.allowSendAudio,
+                    allowReceiveAudio = preferences.allowReceiveAudio,
+                    allowSendPhoto = preferences.allowSendPhoto,
+                    allowReceivePhoto = preferences.allowReceivePhoto,
+                    allowSendRecordedVideo = preferences.allowSendRecordedVideo,
+                    allowReceiveRecordedVideo = preferences.allowReceiveRecordedVideo,
+                    allowVideoCall = preferences.allowVideoCall,
+                    revision = effectiveRev,
+                    confirmedRevision = confirmedRev
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            runCatching { handleFirestoreError(e, OperationType.WRITE, path) }
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun confirmMemberDigitalConsent(
+        roomCode: String,
+        memberUid: String,
+        confirmedRevision: Long
+    ): Result<Unit> {
+        val hostUid = runCatching { requireUserId() }.getOrElse { return Result.failure(it) }
+        val cleanMemberUid = memberUid.trim()
+        if (cleanMemberUid.isBlank() || cleanMemberUid == hostUid) {
+            return Result.success(Unit)
+        }
+        val path = "$COLLECTION_ROOMS/$roomCode/$COLLECTION_MEMBER_CONSENTS/$cleanMemberUid"
+        return try {
+            val payload = OnlineRoomSerializer.buildMemberConsentHostConfirmMap(confirmedRevision)
+            db.collection(COLLECTION_ROOMS)
+                .document(roomCode)
+                .collection(COLLECTION_MEMBER_CONSENTS)
+                .document(cleanMemberUid)
+                .update(payload)
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            runCatching { handleFirestoreError(e, OperationType.UPDATE, path) }
+            Result.failure(e)
+        }
+    }
+
+    override fun observeOwnDigitalConsent(roomCode: String, memberUid: String): Flow<MemberConsentDoc?> {
+        val path = "$COLLECTION_ROOMS/$roomCode/$COLLECTION_MEMBER_CONSENTS/$memberUid"
+        return db.collection(COLLECTION_ROOMS)
+            .document(roomCode)
+            .collection(COLLECTION_MEMBER_CONSENTS)
+            .document(memberUid)
+            .snapshots()
+            .map { snapshot ->
+                if (!snapshot.exists()) {
+                    null
+                } else {
+                    snapshot.toObject(
+                        MemberConsentDoc::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }
+            }
+            .catch { cause ->
+                if (cause is CancellationException) {
+                    val fsError = generateSequence(cause as Throwable) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (fsError == null) throw cause
+                    Log.e(TAG, "Own digital consent listener cancelled with error on $path", fsError)
+                    emit(null)
+                } else {
+                    Log.e(TAG, "Error observing own digital consent on $path", cause)
+                    emit(null)
+                }
+            }
+    }
+
+    override fun observeRoomMemberConsents(roomCode: String, hostUid: String): Flow<List<MemberConsentDoc>> {
+        val path = "$COLLECTION_ROOMS/$roomCode/$COLLECTION_MEMBER_CONSENTS"
+        return db.collection(COLLECTION_ROOMS)
+            .document(roomCode)
+            .collection(COLLECTION_MEMBER_CONSENTS)
+            .whereEqualTo("hostUid", hostUid)
+            .snapshots()
+            .map { querySnapshot ->
+                querySnapshot.documents.mapNotNull { doc ->
+                    doc.toObject(
+                        MemberConsentDoc::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }
+            }
+            .catch { cause ->
+                if (cause is CancellationException) {
+                    val fsError = generateSequence(cause as Throwable) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (fsError == null) throw cause
+                    Log.e(TAG, "Host member consents listener failed on $path", fsError)
+                    emit(emptyList())
+                } else {
+                    Log.e(TAG, "Error observing member consents on $path", cause)
                     emit(emptyList())
                 }
             }

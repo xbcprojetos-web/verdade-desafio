@@ -185,6 +185,47 @@ service cloud.firestore {
       && data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
+    function isValidMemberConsentDoc(data, roomCode, memberUid) {
+      return data.keys().hasOnly([
+        'memberUid',
+        'hostUid',
+        'deviceId',
+        'roomCode',
+        'roomInstanceId',
+        'adultConfirmed18Plus',
+        'allowText',
+        'allowSendAudio',
+        'allowReceiveAudio',
+        'allowSendPhoto',
+        'allowReceivePhoto',
+        'allowSendRecordedVideo',
+        'allowReceiveRecordedVideo',
+        'allowVideoCall',
+        'revision',
+        'confirmedRevision',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.memberUid is string && data.memberUid == memberUid && data.memberUid.size() >= 1 && data.memberUid.size() <= 128
+      && data.hostUid is string && data.hostUid.size() >= 1 && data.hostUid.size() <= 128
+      && data.deviceId is string && data.deviceId.size() >= 1 && data.deviceId.size() <= 64
+      && data.roomCode is string && data.roomCode == roomCode && data.roomCode.size() >= 4 && data.roomCode.size() <= 8
+      && data.roomInstanceId is string && data.roomInstanceId.size() >= 1 && data.roomInstanceId.size() <= 64
+      && data.adultConfirmed18Plus is bool
+      && data.allowText is bool
+      && data.allowSendAudio is bool
+      && data.allowReceiveAudio is bool
+      && data.allowSendPhoto is bool
+      && data.allowReceivePhoto is bool
+      && data.allowSendRecordedVideo is bool
+      && data.allowReceiveRecordedVideo is bool
+      && data.allowVideoCall is bool
+      && data.revision is int && data.revision >= 1 && data.revision <= 100000
+      && data.confirmedRevision is int && data.confirmedRevision >= 0 && data.confirmedRevision <= data.revision
+      && data.createdAt is timestamp && data.createdAt <= request.time
+      && data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
     // 4. Collection rules
     match /users/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
@@ -388,6 +429,131 @@ service cloud.firestore {
           && isValidId(roomCode)
           && isValidId(targetUid)
           && existing().hostUid == request.auth.uid;
+      }
+
+      match /member_consents/{memberUid} {
+        // Strictly private: ONLY the participant owner (while active in non-ENDED room) or the room host can read.
+        // Other guests and outsiders can NEVER read another participant's digital preferences.
+        allow get: if isSignedIn()
+          && isValidId(roomCode)
+          && isValidId(memberUid)
+          && (
+            (
+              exists(/databases/$(database)/documents/online_rooms/$(roomCode))
+              && get(/databases/$(database)/documents/online_rooms/$(roomCode)).data.hostUid == request.auth.uid
+            )
+            || (
+              request.auth.uid == memberUid
+              && exists(/databases/$(database)/documents/online_rooms/$(roomCode))
+              && get(/databases/$(database)/documents/online_rooms/$(roomCode)).data.roomState != 'ENDED'
+              && request.auth.uid in get(/databases/$(database)/documents/online_rooms/$(roomCode)).data.memberUids
+            )
+          );
+
+        // Filtered list ONLY for the room host to observe member consent updates in real time.
+        allow list: if isSignedIn()
+          && isValidId(roomCode)
+          && resource.data.hostUid == request.auth.uid;
+
+        // Owner-only creation for active members of an open/in-progress room; guests cannot self-confirm.
+        allow create: if isSignedIn()
+          && isValidId(roomCode)
+          && isValidId(memberUid)
+          && request.auth.uid == memberUid
+          && isValidMemberConsentDoc(incoming(), roomCode, memberUid)
+          && exists(/databases/$(database)/documents/online_rooms/$(roomCode))
+          && get(/databases/$(database)/documents/online_rooms/$(roomCode)).data.roomState != 'ENDED'
+          && get(/databases/$(database)/documents/online_rooms/$(roomCode)).data.hostUid == incoming().hostUid
+          && get(/databases/$(database)/documents/online_rooms/$(roomCode)).data.roomInstanceId == incoming().roomInstanceId
+          && request.auth.uid in get(/databases/$(database)/documents/online_rooms/$(roomCode)).data.memberUids
+          && (
+            incoming().confirmedRevision == 0
+            || (
+              incoming().hostUid == request.auth.uid
+              && incoming().confirmedRevision == incoming().revision
+            )
+          );
+
+        // Strictly separated update privileges:
+        // 1) Owner updates ONLY own 9 consent booleans + revision (+ updatedAt); guests cannot forge confirmedRevision.
+        // 2) Host updates ONLY confirmedRevision (+ updatedAt) for a guest; host can NEVER alter a guest's consent booleans.
+        allow update: if isSignedIn()
+          && isValidId(roomCode)
+          && isValidId(memberUid)
+          && isValidMemberConsentDoc(incoming(), roomCode, memberUid)
+          && incoming().memberUid == existing().memberUid
+          && incoming().hostUid == existing().hostUid
+          && incoming().deviceId == existing().deviceId
+          && incoming().roomCode == existing().roomCode
+          && incoming().roomInstanceId == existing().roomInstanceId
+          && incoming().createdAt == existing().createdAt
+          && exists(/databases/$(database)/documents/online_rooms/$(roomCode))
+          && get(/databases/$(database)/documents/online_rooms/$(roomCode)).data.roomState != 'ENDED'
+          && get(/databases/$(database)/documents/online_rooms/$(roomCode)).data.roomInstanceId == existing().roomInstanceId
+          && (
+            (
+              request.auth.uid == memberUid
+              && request.auth.uid in get(/databases/$(database)/documents/online_rooms/$(roomCode)).data.memberUids
+              && incoming().revision > existing().revision
+              && (
+                (
+                  existing().hostUid != request.auth.uid
+                  && incoming().confirmedRevision == existing().confirmedRevision
+                  && incoming().diff(existing()).affectedKeys().hasOnly([
+                    'adultConfirmed18Plus',
+                    'allowText',
+                    'allowSendAudio',
+                    'allowReceiveAudio',
+                    'allowSendPhoto',
+                    'allowReceivePhoto',
+                    'allowSendRecordedVideo',
+                    'allowReceiveRecordedVideo',
+                    'allowVideoCall',
+                    'revision',
+                    'updatedAt'
+                  ])
+                )
+                || (
+                  existing().hostUid == request.auth.uid
+                  && incoming().confirmedRevision == incoming().revision
+                  && incoming().diff(existing()).affectedKeys().hasOnly([
+                    'adultConfirmed18Plus',
+                    'allowText',
+                    'allowSendAudio',
+                    'allowReceiveAudio',
+                    'allowSendPhoto',
+                    'allowReceivePhoto',
+                    'allowSendRecordedVideo',
+                    'allowReceiveRecordedVideo',
+                    'allowVideoCall',
+                    'revision',
+                    'confirmedRevision',
+                    'updatedAt'
+                  ])
+                )
+              )
+            )
+            || (
+              existing().hostUid == request.auth.uid
+              && request.auth.uid != memberUid
+              && incoming().confirmedRevision >= existing().confirmedRevision
+              && incoming().confirmedRevision <= existing().revision
+              && incoming().diff(existing()).affectedKeys().hasOnly(['confirmedRevision', 'updatedAt'])
+            )
+          );
+
+        allow delete: if isSignedIn()
+          && isValidId(roomCode)
+          && isValidId(memberUid)
+          && (
+            existing().hostUid == request.auth.uid
+            || (
+              request.auth.uid == memberUid
+              && exists(/databases/$(database)/documents/online_rooms/$(roomCode))
+              && get(/databases/$(database)/documents/online_rooms/$(roomCode)).data.roomState != 'ENDED'
+              && request.auth.uid in get(/databases/$(database)/documents/online_rooms/$(roomCode)).data.memberUids
+            )
+          );
       }
     }
   }

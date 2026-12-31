@@ -619,19 +619,29 @@ object ContentDirectorAI {
         return nature == ContentInteractionNature.PHYSICAL || nature == ContentInteractionNature.AMBIGUOUS
     }
 
-    private fun resolveSessionPlayer(
+    internal fun resolveSessionPlayer(
         session: GameSession?,
         playerId: String?,
         playerNameOrNick: String
     ): PlayerConfig? {
         val players = session?.config?.players ?: return null
-        if (!playerId.isNullOrBlank()) {
-            players.find { it.id == playerId }?.let { return it }
+        val cleanId = playerId?.trim().orEmpty()
+        // 1. Whenever a unique participant ID is provided, resolve STRICTLY by ID (never fall back to nickname/name).
+        if (cleanId.isNotBlank()) {
+            return players.firstOrNull { it.id == cleanId }
         }
-        return players.find {
-            it.nickname.equals(playerNameOrNick, ignoreCase = true) ||
-                it.name.equals(playerNameOrNick, ignoreCase = true)
+        // 2. In connected multiplayer sessions (Online or LAN), identity MUST be determined by unique ID.
+        if (LocalRoomSyncEngine.currentRoom.value != null) {
+            return null
         }
+        // 3. In single-device local sessions without an ID, allow name matching ONLY when strictly unambiguous.
+        val cleanName = playerNameOrNick.trim()
+        if (cleanName.isBlank()) return null
+        val matches = players.filter {
+            it.nickname.equals(cleanName, ignoreCase = true) ||
+                it.name.equals(cleanName, ignoreCase = true)
+        }
+        return matches.singleOrNull()
     }
 
     private fun buildSafeVerbalFallbackItem(family: String?, currentLevel: Int): SmartContentItem {

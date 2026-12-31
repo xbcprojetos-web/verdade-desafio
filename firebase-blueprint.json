@@ -364,6 +364,107 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "MemberDigitalConsent": {
+      "title": "MemberDigitalConsent",
+      "description": "Private per-participant digital interaction consent booleans scoped to an online room, readable only by the owner and room host.",
+      "type": "object",
+      "properties": {
+        "memberUid": {
+          "type": "string",
+          "description": "Authenticated Firebase Auth UID of the participant matching the document ID."
+        },
+        "hostUid": {
+          "type": "string",
+          "description": "Denormalized Firebase Auth UID of the room host for filtered host listeners."
+        },
+        "deviceId": {
+          "type": "string",
+          "description": "Canonical logical cloud device ID for this participant."
+        },
+        "roomCode": {
+          "type": "string",
+          "description": "Parent room code."
+        },
+        "roomInstanceId": {
+          "type": "string",
+          "description": "Parent room instance ID."
+        },
+        "adultConfirmed18Plus": {
+          "type": "boolean",
+          "description": "Explicit 18+ confirmation flag."
+        },
+        "allowText": {
+          "type": "boolean",
+          "description": "Voluntary external text messages consent flag."
+        },
+        "allowSendAudio": {
+          "type": "boolean",
+          "description": "Voluntary external audio send consent flag."
+        },
+        "allowReceiveAudio": {
+          "type": "boolean",
+          "description": "Voluntary external audio receive consent flag."
+        },
+        "allowSendPhoto": {
+          "type": "boolean",
+          "description": "Voluntary external photo send consent flag."
+        },
+        "allowReceivePhoto": {
+          "type": "boolean",
+          "description": "Voluntary external photo receive consent flag."
+        },
+        "allowSendRecordedVideo": {
+          "type": "boolean",
+          "description": "Voluntary external recorded video send consent flag."
+        },
+        "allowReceiveRecordedVideo": {
+          "type": "boolean",
+          "description": "Voluntary external recorded video receive consent flag."
+        },
+        "allowVideoCall": {
+          "type": "boolean",
+          "description": "Voluntary external video call consent flag."
+        },
+        "revision": {
+          "type": "integer",
+          "description": "Monotonic owner update revision number."
+        },
+        "confirmedRevision": {
+          "type": "integer",
+          "description": "Highest revision individually confirmed by the room host."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when consent doc was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest consent update or confirmation."
+        }
+      },
+      "required": [
+        "memberUid",
+        "hostUid",
+        "deviceId",
+        "roomCode",
+        "roomInstanceId",
+        "adultConfirmed18Plus",
+        "allowText",
+        "allowSendAudio",
+        "allowReceiveAudio",
+        "allowSendPhoto",
+        "allowReceivePhoto",
+        "allowSendRecordedVideo",
+        "allowReceiveRecordedVideo",
+        "allowVideoCall",
+        "revision",
+        "confirmedRevision",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -390,6 +491,12 @@
         "$ref": "#/entities/RoomSecret"
       },
       "description": "Private secret missions visible only to host and target until revealed."
+    },
+    "/online_rooms/{roomCode}/member_consents/{memberUid}": {
+      "schema": {
+        "$ref": "#/entities/MemberDigitalConsent"
+      },
+      "description": "Private per-participant digital interaction consent booleans with individual host confirmation."
     }
   }
 }

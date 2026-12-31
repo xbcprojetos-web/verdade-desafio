@@ -51,6 +51,19 @@ data class DigitalInteractionPreferences(
                 allowVideoCall
             )
 
+    fun intersectRestrictive(other: DigitalInteractionPreferences): DigitalInteractionPreferences =
+        DigitalInteractionPreferences(
+            adultConfirmed18Plus = adultConfirmed18Plus && other.adultConfirmed18Plus,
+            allowText = allowText && other.allowText,
+            allowSendAudio = allowSendAudio && other.allowSendAudio,
+            allowReceiveAudio = allowReceiveAudio && other.allowReceiveAudio,
+            allowSendPhoto = allowSendPhoto && other.allowSendPhoto,
+            allowReceivePhoto = allowReceivePhoto && other.allowReceivePhoto,
+            allowSendRecordedVideo = allowSendRecordedVideo && other.allowSendRecordedVideo,
+            allowReceiveRecordedVideo = allowReceiveRecordedVideo && other.allowReceiveRecordedVideo,
+            allowVideoCall = allowVideoCall && other.allowVideoCall
+        )
+
     fun toJson(): JSONObject = JSONObject().apply {
         put("adultConfirmed18Plus", adultConfirmed18Plus)
         put("allowText", allowText)

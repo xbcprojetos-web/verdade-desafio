@@ -232,12 +232,24 @@ object ChaosEventSystem {
             players.size <= 2
         val remoteOnly = com.example.ui.gameengine.ContentDirectorAI.isCurrentSessionRemote()
 
-        val p1 = players.find { !activePlayerId.isNullOrBlank() && it.id == activePlayerId }
-            ?: players.find { activePlayerName.isNotBlank() && (it.nickname.equals(activePlayerName, true) || it.name.equals(activePlayerName, true)) }
-            ?: players.firstOrNull()
-        val p2 = players.find { !targetPlayerId.isNullOrBlank() && it.id == targetPlayerId }
-            ?: players.find { targetPlayerName.isNotBlank() && (it.nickname.equals(targetPlayerName, true) || it.name.equals(targetPlayerName, true)) }
-            ?: players.firstOrNull { it.id != p1?.id }
+        val hasExplicitActorIdentity = !activePlayerId.isNullOrBlank() || activePlayerName.isNotBlank()
+        val hasExplicitTargetIdentity = !targetPlayerId.isNullOrBlank() || targetPlayerName.isNotBlank()
+        val isConnectedMultiplayer = com.example.ui.gameengine.LocalRoomSyncEngine.currentRoom.value != null
+
+        val p1 = if (hasExplicitActorIdentity) {
+            com.example.ui.gameengine.ContentDirectorAI.resolveSessionPlayer(session, activePlayerId, activePlayerName)
+        } else if (!isConnectedMultiplayer) {
+            players.firstOrNull()
+        } else {
+            null
+        }
+        val p2 = if (hasExplicitTargetIdentity) {
+            com.example.ui.gameengine.ContentDirectorAI.resolveSessionPlayer(session, targetPlayerId, targetPlayerName)
+        } else if (!isConnectedMultiplayer && p1 != null) {
+            players.firstOrNull { it.id != p1.id }
+        } else {
+            null
+        }
 
         val allowPhysicalContact = if (remoteOnly) {
             false
@@ -426,11 +438,8 @@ object DynamicPromptEngine {
         val needsRemoteTranslation = com.example.ui.gameengine.ContentDirectorAI.isCurrentSessionRemote()
         return if (needsRemoteTranslation && !payload.item.remoteCompatible) {
             val session = com.example.ui.gameengine.SessionConstitution.activeSession
-            val players = session?.config?.players.orEmpty()
-            val p1 = players.find { !activePlayerId.isNullOrBlank() && it.id == activePlayerId }
-                ?: players.find { it.nickname.equals(payload.activePlayer, true) || it.name.equals(payload.activePlayer, true) }
-            val p2 = players.find { !targetPlayerId.isNullOrBlank() && it.id == targetPlayerId }
-                ?: players.find { it.nickname.equals(payload.targetPlayer, true) || it.name.equals(payload.targetPlayer, true) }
+            val p1 = com.example.ui.gameengine.ContentDirectorAI.resolveSessionPlayer(session, activePlayerId, payload.activePlayer)
+            val p2 = com.example.ui.gameengine.ContentDirectorAI.resolveSessionPlayer(session, targetPlayerId, payload.targetPlayer)
             val allowAudio = com.example.domain.DigitalConsentEvaluator.evaluateBilateralDigitalConsent(
                 actor = p1?.digitalPreferences,
                 target = p2?.digitalPreferences,
@@ -3589,9 +3598,13 @@ fun MechanicsEngine(
 
                     // Revogação imediata durante a partida: se as preferências físicas ou digitais mudarem
                     // e tornarem a carta atual incompatível, descarta e substitui automaticamente.
-                    val liveConsentSignature = activeSession.config.players.joinToString("|") { p ->
+                    val roomConsentSignature = activeRoomSession?.devices?.joinToString("|") { d ->
+                        "${d.id}:${d.physicalPreference}:${d.digitalPreferences}"
+                    }.orEmpty()
+                    val sessionConsentSignature = activeSession.config.players.joinToString("|") { p ->
                         "${p.id}:${p.physicalPreference}:${p.digitalPreferences}"
                     }
+                    val liveConsentSignature = "$roomConsentSignature##$sessionConsentSignature"
                     LaunchedEffect(liveConsentSignature, activeCardItem?.id, activeRoundState) {
                         val currentItem = activeCardItem ?: return@LaunchedEffect
                         if (activeRoundState !in setOf(RoundState.CONTENT_PRESENTATION, RoundState.PLAYER_ACTION)) {

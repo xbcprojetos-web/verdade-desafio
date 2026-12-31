@@ -79,6 +79,43 @@ data class UserProfileDoc(
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
 
+@Keep
+@IgnoreExtraProperties
+data class MemberConsentDoc(
+    @DocumentId val docId: String = "",
+    val memberUid: String = "",
+    val hostUid: String = "",
+    val deviceId: String = "",
+    val roomCode: String = "",
+    val roomInstanceId: String = "",
+    val adultConfirmed18Plus: Boolean = false,
+    val allowText: Boolean = false,
+    val allowSendAudio: Boolean = false,
+    val allowReceiveAudio: Boolean = false,
+    val allowSendPhoto: Boolean = false,
+    val allowReceivePhoto: Boolean = false,
+    val allowSendRecordedVideo: Boolean = false,
+    val allowReceiveRecordedVideo: Boolean = false,
+    val allowVideoCall: Boolean = false,
+    val revision: Long = 0L,
+    val confirmedRevision: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun toDigitalPreferences(): com.example.domain.DigitalInteractionPreferences =
+        com.example.domain.DigitalInteractionPreferences(
+            adultConfirmed18Plus = adultConfirmed18Plus,
+            allowText = allowText,
+            allowSendAudio = allowSendAudio,
+            allowReceiveAudio = allowReceiveAudio,
+            allowSendPhoto = allowSendPhoto,
+            allowReceivePhoto = allowReceivePhoto,
+            allowSendRecordedVideo = allowSendRecordedVideo,
+            allowReceiveRecordedVideo = allowReceiveRecordedVideo,
+            allowVideoCall = allowVideoCall
+        )
+}
+
 object OnlineRoomSerializer {
 
     private val allowedTurnPhases = setOf(
@@ -361,6 +398,72 @@ object OnlineRoomSerializer {
         "🟥" -> "MEN_ONLY"
         "🟪" -> "ANY_PARTICIPANT"
         else -> "UNSPECIFIED"
+    }
+
+    fun buildMemberConsentCreateMap(
+        memberUid: String,
+        hostUid: String,
+        deviceId: String,
+        roomCode: String,
+        roomInstanceId: String,
+        preferences: com.example.domain.DigitalInteractionPreferences,
+        revision: Long,
+        confirmedRevision: Long
+    ): Map<String, Any> {
+        val safeRev = revision.coerceIn(1L, 100000L)
+        val safeConfirmed = confirmedRevision.coerceIn(0L, safeRev)
+        return mapOf(
+            "memberUid" to memberUid.take(128),
+            "hostUid" to hostUid.take(128),
+            "deviceId" to deviceId.take(64),
+            "roomCode" to roomCode.take(8),
+            "roomInstanceId" to roomInstanceId.take(64),
+            "adultConfirmed18Plus" to preferences.adultConfirmed18Plus,
+            "allowText" to preferences.allowText,
+            "allowSendAudio" to preferences.allowSendAudio,
+            "allowReceiveAudio" to preferences.allowReceiveAudio,
+            "allowSendPhoto" to preferences.allowSendPhoto,
+            "allowReceivePhoto" to preferences.allowReceivePhoto,
+            "allowSendRecordedVideo" to preferences.allowSendRecordedVideo,
+            "allowReceiveRecordedVideo" to preferences.allowReceiveRecordedVideo,
+            "allowVideoCall" to preferences.allowVideoCall,
+            "revision" to safeRev,
+            "confirmedRevision" to safeConfirmed,
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+    }
+
+    fun buildMemberConsentOwnerUpdateMap(
+        preferences: com.example.domain.DigitalInteractionPreferences,
+        revision: Long,
+        isHostSelf: Boolean
+    ): Map<String, Any> {
+        val safeRev = revision.coerceIn(1L, 100000L)
+        val base = mutableMapOf<String, Any>(
+            "adultConfirmed18Plus" to preferences.adultConfirmed18Plus,
+            "allowText" to preferences.allowText,
+            "allowSendAudio" to preferences.allowSendAudio,
+            "allowReceiveAudio" to preferences.allowReceiveAudio,
+            "allowSendPhoto" to preferences.allowSendPhoto,
+            "allowReceivePhoto" to preferences.allowReceivePhoto,
+            "allowSendRecordedVideo" to preferences.allowSendRecordedVideo,
+            "allowReceiveRecordedVideo" to preferences.allowReceiveRecordedVideo,
+            "allowVideoCall" to preferences.allowVideoCall,
+            "revision" to safeRev,
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        if (isHostSelf) {
+            base["confirmedRevision"] = safeRev
+        }
+        return base
+    }
+
+    fun buildMemberConsentHostConfirmMap(confirmedRevision: Long): Map<String, Any> {
+        return mapOf(
+            "confirmedRevision" to confirmedRevision.coerceIn(0L, 100000L),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
     }
 
     fun mapRuleEnumToGender(raw: String?): String = when (raw?.trim()?.uppercase()) {
