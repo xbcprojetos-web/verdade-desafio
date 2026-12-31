@@ -1,0 +1,324 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Shared helpers
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && !id.matches('.*(/|\\.\\.).*');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // 3. Domain validators
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasOnly([
+        'userId',
+        'displayName',
+        'avatarEmoji',
+        'gender',
+        'physicalPreference',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.userId == userId
+      && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 40
+      && data.avatarEmoji is string && data.avatarEmoji.size() >= 1 && data.avatarEmoji.size() <= 16
+      && data.gender in ['UNSPECIFIED', 'FEMALE', 'MALE', 'OTHER']
+      && data.physicalPreference in ['UNSPECIFIED', 'NO_PHYSICAL', 'WOMEN_ONLY', 'MEN_ONLY', 'ANY_PARTICIPANT']
+      && data.createdAt is timestamp && data.createdAt <= request.time
+      && data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidOnlineRoom(data, roomCode) {
+      return data.keys().hasOnly([
+        'roomCode',
+        'roomInstanceId',
+        'hostUid',
+        'hostDeviceId',
+        'memberUids',
+        'roomState',
+        'selectedPack',
+        'intensityLevel',
+        'atmosphereTheme',
+        'timeLimitSeconds',
+        'countdownSeconds',
+        'currentRoundNumber',
+        'currentCardText',
+        'currentTurnPlayerName',
+        'currentTurnDeviceId',
+        'currentTurnPhase',
+        'currentTurnChoiceType',
+        'currentTargetPlayerName',
+        'truthLocked',
+        'dareLocked',
+        'chaosRemaining',
+        'tvModeEnabled',
+        'latestNudgeTimestamp',
+        'latestNudgeDeviceId',
+        'devicesJson',
+        'reactionsJson',
+        'voteStateJson',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.roomCode is string && data.roomCode == roomCode && data.roomCode.size() >= 4 && data.roomCode.size() <= 8
+      && data.roomInstanceId is string && data.roomInstanceId.size() >= 1 && data.roomInstanceId.size() <= 64
+      && data.hostUid is string && data.hostUid.size() >= 1 && data.hostUid.size() <= 128
+      && data.hostDeviceId is string && data.hostDeviceId.size() >= 1 && data.hostDeviceId.size() <= 64
+      && data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 12
+      && data.hostUid in data.memberUids
+      && data.roomState in ['LOBBY_WAITING', 'CONFIGURING', 'READY_TO_START', 'GAME_IN_PROGRESS', 'ENDED']
+      && data.selectedPack is string && data.selectedPack.size() <= 64
+      && data.intensityLevel is int && data.intensityLevel >= 1 && data.intensityLevel <= 5
+      && data.atmosphereTheme is string && data.atmosphereTheme.size() <= 64
+      && data.timeLimitSeconds is int && data.timeLimitSeconds >= 0 && data.timeLimitSeconds <= 600
+      && data.countdownSeconds is int && data.countdownSeconds >= 0 && data.countdownSeconds <= 10
+      && data.currentRoundNumber is int && data.currentRoundNumber >= 0 && data.currentRoundNumber <= 10000
+      && data.currentCardText is string && data.currentCardText.size() <= 2000
+      && data.currentTurnPlayerName is string && data.currentTurnPlayerName.size() <= 64
+      && data.currentTurnDeviceId is string && data.currentTurnDeviceId.size() <= 64
+      && data.currentTurnPhase in [
+        'IDLE',
+        'WAITING_ROUND',
+        'SELECTING_PLAYER',
+        'PLAYER_REVEAL',
+        'GAME_MASTER_INTRO',
+        'PLAYER_CONFIRMATION',
+        'CONTENT_SELECTION',
+        'CONTENT_PRESENTATION',
+        'PLAYER_ACTION',
+        'RESULT_PROCESSING',
+        'ROUND_SUMMARY',
+        'NEXT_ROUND'
+      ]
+      && data.currentTurnChoiceType is string && data.currentTurnChoiceType.size() <= 32
+      && data.currentTargetPlayerName is string && data.currentTargetPlayerName.size() <= 64
+      && data.truthLocked is bool
+      && data.dareLocked is bool
+      && data.chaosRemaining is int && data.chaosRemaining >= 0 && data.chaosRemaining <= 10
+      && data.tvModeEnabled is bool
+      && data.latestNudgeTimestamp is int && data.latestNudgeTimestamp >= 0
+      && data.latestNudgeDeviceId is string && data.latestNudgeDeviceId.size() <= 64
+      && data.devicesJson is string && data.devicesJson.size() <= 16000
+      && data.reactionsJson is string && data.reactionsJson.size() <= 8000
+      && data.voteStateJson is string && data.voteStateJson.size() <= 4000
+      && data.createdAt is timestamp && data.createdAt <= request.time
+      && data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidRoomAction(data, roomCode) {
+      return data.keys().hasOnly([
+        'senderUid',
+        'hostUid',
+        'senderDeviceId',
+        'roomCode',
+        'roomInstanceId',
+        'actionType',
+        'payloadJson',
+        'createdAt'
+      ])
+      && data.senderUid is string && data.senderUid.size() >= 1 && data.senderUid.size() <= 128
+      && data.hostUid is string && data.hostUid.size() >= 1 && data.hostUid.size() <= 128
+      && data.senderDeviceId is string && data.senderDeviceId.size() >= 1 && data.senderDeviceId.size() <= 64
+      && data.roomCode is string && data.roomCode == roomCode && data.roomCode.size() >= 4 && data.roomCode.size() <= 8
+      && data.roomInstanceId is string && data.roomInstanceId.size() >= 1 && data.roomInstanceId.size() <= 64
+      && data.actionType in [
+        'JOIN_ROOM',
+        'LEAVE_ROOM',
+        'TOGGLE_READY',
+        'UPDATE_PROFILE',
+        'SEND_REACTION',
+        'TURN_ACTION',
+        'CAST_VOTE',
+        'COMPLETE_SECRET',
+        'REVEAL_SECRET'
+      ]
+      && data.payloadJson is string && data.payloadJson.size() <= 4000
+      && data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidSecretDoc(data, roomCode, targetUid) {
+      return data.keys().hasOnly([
+        'targetUid',
+        'hostUid',
+        'roomCode',
+        'cardId',
+        'targetPlayerId',
+        'targetPlayerName',
+        'senderName',
+        'title',
+        'challengeText',
+        'secretType',
+        'completed',
+        'revealed',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.targetUid is string && data.targetUid == targetUid && data.targetUid.size() >= 1 && data.targetUid.size() <= 128
+      && data.hostUid is string && data.hostUid.size() >= 1 && data.hostUid.size() <= 128
+      && data.roomCode is string && data.roomCode == roomCode && data.roomCode.size() >= 4 && data.roomCode.size() <= 8
+      && data.cardId is string && data.cardId.size() >= 1 && data.cardId.size() <= 64
+      && data.targetPlayerId is string && data.targetPlayerId.size() >= 1 && data.targetPlayerId.size() <= 64
+      && data.targetPlayerName is string && data.targetPlayerName.size() >= 1 && data.targetPlayerName.size() <= 64
+      && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 64
+      && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+      && data.challengeText is string && data.challengeText.size() >= 1 && data.challengeText.size() <= 1000
+      && data.secretType in ['SECRET_MISSION', 'SABOTAGE']
+      && data.completed is bool
+      && data.revealed is bool
+      && data.createdAt is timestamp && data.createdAt <= request.time
+      && data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // 4. Collection rules
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow create: if isSignedIn() && isValidId(userId) && request.auth.uid == userId
+        && isValidUserProfile(incoming(), userId);
+      allow update: if isSignedIn() && isValidId(userId) && request.auth.uid == userId
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    match /online_rooms/{roomCode} {
+      // Exact PIN lookup for authenticated players joining a room
+      allow get: if isSignedIn() && isValidId(roomCode);
+
+      // Filtered query only: user must filter by memberUids array-contains uid
+      allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+      allow create: if isSignedIn()
+        && isValidId(roomCode)
+        && incoming().hostUid == request.auth.uid
+        && incoming().memberUids.size() == 1
+        && incoming().memberUids[0] == request.auth.uid
+        && incoming().roomState != 'ENDED'
+        && isValidOnlineRoom(incoming(), roomCode);
+
+      allow update: if isSignedIn()
+        && isValidId(roomCode)
+        && isValidOnlineRoom(incoming(), roomCode)
+        && existing().roomState != 'ENDED'
+        && incoming().hostUid == existing().hostUid
+        && incoming().hostDeviceId == existing().hostDeviceId
+        && incoming().roomInstanceId == existing().roomInstanceId
+        && incoming().createdAt == existing().createdAt
+        && (
+          // Host authoritative state update
+          existing().hostUid == request.auth.uid
+          || (
+            // Authenticated guest joining an open waiting room by adding only their own UID
+            !(request.auth.uid in existing().memberUids)
+            && request.auth.uid in incoming().memberUids
+            && incoming().memberUids.size() == existing().memberUids.size() + 1
+            && incoming().memberUids.hasAll(existing().memberUids)
+            && existing().roomState != 'GAME_IN_PROGRESS'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt'])
+          )
+          || (
+            // Authenticated guest leaving by removing only their own UID
+            request.auth.uid in existing().memberUids
+            && existing().hostUid != request.auth.uid
+            && !(request.auth.uid in incoming().memberUids)
+            && incoming().memberUids.size() == existing().memberUids.size() - 1
+            && existing().memberUids.hasAll(incoming().memberUids)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isSignedIn() && isValidId(roomCode) && existing().hostUid == request.auth.uid;
+
+      match /actions/{actionId} {
+        allow get: if isSignedIn()
+          && isValidId(roomCode)
+          && isValidId(actionId)
+          && (existing().senderUid == request.auth.uid || existing().hostUid == request.auth.uid);
+
+        allow list: if isSignedIn()
+          && isValidId(roomCode)
+          && resource.data.hostUid == request.auth.uid;
+
+        allow create: if isSignedIn()
+          && isValidId(roomCode)
+          && isValidId(actionId)
+          && isValidRoomAction(incoming(), roomCode)
+          && incoming().senderUid == request.auth.uid
+          && exists(/databases/$(database)/documents/online_rooms/$(roomCode))
+          && get(/databases/$(database)/documents/online_rooms/$(roomCode)).data.roomState != 'ENDED'
+          && get(/databases/$(database)/documents/online_rooms/$(roomCode)).data.hostUid == incoming().hostUid
+          && request.auth.uid in get(/databases/$(database)/documents/online_rooms/$(roomCode)).data.memberUids;
+
+        allow update: if false;
+
+        allow delete: if isSignedIn()
+          && isValidId(roomCode)
+          && isValidId(actionId)
+          && (existing().hostUid == request.auth.uid || existing().senderUid == request.auth.uid);
+      }
+
+      match /secrets/{targetUid} {
+        allow get: if isSignedIn()
+          && isValidId(roomCode)
+          && isValidId(targetUid)
+          && (
+            request.auth.uid == targetUid
+            || existing().hostUid == request.auth.uid
+            || (
+              existing().revealed == true
+              && exists(/databases/$(database)/documents/online_rooms/$(roomCode))
+              && request.auth.uid in get(/databases/$(database)/documents/online_rooms/$(roomCode)).data.memberUids
+            )
+          );
+
+        allow list: if isSignedIn()
+          && isValidId(roomCode)
+          && (resource.data.hostUid == request.auth.uid || resource.data.targetUid == request.auth.uid);
+
+        allow create: if isSignedIn()
+          && isValidId(roomCode)
+          && isValidId(targetUid)
+          && isValidSecretDoc(incoming(), roomCode, targetUid)
+          && incoming().hostUid == request.auth.uid
+          && exists(/databases/$(database)/documents/online_rooms/$(roomCode))
+          && get(/databases/$(database)/documents/online_rooms/$(roomCode)).data.hostUid == request.auth.uid
+          && get(/databases/$(database)/documents/online_rooms/$(roomCode)).data.roomState != 'ENDED';
+
+        allow update: if isSignedIn()
+          && isValidId(roomCode)
+          && isValidId(targetUid)
+          && isValidSecretDoc(incoming(), roomCode, targetUid)
+          && incoming().hostUid == existing().hostUid
+          && incoming().targetUid == existing().targetUid
+          && incoming().createdAt == existing().createdAt
+          && (
+            existing().hostUid == request.auth.uid
+            || (
+              request.auth.uid == targetUid
+              && incoming().diff(existing()).affectedKeys().hasOnly(['completed', 'revealed', 'updatedAt'])
+            )
+          );
+
+        allow delete: if isSignedIn()
+          && isValidId(roomCode)
+          && isValidId(targetUid)
+          && existing().hostUid == request.auth.uid;
+      }
+    }
+  }
+}

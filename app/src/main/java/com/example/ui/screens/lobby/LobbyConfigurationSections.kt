@@ -160,6 +160,9 @@ fun LobbyExperienceAndFormatSection(
     participationFormat: ParticipationFormat,
     onSelectParticipationFormat: (ParticipationFormat) -> Unit,
     onOpenJoinModal: () -> Unit,
+    isOnlineModeSelected: Boolean = false,
+    onSelectOnlineMode: ((Boolean) -> Unit)? = null,
+    onlineAuthContent: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val supportsModes = GameIdentityContract.supportsModeSelection(canonicalGameId)
@@ -303,7 +306,10 @@ fun LobbyExperienceAndFormatSection(
                     icon = "📱",
                     selected = participationFormat == ParticipationFormat.SHARED_DEVICE,
                     enabled = true,
-                    onClick = { onSelectParticipationFormat(ParticipationFormat.SHARED_DEVICE) },
+                    onClick = {
+                        onSelectOnlineMode?.invoke(false)
+                        onSelectParticipationFormat(ParticipationFormat.SHARED_DEVICE)
+                    },
                     testTag = "lobby_format_shared_device"
                 )
 
@@ -312,11 +318,36 @@ fun LobbyExperienceAndFormatSection(
                         title = "Cada pessoa no seu celular (Wi-Fi local)",
                         subtitle = "Crie uma sala na mesma rede Wi-Fi/LAN. Convidados entram por QR Code ou PIN no app ou navegador.",
                         icon = "📶",
-                        selected = participationFormat == ParticipationFormat.INDIVIDUAL_DEVICES,
+                        selected = participationFormat == ParticipationFormat.INDIVIDUAL_DEVICES && !isOnlineModeSelected,
                         enabled = true,
-                        onClick = { onSelectParticipationFormat(ParticipationFormat.INDIVIDUAL_DEVICES) },
+                        onClick = {
+                            onSelectOnlineMode?.invoke(false)
+                            onSelectParticipationFormat(ParticipationFormat.INDIVIDUAL_DEVICES)
+                        },
                         testTag = "lobby_format_individual_devices"
                     )
+
+                    if (onSelectOnlineMode != null) {
+                        ParticipationFormatCard(
+                            title = "Online à distância (Internet)",
+                            subtitle = "Jogue cada pessoa na sua casa pela internet. Crie uma sala online e compartilhe o PIN.",
+                            icon = "🌐",
+                            selected = participationFormat == ParticipationFormat.INDIVIDUAL_DEVICES && isOnlineModeSelected,
+                            enabled = true,
+                            onClick = {
+                                onSelectOnlineMode(true)
+                                onSelectParticipationFormat(ParticipationFormat.INDIVIDUAL_DEVICES)
+                            },
+                            testTag = "lobby_format_online_firebase"
+                        )
+                    }
+
+                    if (participationFormat == ParticipationFormat.INDIVIDUAL_DEVICES &&
+                        isOnlineModeSelected &&
+                        onlineAuthContent != null
+                    ) {
+                        onlineAuthContent()
+                    }
 
                     OutlinedButton(
                         onClick = onOpenJoinModal,
@@ -337,7 +368,7 @@ fun LobbyExperienceAndFormatSection(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Entrar na sala de outra pessoa (PIN / QR)",
+                            text = "Entrar na sala de outra pessoa (Online / PIN / QR)",
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -828,6 +859,8 @@ fun LobbySummaryAndActionSection(
     canProceed: Boolean,
     blockingHint: String?,
     onPrimaryAction: () -> Unit,
+    isOnlineMode: Boolean = false,
+    isCreatingOnlineRoom: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val gameName = GameIdentityContract.displayNameForGame(canonicalGameId)
@@ -881,7 +914,11 @@ fun LobbySummaryAndActionSection(
                     modifier = Modifier.weight(1f)
                 )
                 SummaryMiniChip(
-                    label = if (isLanMode) "📶 Sala Wi-Fi Local" else "📱 $localParticipantsCount jogadores",
+                    label = when {
+                        isLanMode && isOnlineMode -> "🌐 Sala Online (Internet)"
+                        isLanMode -> "📶 Sala Wi-Fi Local"
+                        else -> "📱 $localParticipantsCount jogadores"
+                    },
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -898,10 +935,10 @@ fun LobbySummaryAndActionSection(
 
             Button(
                 onClick = onPrimaryAction,
-                enabled = canProceed,
+                enabled = canProceed && !isCreatingOnlineRoom,
                 shape = RoundedCornerShape(16.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = VDColorPalette.VibrantRed,
+                    containerColor = if (isLanMode && isOnlineMode) Color(0xFF0284C7) else VDColorPalette.VibrantRed,
                     contentColor = VDColorPalette.IceWhite,
                     disabledContainerColor = VDColorPalette.DarkSlateLight,
                     disabledContentColor = VDColorPalette.SoftTextSlate
@@ -912,13 +949,22 @@ fun LobbySummaryAndActionSection(
                     .testTag(if (isLanMode) "btn_create_lan_room" else "btn_start_match_lobby")
             ) {
                 Icon(
-                    imageVector = if (isLanMode) Icons.Default.WifiTethering else Icons.Default.PlayArrow,
+                    imageVector = when {
+                        isLanMode && isOnlineMode -> Icons.Default.Public
+                        isLanMode -> Icons.Default.WifiTethering
+                        else -> Icons.Default.PlayArrow
+                    },
                     contentDescription = null,
                     modifier = Modifier.size(20.dp)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = if (isLanMode) "Criar Sala Local (Wi-Fi)" else "Iniciar Partida",
+                    text = when {
+                        isLanMode && isOnlineMode && isCreatingOnlineRoom -> "Criando Sala Online..."
+                        isLanMode && isOnlineMode -> "Criar Sala Online (Internet)"
+                        isLanMode -> "Criar Sala Local (Wi-Fi)"
+                        else -> "Iniciar Partida"
+                    },
                     fontSize = 15.sp,
                     fontWeight = FontWeight.ExtraBold
                 )

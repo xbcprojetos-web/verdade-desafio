@@ -36,7 +36,7 @@ class RelationshipViewModel(application: Application) : AndroidViewModel(applica
     }
 
     // Navigation State
-    private val _currentScreen = MutableStateFlow("HOME")
+    private val _currentScreen = MutableStateFlow("SPLASH")
     val currentScreen: StateFlow<String> = _currentScreen
 
     val selectedExperienceId = MutableStateFlow<String?>(null)
@@ -419,10 +419,12 @@ class RelationshipViewModel(application: Application) : AndroidViewModel(applica
     }
 
     fun completePreload() {
-        if (!com.example.domain.profile.PlayerProfileManager.isProfileCreated(getApplication())) {
-            _currentScreen.value = "INITIAL_SETUP"
+        val app = getApplication<Application>()
+        val isGoogleSignedIn = com.example.firebase.currentFirebaseUserSafe(app) != null
+        _currentScreen.value = if (isGoogleSignedIn) {
+            "HOME"
         } else {
-            _currentScreen.value = "HOME"
+            "WELCOME_ACCESS"
         }
     }
 

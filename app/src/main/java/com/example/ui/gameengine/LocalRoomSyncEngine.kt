@@ -1,11 +1,17 @@
 package com.example.ui.gameengine
 
+import android.content.Context
 import android.util.Log
 import androidx.compose.runtime.State
+import com.example.firebase.OnlineRoomSerializer
+import com.example.firebase.OnlineRoomTransportController
+import com.example.firebase.RoomActionDoc
 import com.example.network.CloudRoomRelayEngine
 import com.example.network.LocalLanDiscovery
 import com.example.network.LocalNetworkEngine
 import com.example.network.RoomSyncProtocol
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -110,6 +116,20 @@ object LocalRoomSyncEngine {
 
     @Volatile
     private var cloudRelayEnabledForCurrentRoom: Boolean = false
+
+    enum class RoomTransportMode {
+        LOCAL_LAN,
+        CLOUD_FIREBASE
+    }
+
+    private val _transportMode = MutableStateFlow(RoomTransportMode.LOCAL_LAN)
+    val transportModeFlow: StateFlow<RoomTransportMode> = _transportMode.asStateFlow()
+
+    @Volatile
+    private var hasSeenSelfInOnlineRoom: Boolean = false
+
+    fun isOnlineCloudRoom(): Boolean =
+        _transportMode.value == RoomTransportMode.CLOUD_FIREBASE && _currentRoom.value != null
 
     @Volatile
     var connectionStatusMessage: String = "Pronto"
@@ -284,6 +304,8 @@ object LocalRoomSyncEngine {
             closedRoomCodes.remove(code)
             activeGuestDeviceId = null
             cloudRelayEnabledForCurrentRoom = enableCloudRelay
+            _transportMode.value = RoomTransportMode.LOCAL_LAN
+            hasSeenSelfInOnlineRoom = false
             isShuttingDownRoom = false
 
             authRegistry.issueCredential(
@@ -347,6 +369,345 @@ object LocalRoomSyncEngine {
         }
 
         return newRoom
+    }
+
+    /**
+     * Create an Internet-accessible Online Multiplayer Room synchronized via Firebase Firestore.
+     * Requires an authenticated Google Sign-In session.
+     */
+    suspend fun createOnlineRoom(
+        context: Context,
+        hostName: String,
+        isTvMode: Boolean = false,
+        hostGender: String = "Não informado",
+        hostPhysicalPreference: String = "",
+        hostPlayerLevel: Int = 1,
+        hostAvatar: String = ""
+    ): Result<LocalRoomSession> {
+        if (_currentRoom.value != null) {
+            leaveRoom()
+        }
+
+        val codeResult = OnlineRoomTransportController.allocateAvailableRoomCode(context)
+        if (codeResult.isFailure) {
+            val err = codeResult.exceptionOrNull() ?: IllegalStateException("Falha ao gerar PIN online.")
+            connectionStatusMessage = err.message ?: "Não foi possível criar a sala online."
+            return Result.failure(err)
+        }
+        val code = codeResult.getOrThrow()
+        val roomInstanceId = UUID.randomUUID().toString()
+        val safeHostName = hostName.trim().ifBlank { "Anfitrião" }.take(24)
+        val resolvedAvatar = hostAvatar.trim().take(8).ifBlank { if (isTvMode) "📺" else "👑" }
+        val hostDevice = ConnectedDevice(
+            id = myDeviceId,
+            name = safeHostName,
+            role = if (isTvMode) DeviceRole.TV_DISPLAY else DeviceRole.HOST,
+            avatarEmoji = resolvedAvatar,
+            isReady = true,
+            gender = sanitizeGender(hostGender),
+            physicalPreference = sanitizePhysicalPreference(hostPhysicalPreference),
+            playerLevel = hostPlayerLevel.coerceAtLeast(1),
+            connectionStatus = ParticipantConnectionStatus.CONNECTED
+        )
+
+        val newRoom = LocalRoomSession(
+            roomCode = code,
+            roomInstanceId = roomInstanceId,
+            hostDeviceId = myDeviceId,
+            roomState = RoomState.LOBBY_WAITING,
+            devices = listOf(hostDevice),
+            snapshot = RoomSessionSnapshot(
+                roomName = "Sala Online #$code",
+                hostName = safeHostName
+            ),
+            isTvModeEnabled = isTvMode
+        )
+
+        val startResult = OnlineRoomTransportController.startHostOnlineRoom(
+            context = context,
+            session = newRoom,
+            hostProfile = hostDevice,
+            onIncomingAction = { action -> handleOnlineActionOnHost(action) }
+        )
+        if (startResult.isFailure) {
+            val err = startResult.exceptionOrNull() ?: IllegalStateException("Erro ao publicar sala online.")
+            connectionStatusMessage = err.message ?: "Falha ao criar sala online."
+            return Result.failure(err)
+        }
+
+        synchronized(lifecycleLock) {
+            closedRoomCodes.remove(code)
+            activeGuestDeviceId = null
+            cloudRelayEnabledForCurrentRoom = false
+            _transportMode.value = RoomTransportMode.CLOUD_FIREBASE
+            hasSeenSelfInOnlineRoom = true
+            isShuttingDownRoom = false
+
+            authRegistry.issueCredential(
+                deviceId = myDeviceId,
+                role = hostDevice.role,
+                roomInstanceId = roomInstanceId,
+                roomCode = code
+            )
+
+            _currentRoom.value = newRoom
+            activeRoomsRegistry[code] = newRoom
+            _recentReactions.clear()
+            _recentReactionsFlow.value = emptyList()
+            connectionStatusMessage = "Sala Online #$code ativa 🌐"
+
+            reconnectionGraceJobs.values.forEach { it.cancel() }
+            reconnectionGraceJobs.clear()
+            deviceConnectionEpochs.clear()
+        }
+
+        return Result.success(newRoom)
+    }
+
+    /**
+     * Join an Internet-accessible Online Multiplayer Room by PIN via Firebase Firestore.
+     * Requires an authenticated Google Sign-In session.
+     */
+    suspend fun joinOnlineRoom(
+        context: Context,
+        code: String,
+        guestName: String,
+        avatar: String = "😃",
+        gender: String = "Não informado",
+        physicalPreference: String = "",
+        playerLevel: Int = 1
+    ): Result<LocalRoomSession> {
+        val cleanPin = code.filter { it.isDigit() }.take(8)
+        val safeName = guestName.trim().take(24)
+        if (cleanPin.length < 4) {
+            val msg = "Digite um PIN válido (4 a 6 dígitos)."
+            connectionStatusMessage = msg
+            return Result.failure(IllegalArgumentException(msg))
+        }
+        if (safeName.isBlank()) {
+            val msg = "Informe seu apelido para entrar."
+            connectionStatusMessage = msg
+            return Result.failure(IllegalArgumentException(msg))
+        }
+
+        val uid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
+        if (uid.isNullOrBlank()) {
+            val msg = "Entre com sua conta Google para participar de salas online."
+            connectionStatusMessage = msg
+            return Result.failure(IllegalStateException(msg))
+        }
+
+        if (_currentRoom.value != null) {
+            leaveRoom()
+        }
+
+        val guestDeviceId = OnlineRoomTransportController.canonicalCloudDeviceId(uid)
+        val guestDevice = ConnectedDevice(
+            id = guestDeviceId,
+            name = safeName,
+            role = DeviceRole.GUEST,
+            avatarEmoji = avatar.trim().take(8).ifBlank { "😃" },
+            isReady = false,
+            gender = sanitizeGender(gender),
+            physicalPreference = sanitizePhysicalPreference(physicalPreference),
+            playerLevel = playerLevel.coerceAtLeast(1),
+            connectionStatus = ParticipantConnectionStatus.CONNECTED
+        )
+
+        hasSeenSelfInOnlineRoom = false
+        val joinResult = OnlineRoomTransportController.joinGuestOnlineRoom(
+            context = context,
+            roomCode = cleanPin,
+            guestDevice = guestDevice,
+            onRoomUpdated = { doc ->
+                val synced = OnlineRoomSerializer.toLocalRoomSession(doc)
+                val isSelfPresent = synced.devices.any { it.id == guestDeviceId }
+                if (isSelfPresent) {
+                    hasSeenSelfInOnlineRoom = true
+                }
+                if (hasSeenSelfInOnlineRoom && (!isSelfPresent || uid !in doc.memberUids)) {
+                    handleGuestRoomTerminated("Você foi removido da sala pelo anfitrião.")
+                } else {
+                    val effectiveSession = if (!isSelfPresent && !hasSeenSelfInOnlineRoom) {
+                        synced.copy(devices = synced.devices + guestDevice)
+                    } else {
+                        synced
+                    }
+                    handleGuestSyncedSession(effectiveSession)
+                }
+            },
+            onRoomEnded = { reason ->
+                handleGuestRoomTerminated(reason)
+            }
+        )
+
+        if (joinResult.isFailure) {
+            val err = joinResult.exceptionOrNull() ?: IllegalStateException("Sala online #$cleanPin não encontrada.")
+            connectionStatusMessage = err.message ?: "Não foi possível entrar na sala online."
+            return Result.failure(err)
+        }
+
+        val initialDoc = joinResult.getOrThrow()
+        val initialSession = OnlineRoomSerializer.toLocalRoomSession(initialDoc)
+        val seededSession = if (initialSession.devices.any { it.id == guestDeviceId }) {
+            hasSeenSelfInOnlineRoom = true
+            initialSession
+        } else {
+            initialSession.copy(devices = initialSession.devices + guestDevice)
+        }
+
+        synchronized(lifecycleLock) {
+            closedRoomCodes.remove(cleanPin)
+            activeGuestDeviceId = guestDeviceId
+            cloudRelayEnabledForCurrentRoom = false
+            _transportMode.value = RoomTransportMode.CLOUD_FIREBASE
+            isShuttingDownRoom = false
+            _currentRoom.value = seededSession
+            _recentReactionsFlow.value = seededSession.activeReactions
+            connectionStatusMessage = "Conectado à sala online #$cleanPin 🌐"
+        }
+
+        return Result.success(seededSession)
+    }
+
+    internal fun handleOnlineActionOnHost(action: RoomActionDoc): Boolean {
+        synchronized(lifecycleLock) {
+            val room = _currentRoom.value ?: return false
+            if (!isMyDeviceHost() || _transportMode.value != RoomTransportMode.CLOUD_FIREBASE) return false
+            if (isShuttingDownRoom || room.roomState.isTerminal()) return false
+            if (action.roomCode != room.roomCode || action.roomInstanceId != room.roomInstanceId) return false
+            if (action.senderUid.isBlank()) return false
+
+            val boundDeviceId = OnlineRoomTransportController.resolveDeviceIdForUid(action.senderUid)
+                ?: OnlineRoomTransportController.canonicalCloudDeviceId(action.senderUid)
+
+            return when (action.actionType) {
+                "JOIN_ROOM" -> {
+                    runCatching {
+                        val payload = JSONObject(action.payloadJson)
+                        val name = payload.optString("name", "Convidado").trim().take(24).ifBlank { "Convidado" }
+                        val avatar = payload.optString("avatar", "😃").trim().take(8).ifBlank { "😃" }
+                        val gender = sanitizeGender(payload.optString("gender", "Não informado"))
+                        val pref = sanitizePhysicalPreference(payload.optString("physicalPreference", ""))
+                        val level = payload.optInt("playerLevel", 1).coerceAtLeast(1)
+
+                        OnlineRoomTransportController.registerGuestUid(boundDeviceId, action.senderUid)
+                        authRegistry.issueCredential(
+                            deviceId = boundDeviceId,
+                            role = DeviceRole.GUEST,
+                            roomInstanceId = room.roomInstanceId,
+                            roomCode = room.roomCode
+                        )
+                        val guestDevice = ConnectedDevice(
+                            id = boundDeviceId,
+                            name = name,
+                            role = DeviceRole.GUEST,
+                            avatarEmoji = avatar,
+                            isReady = false,
+                            gender = gender,
+                            physicalPreference = pref,
+                            playerLevel = level,
+                            connectionStatus = ParticipantConnectionStatus.CONNECTED
+                        )
+                        handleGuestConnectedOnHost(guestDevice, expectedRoomInstanceId = room.roomInstanceId)
+                        true
+                    }.getOrDefault(false)
+                }
+
+                "LEAVE_ROOM" -> {
+                    OnlineRoomTransportController.unregisterDevice(boundDeviceId)
+                    handleGuestDisconnectedOnHost(boundDeviceId, expectedRoomInstanceId = room.roomInstanceId)
+                }
+
+                "TOGGLE_READY" -> {
+                    toggleReadyStateForDeviceOnHost(boundDeviceId)
+                }
+
+                "UPDATE_PROFILE" -> {
+                    runCatching {
+                        val payload = JSONObject(action.payloadJson)
+                        applyAuthorizedProfileUpdate(
+                            actorDeviceId = boundDeviceId,
+                            targetDeviceId = boundDeviceId,
+                            name = if (payload.has("name")) payload.optString("name", "") else null,
+                            avatar = if (payload.has("avatar")) payload.optString("avatar", "") else null,
+                            gender = if (payload.has("gender")) payload.optString("gender", "") else null,
+                            physicalPreference = if (payload.has("physicalPreference")) {
+                                payload.optString("physicalPreference", "")
+                            } else {
+                                null
+                            }
+                        )
+                    }.getOrDefault(false)
+                }
+
+                "SEND_REACTION" -> {
+                    val senderDevice = room.devices.find { it.id == boundDeviceId } ?: return false
+                    runCatching {
+                        val payload = JSONObject(action.payloadJson)
+                        val emoji = payload.optString("emoji", "🔥").trim().take(8).ifBlank { "🔥" }
+                        sendReactionOnHost(emoji, senderDevice.name)
+                        true
+                    }.getOrDefault(false)
+                }
+
+                "TURN_ACTION" -> {
+                    val senderDevice = room.devices.find { it.id == boundDeviceId } ?: return false
+                    runCatching {
+                        val payload = JSONObject(action.payloadJson)
+                        val turnAct = payload.optString("action", "").trim().uppercase().take(32)
+                        val allowedActions = setOf(
+                            "SELECT_TRUTH",
+                            "SELECT_DARE",
+                            "SELECT_CHAOS",
+                            "ACCEPT_CARD",
+                            "COMPLETE_TURN",
+                            "FORFEIT_TURN"
+                        )
+                        val isCallerTurn = room.currentTurnDeviceId == senderDevice.id ||
+                            (room.currentTurnDeviceId.isBlank() &&
+                                senderDevice.name.equals(room.currentTurnPlayerName, ignoreCase = true))
+                        if (turnAct in allowedActions && isCallerTurn) {
+                            _remoteTurnCommand.value = RemoteTurnCommand(
+                                commandId = "TC_${turnCommandSeq.incrementAndGet()}",
+                                senderDeviceId = senderDevice.id,
+                                senderName = senderDevice.name,
+                                action = turnAct
+                            )
+                            true
+                        } else {
+                            false
+                        }
+                    }.getOrDefault(false)
+                }
+
+                "CAST_VOTE" -> {
+                    runCatching {
+                        val payload = JSONObject(action.payloadJson)
+                        val choice = payload.optString("chosenOption", "").trim().take(80)
+                        if (choice.isNotBlank()) castSimultaneousVoteOnHost(boundDeviceId, choice) else false
+                    }.getOrDefault(false)
+                }
+
+                "COMPLETE_SECRET" -> {
+                    markSecretCardCompletedByActor(
+                        actorDeviceId = boundDeviceId,
+                        isActorHost = false,
+                        cardId = action.payloadJson
+                    )
+                }
+
+                "REVEAL_SECRET" -> {
+                    revealSecretCardByActor(
+                        actorDeviceId = boundDeviceId,
+                        isActorHost = false,
+                        cardId = action.payloadJson
+                    )
+                }
+
+                else -> false
+            }
+        }
     }
 
     /**
@@ -528,10 +889,13 @@ object LocalRoomSyncEngine {
         }
         connectionStatusMessage = reason
         activeGuestDeviceId = null
+        hasSeenSelfInOnlineRoom = false
+        _transportMode.value = RoomTransportMode.LOCAL_LAN
         _currentRoom.value = null
         _recentReactions.clear()
         _recentReactionsFlow.value = emptyList()
         runCatching { LocalNetworkEngine.disconnectGuest() }
+        runCatching { OnlineRoomTransportController.stopTransportOnly() }
     }
 
     private fun updateRoomState(updater: (LocalRoomSession) -> LocalRoomSession) {
@@ -555,9 +919,13 @@ object LocalRoomSyncEngine {
         }
 
         if (isMyDeviceHost()) {
-            LocalNetworkEngine.broadcastSession(updated)
-            if (cloudRelayEnabledForCurrentRoom) {
-                CloudRoomRelayEngine.publishRoomSession(updated)
+            if (_transportMode.value == RoomTransportMode.CLOUD_FIREBASE) {
+                OnlineRoomTransportController.publishHostSessionAsync(updated)
+            } else {
+                LocalNetworkEngine.broadcastSession(updated)
+                if (cloudRelayEnabledForCurrentRoom) {
+                    CloudRoomRelayEngine.publishRoomSession(updated)
+                }
             }
         }
     }
@@ -761,6 +1129,13 @@ object LocalRoomSyncEngine {
             return true
         }
         val payload = JSONObject().put("action", normalized).toString()
+        if (_transportMode.value == RoomTransportMode.CLOUD_FIREBASE) {
+            return OnlineRoomTransportController.sendGuestActionAsync(
+                senderDeviceId = selfId,
+                actionType = "TURN_ACTION",
+                payloadJson = payload
+            )
+        }
         val netMsg = RoomSyncProtocol.NetMessage(
             type = RoomSyncProtocol.MessageType.TURN_ACTION,
             senderId = selfId,
@@ -1061,12 +1436,16 @@ object LocalRoomSyncEngine {
             if (isCountdownActive()) {
                 cancelCountdown()
             }
-            LocalNetworkEngine.kickGuest(
-                deviceId = targetDeviceId,
-                reason = reason,
-                expectedRoomInstanceId = current.roomInstanceId,
-                expectedRoomCode = current.roomCode
-            )
+            if (_transportMode.value == RoomTransportMode.CLOUD_FIREBASE) {
+                OnlineRoomTransportController.unregisterDevice(targetDeviceId)
+            } else {
+                LocalNetworkEngine.kickGuest(
+                    deviceId = targetDeviceId,
+                    reason = reason,
+                    expectedRoomInstanceId = current.roomInstanceId,
+                    expectedRoomCode = current.roomCode
+                )
+            }
             handleGuestDisconnectedOnHost(
                 guestId = targetDeviceId,
                 expectedRoomInstanceId = current.roomInstanceId
@@ -1097,6 +1476,13 @@ object LocalRoomSyncEngine {
                 gender?.let { put("gender", sanitizeGender(it)) }
                 physicalPreference?.let { put("physicalPreference", sanitizePhysicalPreference(it)) }
             }.toString()
+            if (_transportMode.value == RoomTransportMode.CLOUD_FIREBASE) {
+                return OnlineRoomTransportController.sendGuestActionAsync(
+                    senderDeviceId = selfId,
+                    actionType = "UPDATE_PROFILE",
+                    payloadJson = payload
+                )
+            }
             val netMsg = RoomSyncProtocol.NetMessage(
                 type = RoomSyncProtocol.MessageType.UPDATE_PROFILE,
                 senderId = selfId,
@@ -1422,6 +1808,13 @@ object LocalRoomSyncEngine {
             if (me != null && !me.isReady && !me.isProfileComplete()) {
                 return false
             }
+            if (_transportMode.value == RoomTransportMode.CLOUD_FIREBASE) {
+                return OnlineRoomTransportController.sendGuestActionAsync(
+                    senderDeviceId = getMyDeviceId(),
+                    actionType = "TOGGLE_READY",
+                    payloadJson = "{}"
+                )
+            }
             val netMsg = RoomSyncProtocol.NetMessage(
                 type = RoomSyncProtocol.MessageType.TOGGLE_READY,
                 senderId = getMyDeviceId(),
@@ -1502,6 +1895,14 @@ object LocalRoomSyncEngine {
                 put("emoji", emoji)
                 put("senderName", senderName)
             }.toString()
+            if (_transportMode.value == RoomTransportMode.CLOUD_FIREBASE) {
+                OnlineRoomTransportController.sendGuestActionAsync(
+                    senderDeviceId = getMyDeviceId(),
+                    actionType = "SEND_REACTION",
+                    payloadJson = payload
+                )
+                return
+            }
             val netMsg = RoomSyncProtocol.NetMessage(
                 type = RoomSyncProtocol.MessageType.SEND_REACTION,
                 senderId = getMyDeviceId(),
@@ -1565,6 +1966,14 @@ object LocalRoomSyncEngine {
         if (!isMyDeviceHost()) {
             val room = _currentRoom.value ?: return
             val payload = JSONObject().put("chosenOption", chosenOption).toString()
+            if (_transportMode.value == RoomTransportMode.CLOUD_FIREBASE) {
+                OnlineRoomTransportController.sendGuestActionAsync(
+                    senderDeviceId = getMyDeviceId(),
+                    actionType = "CAST_VOTE",
+                    payloadJson = payload
+                )
+                return
+            }
             val netMsg = RoomSyncProtocol.NetMessage(
                 type = RoomSyncProtocol.MessageType.CAST_SIMULTANEOUS_VOTE,
                 senderId = getMyDeviceId(),
@@ -1667,6 +2076,14 @@ object LocalRoomSyncEngine {
     fun markSecretCardCompleted(cardId: String) {
         if (!isMyDeviceHost()) {
             val room = _currentRoom.value ?: return
+            if (_transportMode.value == RoomTransportMode.CLOUD_FIREBASE) {
+                OnlineRoomTransportController.sendGuestActionAsync(
+                    senderDeviceId = getMyDeviceId(),
+                    actionType = "COMPLETE_SECRET",
+                    payloadJson = cardId
+                )
+                return
+            }
             val netMsg = RoomSyncProtocol.NetMessage(
                 type = RoomSyncProtocol.MessageType.MARK_SECRET_COMPLETED,
                 senderId = getMyDeviceId(),
@@ -1704,6 +2121,14 @@ object LocalRoomSyncEngine {
     fun revealSecretCardToRoom(cardId: String) {
         if (!isMyDeviceHost()) {
             val room = _currentRoom.value ?: return
+            if (_transportMode.value == RoomTransportMode.CLOUD_FIREBASE) {
+                OnlineRoomTransportController.sendGuestActionAsync(
+                    senderDeviceId = getMyDeviceId(),
+                    actionType = "REVEAL_SECRET",
+                    payloadJson = cardId
+                )
+                return
+            }
             val netMsg = RoomSyncProtocol.NetMessage(
                 type = RoomSyncProtocol.MessageType.REVEAL_SECRET,
                 senderId = getMyDeviceId(),
@@ -1744,6 +2169,8 @@ object LocalRoomSyncEngine {
     fun leaveRoom() {
         val closingRoom: LocalRoomSession?
         val wasHost: Boolean
+        val wasCloud: Boolean
+        val leavingDeviceId: String
         synchronized(lifecycleLock) {
             isShuttingDownRoom = true
             countdownJob?.cancel()
@@ -1754,8 +2181,14 @@ object LocalRoomSyncEngine {
 
             closingRoom = _currentRoom.value
             wasHost = closingRoom != null && closingRoom.hostDeviceId == myDeviceId && activeGuestDeviceId == null
+            wasCloud = _transportMode.value == RoomTransportMode.CLOUD_FIREBASE
+            leavingDeviceId = getMyDeviceId()
         }
         val closingCode = closingRoom?.roomCode
+
+        if (wasCloud) {
+            runCatching { OnlineRoomTransportController.teardownOnLeave(wasHost, leavingDeviceId) }
+        }
 
         var endedRoomForHostClosure: LocalRoomSession? = null
         if (closingRoom != null) {
@@ -1766,38 +2199,44 @@ object LocalRoomSyncEngine {
             closedRoomCodes.add(closingRoom.roomCode)
             activeRoomsRegistry.remove(closingRoom.roomCode)
 
-            if (wasHost) {
-                endedRoomForHostClosure = endedRoom
-                runCatching { LocalNetworkEngine.broadcastRoomClosed(endedRoom) }
-                if (cloudRelayEnabledForCurrentRoom) {
-                    runCatching { CloudRoomRelayEngine.publishRoomSession(endedRoom) }
-                }
-            } else {
-                // Guest voluntarily leaving: flush LEAVE_ROOM synchronously before closing socket
-                runCatching {
-                    LocalNetworkEngine.sendGuestActionImmediate(
-                        RoomSyncProtocol.NetMessage(
-                            type = RoomSyncProtocol.MessageType.LEAVE_ROOM,
-                            senderId = getMyDeviceId(),
-                            roomCode = closingRoom.roomCode,
-                            roomInstanceId = closingRoom.roomInstanceId
+            if (!wasCloud) {
+                if (wasHost) {
+                    endedRoomForHostClosure = endedRoom
+                    runCatching { LocalNetworkEngine.broadcastRoomClosed(endedRoom) }
+                    if (cloudRelayEnabledForCurrentRoom) {
+                        runCatching { CloudRoomRelayEngine.publishRoomSession(endedRoom) }
+                    }
+                } else {
+                    // Guest voluntarily leaving: flush LEAVE_ROOM synchronously before closing socket
+                    runCatching {
+                        LocalNetworkEngine.sendGuestActionImmediate(
+                            RoomSyncProtocol.NetMessage(
+                                type = RoomSyncProtocol.MessageType.LEAVE_ROOM,
+                                senderId = leavingDeviceId,
+                                roomCode = closingRoom.roomCode,
+                                roomInstanceId = closingRoom.roomInstanceId
+                            )
                         )
-                    )
+                    }
                 }
             }
             authRegistry.revokeRoom(closingRoom.roomInstanceId)
         }
 
-        if (endedRoomForHostClosure != null) {
-            runCatching { LocalNetworkEngine.stopHostServerAfterRoomClosure(endedRoomForHostClosure) }
-        } else {
-            runCatching { LocalNetworkEngine.stopHostServer(forceImmediate = false) }
+        if (!wasCloud) {
+            if (endedRoomForHostClosure != null) {
+                runCatching { LocalNetworkEngine.stopHostServerAfterRoomClosure(endedRoomForHostClosure) }
+            } else {
+                runCatching { LocalNetworkEngine.stopHostServer(forceImmediate = false) }
+            }
+            runCatching { LocalNetworkEngine.disconnectGuest() }
+            runCatching { CloudRoomRelayEngine.stopAll(closingCode) }
         }
-        runCatching { LocalNetworkEngine.disconnectGuest() }
-        runCatching { CloudRoomRelayEngine.stopAll(closingCode) }
 
         synchronized(lifecycleLock) {
             cloudRelayEnabledForCurrentRoom = false
+            _transportMode.value = RoomTransportMode.LOCAL_LAN
+            hasSeenSelfInOnlineRoom = false
             activeGuestDeviceId = null
             _currentRoom.value = null
             _recentReactions.clear()

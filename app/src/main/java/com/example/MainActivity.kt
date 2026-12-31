@@ -157,7 +157,7 @@ class MainActivity : ComponentActivity() {
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             val isMainTab = currentScreen == "HOME" || currentScreen == "BIBLIOTECA" || currentScreen == "PROFILE" || currentScreen == "SHOP" || currentScreen == "PREMIUM"
-                            if (currentScreen != "SPLASH" && currentScreen != "ONBOARDING" && currentScreen != "INITIAL_SETUP" && !isDiscoveryActive && !isGameplayActive && isMainTab) {
+                            if (currentScreen != "SPLASH" && currentScreen != "WELCOME_ACCESS" && currentScreen != "ONBOARDING" && currentScreen != "INITIAL_SETUP" && !isDiscoveryActive && !isGameplayActive && isMainTab) {
                                 NavigationBar(
                                     containerColor = Color(0xD90F0F12),
                                     tonalElevation = 0.dp,
@@ -232,6 +232,23 @@ class MainActivity : ComponentActivity() {
                                 BrandSplashPreloadScreen(
                                     onPreloadComplete = {
                                         vm.completePreload()
+                                    },
+                                    onGoogleSignInCompleted = {
+                                        vm.navigateTo("HOME")
+                                    },
+                                    onContinueAsGuest = {
+                                        vm.navigateTo("HOME")
+                                    }
+                                )
+                            }
+
+                            "WELCOME_ACCESS" -> {
+                                AccountWelcomeScreen(
+                                    onGoogleSignInCompleted = {
+                                        vm.navigateTo("HOME")
+                                    },
+                                    onContinueAsGuest = {
+                                        vm.navigateTo("HOME")
                                     }
                                 )
                             }
@@ -319,6 +336,7 @@ class MainActivity : ComponentActivity() {
                                     onExportSyncData = { },
                                     onImportSyncData = { },
                                     onNavigateToSetup = { vm.navigateTo("INITIAL_SETUP") },
+                                    onAccountDeletedNavigateWelcome = { vm.navigateTo("WELCOME_ACCESS") },
                                     onBack = { vm.navigateTo("HOME") }
                                 )
                             }

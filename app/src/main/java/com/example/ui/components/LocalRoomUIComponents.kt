@@ -935,7 +935,13 @@ fun RoomJoinModal(
     onJoinWithProfile: ((code: String, name: String, avatar: String, gender: String, physicalPreference: String) -> Unit)? = null,
     initialTabPin: Boolean = false,
     isJoining: Boolean = false,
-    externalErrorMessage: String? = null
+    externalErrorMessage: String? = null,
+    isFirebaseSignedIn: Boolean = false,
+    isSigningInGoogle: Boolean = false,
+    googleSignInError: String? = null,
+    initialOnlineMode: Boolean = false,
+    onGoogleSignInClick: (() -> Unit)? = null,
+    onJoinOnlineWithProfile: ((code: String, name: String, avatar: String, gender: String, physicalPreference: String) -> Unit)? = null
 ) {
     Dialog(
         onDismissRequest = onDismiss,
@@ -948,6 +954,12 @@ fun RoomJoinModal(
             initialTabPin = initialTabPin,
             isJoining = isJoining,
             externalErrorMessage = externalErrorMessage,
+            isFirebaseSignedIn = isFirebaseSignedIn,
+            isSigningInGoogle = isSigningInGoogle,
+            googleSignInError = googleSignInError,
+            initialOnlineMode = initialOnlineMode,
+            onGoogleSignInClick = onGoogleSignInClick,
+            onJoinOnlineWithProfile = onJoinOnlineWithProfile,
             modifier = Modifier
                 .fillMaxWidth(0.92f)
                 .widthIn(max = 520.dp)
@@ -964,6 +976,12 @@ internal fun RoomJoinModalCard(
     initialTabPin: Boolean = false,
     isJoining: Boolean = false,
     externalErrorMessage: String? = null,
+    isFirebaseSignedIn: Boolean = false,
+    isSigningInGoogle: Boolean = false,
+    googleSignInError: String? = null,
+    initialOnlineMode: Boolean = false,
+    onGoogleSignInClick: (() -> Unit)? = null,
+    onJoinOnlineWithProfile: ((code: String, name: String, avatar: String, gender: String, physicalPreference: String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val savedProfile = remember { com.example.domain.profile.PlayerProfileManager.playerProfile.value }
@@ -978,7 +996,8 @@ internal fun RoomJoinModalCard(
     var selectedGender by remember { mutableStateOf("Não informado") }
     // Regra absoluta: nunca pré-preencher ANY ("🟪") — exige escolha explícita do convidado
     var selectedPreference by remember { mutableStateOf(com.example.domain.InteractionPreferenceContract.UNSPECIFIED) }
-    var isScannerActive by remember { mutableStateOf(!initialTabPin) }
+    var isOnlineTab by remember { mutableStateOf(initialOnlineMode && onJoinOnlineWithProfile != null) }
+    var isScannerActive by remember { mutableStateOf(!initialTabPin && !isOnlineTab) }
     var validationMessage by remember { mutableStateOf<String?>(null) }
 
     val hostRoom = LocalRoomSyncEngine.getActiveHostRoom()
@@ -986,7 +1005,7 @@ internal fun RoomJoinModalCard(
     val isPreferenceExplicit = com.example.domain.InteractionPreferenceContract.isExplicitlySpecified(selectedPreference)
     val isNameValid = nameInput.trim().isNotBlank()
     val isPinValid = codeInput.trim().length >= 4
-    val canJoinManually = isNameValid && isPreferenceExplicit && isPinValid
+    val canJoinManually = isNameValid && isPreferenceExplicit && isPinValid && (!isOnlineTab || isFirebaseSignedIn)
 
     fun dispatchJoin(targetCode: String) {
         val cleanName = nameInput.trim()
@@ -999,7 +1018,9 @@ internal fun RoomJoinModalCard(
             return
         }
         validationMessage = null
-        if (onJoinWithProfile != null) {
+        if (isOnlineTab && onJoinOnlineWithProfile != null) {
+            onJoinOnlineWithProfile(targetCode, cleanName, selectedAvatar, selectedGender, selectedPreference)
+        } else if (onJoinWithProfile != null) {
             onJoinWithProfile(targetCode, cleanName, selectedAvatar, selectedGender, selectedPreference)
         } else {
             onJoin(targetCode, cleanName)
@@ -1035,7 +1056,7 @@ internal fun RoomJoinModalCard(
                         modifier = Modifier.size(22.dp)
                     )
                     Text(
-                        text = "Entrar em Sala Local",
+                        text = if (isOnlineTab) "Entrar em Sala Online" else "Entrar em Sala Local",
                         fontWeight = FontWeight.Bold,
                         color = com.example.ui.theme.VDColorPalette.IceWhite,
                         fontSize = 17.sp
@@ -1051,6 +1072,64 @@ internal fun RoomJoinModalCard(
                 }
             }
 
+            if (onJoinOnlineWithProfile != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color.White.copy(alpha = 0.08f))
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Surface(
+                        onClick = { isOnlineTab = false },
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (!isOnlineTab) com.example.ui.theme.VDColorPalette.NeonPurple else Color.Transparent,
+                        modifier = Modifier
+                            .weight(1f)
+                            .minimumInteractiveComponentSize()
+                            .testTag("join_modal_mode_lan")
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "📶 Wi-Fi Local",
+                                color = com.example.ui.theme.VDColorPalette.IceWhite,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+
+                    Surface(
+                        onClick = {
+                            isOnlineTab = true
+                            isScannerActive = false
+                        },
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (isOnlineTab) Color(0xFF0284C7) else Color.Transparent,
+                        modifier = Modifier
+                            .weight(1f)
+                            .minimumInteractiveComponentSize()
+                            .testTag("join_modal_mode_online")
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "🌐 Online (Internet)",
+                                color = com.example.ui.theme.VDColorPalette.IceWhite,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                }
+            }
+
             Column(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier
@@ -1058,6 +1137,13 @@ internal fun RoomJoinModalCard(
                     .weight(1f, fill = false)
                     .verticalScroll(rememberScrollState())
             ) {
+                if (isOnlineTab && !isFirebaseSignedIn && onGoogleSignInClick != null) {
+                    com.example.firebase.OnlineGoogleSignInCard(
+                        isSigningIn = isSigningInGoogle,
+                        errorMessage = googleSignInError,
+                        onSignInClick = onGoogleSignInClick
+                    )
+                }
                 OutlinedTextField(
                     value = nameInput,
                     onValueChange = { if (it.length <= 24) nameInput = it },
@@ -1207,61 +1293,63 @@ internal fun RoomJoinModalCard(
                     }
                 }
 
-                // Mode Tabs: Scanner vs Manual PIN
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color.White.copy(alpha = 0.08f))
-                        .padding(4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Surface(
-                        onClick = { isScannerActive = true },
-                        shape = RoundedCornerShape(8.dp),
-                        color = if (isScannerActive) com.example.ui.theme.VDColorPalette.NeonPurple else Color.Transparent,
+                // Mode Tabs: Scanner vs Manual PIN (LAN mode only; Online mode always uses PIN)
+                if (!isOnlineTab) {
+                    Row(
                         modifier = Modifier
-                            .weight(1f)
-                            .minimumInteractiveComponentSize()
-                            .testTag("join_modal_tab_scanner")
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color.White.copy(alpha = 0.08f))
+                            .padding(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Box(
-                            modifier = Modifier.padding(vertical = 12.dp),
-                            contentAlignment = Alignment.Center
+                        Surface(
+                            onClick = { isScannerActive = true },
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (isScannerActive) com.example.ui.theme.VDColorPalette.NeonPurple else Color.Transparent,
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .testTag("join_modal_tab_scanner")
                         ) {
-                            Text(
-                                text = "📷 Ler QR Code",
-                                color = com.example.ui.theme.VDColorPalette.IceWhite,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 12.sp
-                            )
+                            Box(
+                                modifier = Modifier.padding(vertical = 12.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "📷 Ler QR Code",
+                                    color = com.example.ui.theme.VDColorPalette.IceWhite,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp
+                                )
+                            }
                         }
-                    }
 
-                    Surface(
-                        onClick = { isScannerActive = false },
-                        shape = RoundedCornerShape(8.dp),
-                        color = if (!isScannerActive) com.example.ui.theme.VDColorPalette.NeonPurple else Color.Transparent,
-                        modifier = Modifier
-                            .weight(1f)
-                            .minimumInteractiveComponentSize()
-                            .testTag("join_modal_tab_pin")
-                    ) {
-                        Box(
-                            modifier = Modifier.padding(vertical = 12.dp),
-                            contentAlignment = Alignment.Center
+                        Surface(
+                            onClick = { isScannerActive = false },
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (!isScannerActive) com.example.ui.theme.VDColorPalette.NeonPurple else Color.Transparent,
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .testTag("join_modal_tab_pin")
                         ) {
-                            Text(
-                                text = "🔢 Digitar PIN",
-                                color = com.example.ui.theme.VDColorPalette.IceWhite,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 12.sp
-                            )
+                            Box(
+                                modifier = Modifier.padding(vertical = 12.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "🔢 Digitar PIN",
+                                    color = com.example.ui.theme.VDColorPalette.IceWhite,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp
+                                )
+                            }
                         }
                     }
                 }
 
-                if (isScannerActive) {
+                if (!isOnlineTab && isScannerActive) {
                     if (!isNameValid || !isPreferenceExplicit) {
                         Text(
                             text = "Preencha seu apelido e escolha sua preferência de interação acima para liberar a leitura do QR Code.",
@@ -1282,22 +1370,38 @@ internal fun RoomJoinModalCard(
                         OutlinedTextField(
                             value = codeInput,
                             onValueChange = { if (it.length <= 240) codeInput = it },
-                            label = { Text("PIN da Sala ou Link Local") },
-                            placeholder = { Text(if (activeRoomCode.isNotBlank()) "Ex: $activeRoomCode" else "Ex: 4821 ou cole o link do convite") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
+                            label = { Text(if (isOnlineTab) "PIN da Sala Online" else "PIN da Sala ou Link Local") },
+                            placeholder = {
+                                Text(
+                                    if (isOnlineTab) {
+                                        "Ex: 4821"
+                                    } else if (activeRoomCode.isNotBlank()) {
+                                        "Ex: $activeRoomCode"
+                                    } else {
+                                        "Ex: 4821 ou cole o link do convite"
+                                    }
+                                )
+                            },
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = if (isOnlineTab) KeyboardType.Number else KeyboardType.Text
+                            ),
                             singleLine = true,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("join_modal_pin_input"),
                             colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = com.example.ui.theme.VDColorPalette.NeonPurple,
+                                focusedBorderColor = if (isOnlineTab) Color(0xFF38BDF8) else com.example.ui.theme.VDColorPalette.NeonPurple,
                                 unfocusedBorderColor = com.example.ui.theme.VDColorPalette.DarkSlateLight,
                                 focusedTextColor = com.example.ui.theme.VDColorPalette.IceWhite,
                                 unfocusedTextColor = com.example.ui.theme.VDColorPalette.IceWhite
                             )
                         )
                         Text(
-                            text = "📶 No mesmo Wi-Fi do Anfitrião, digite o PIN de 4 dígitos (busca automática) ou cole o link do convite.",
+                            text = if (isOnlineTab) {
+                                "🌐 Digite o PIN da sala online compartilhado pelo anfitrião (funciona em Wi-Fi ou 4G/5G de qualquer lugar)."
+                            } else {
+                                "📶 No mesmo Wi-Fi do Anfitrião, digite o PIN de 4 dígitos (busca automática) ou cole o link do convite."
+                            },
                             color = com.example.ui.theme.VDColorPalette.SoftTextSlate,
                             fontSize = 11.sp
                         )
@@ -1313,10 +1417,10 @@ internal fun RoomJoinModalCard(
                         CircularProgressIndicator(
                             modifier = Modifier.size(18.dp),
                             strokeWidth = 2.dp,
-                            color = com.example.ui.theme.VDColorPalette.NeonPurpleGlow
+                            color = if (isOnlineTab) Color(0xFF38BDF8) else com.example.ui.theme.VDColorPalette.NeonPurpleGlow
                         )
                         Text(
-                            text = "Procurando e conectando à sala no Wi-Fi...",
+                            text = if (isOnlineTab) "Conectando à sala online via Firebase..." else "Procurando e conectando à sala no Wi-Fi...",
                             color = com.example.ui.theme.VDColorPalette.IceWhiteSecondary,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold
@@ -1347,13 +1451,13 @@ internal fun RoomJoinModalCard(
                 ) {
                     Text("Cancelar", color = com.example.ui.theme.VDColorPalette.SoftTextSlate)
                 }
-                if (!isScannerActive) {
+                if (isOnlineTab || !isScannerActive) {
                     Spacer(modifier = Modifier.width(8.dp))
                     Button(
                         onClick = { dispatchJoin(codeInput.trim()) },
                         enabled = canJoinManually && !isJoining,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = com.example.ui.theme.VDColorPalette.VibrantRed,
+                            containerColor = if (isOnlineTab) Color(0xFF0284C7) else com.example.ui.theme.VDColorPalette.VibrantRed,
                             contentColor = com.example.ui.theme.VDColorPalette.IceWhite
                         ),
                         modifier = Modifier
@@ -1361,7 +1465,11 @@ internal fun RoomJoinModalCard(
                             .testTag("join_modal_confirm_button")
                     ) {
                         Text(
-                            text = if (isJoining) "Conectando..." else "Entrar na Sala",
+                            text = when {
+                                isJoining -> "Conectando..."
+                                isOnlineTab -> "Entrar na Sala Online"
+                                else -> "Entrar na Sala"
+                            },
                             fontWeight = FontWeight.Bold
                         )
                     }

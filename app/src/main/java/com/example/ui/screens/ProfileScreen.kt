@@ -35,9 +35,26 @@ import com.example.domain.premium.PremiumManager
 import com.example.ui.components.premium.PremiumPaywallDialog
 import com.example.ui.components.DateMaskTransformation
 import com.example.ui.components.formatRawDigitsToDate
+import com.example.firebase.AccountAccessPrefs
+import com.example.firebase.AccountDeletionResult
+import com.example.firebase.FirestoreOnlineRoomRepository
+import com.example.firebase.currentFirebaseUserSafe
+import com.example.firebase.deleteGoogleAccountCompletely
+import com.example.firebase.observeFirebaseAuthStateSafe
+import com.example.firebase.onGoogleSignInClicked
+import com.example.firebase.signOutGoogleAccount
+import com.example.firebase.syncLocalProfileWithCloud
 import com.example.ui.components.legal.LegalDialogSection
 import com.example.ui.components.legal.LegalPrivacyDialog
+import com.example.ui.components.profile.AccountDeletionConfirmationDialog
+import com.example.ui.components.profile.AccountDeletionSection
+import com.example.ui.components.profile.GOOGLE_PLAY_SUBSCRIPTIONS_URL
+import com.example.ui.components.profile.GoogleAccountStatusSection
+import com.example.ui.components.profile.PlayStoreBillingAndRefundSection
+import com.example.ui.components.profile.openExternalPlayUrl
+import com.example.ui.gameengine.LocalRoomSyncEngine
 import com.example.ui.theme.*
+import kotlinx.coroutines.launch
 
 /**
  * SPRINT 5.5 — Tela de Perfil Oficial do Jogador (Meu Perfil)
@@ -72,13 +89,23 @@ fun ProfileScreen(
     onExportSyncData: () -> Unit = {},
     onImportSyncData: (String) -> Unit = {},
     onNavigateToSetup: () -> Unit = {},
+    onAccountDeletedNavigateWelcome: () -> Unit = {},
     onBack: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     LaunchedEffect(Unit) {
         PlayerProfileManager.init(context)
     }
+
+    val firebaseUser by remember(context) { observeFirebaseAuthStateSafe(context) }
+        .collectAsState(initial = currentFirebaseUserSafe(context))
+    var isGoogleSigningIn by remember { mutableStateOf(false) }
+    var isSyncingProfile by remember { mutableStateOf(false) }
+    var googleAuthError by remember { mutableStateOf<String?>(null) }
+    var isDeletingAccount by remember { mutableStateOf(false) }
+    var deletionError by remember { mutableStateOf<String?>(null) }
 
     val playerProfile by PlayerProfileManager.playerProfile.collectAsState()
     val statistics by PlayerProfileManager.statistics.collectAsState()
@@ -366,6 +393,78 @@ fun ProfileScreen(
                         }
                     }
                 }
+
+                // =============================================================
+                // CONTA GOOGLE, MODO ONLINE & SINCRONIZAÇÃO NA NUVEM
+                // =============================================================
+                GoogleAccountStatusSection(
+                    firebaseUser = firebaseUser,
+                    isSigningIn = isGoogleSigningIn,
+                    isSyncingProfile = isSyncingProfile,
+                    authError = googleAuthError,
+                    onConnectGoogleClick = {
+                        googleAuthError = null
+                        isGoogleSigningIn = true
+                        scope.launch {
+                            val signedInUser = onGoogleSignInClicked(
+                                context = context,
+                                onError = { msg -> googleAuthError = msg }
+                            )
+                            if (signedInUser != null) {
+                                syncLocalProfileWithCloud(context, signedInUser)
+                                Toast.makeText(
+                                    context,
+                                    "Conta Google conectada! Modo Online liberado.",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                            isGoogleSigningIn = false
+                        }
+                    },
+                    onSyncNowClick = {
+                        val currentProfile = playerProfile ?: return@GoogleAccountStatusSection
+                        isSyncingProfile = true
+                        scope.launch {
+                            val res = runCatching {
+                                FirestoreOnlineRoomRepository(context).saveUserProfile(
+                                    displayName = currentProfile.displayName,
+                                    avatarEmoji = currentProfile.avatar,
+                                    gender = currentProfile.gender,
+                                    physicalPreference = ""
+                                )
+                            }.getOrElse { Result.failure(it) }
+                            isSyncingProfile = false
+                            Toast.makeText(
+                                context,
+                                if (res.isSuccess) "Perfil sincronizado com a nuvem!" else "Não foi possível sincronizar agora.",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    },
+                    onSignOutClick = {
+                        scope.launch {
+                            signOutGoogleAccount(
+                                context = context,
+                                onBeforeSignOut = {
+                                    if (LocalRoomSyncEngine.currentRoom.value != null) {
+                                        LocalRoomSyncEngine.leaveRoom()
+                                    }
+                                }
+                            )
+                            AccountAccessPrefs.clearAccessChoice(context)
+                            Toast.makeText(
+                                context,
+                                "Você saiu da conta Google.",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                            onAccountDeletedNavigateWelcome()
+                        }
+                    },
+                    onExitGuestClick = {
+                        AccountAccessPrefs.clearAccessChoice(context)
+                        onAccountDeletedNavigateWelcome()
+                    }
+                )
 
                 // =============================================================
                 // CARTÃO DE ASSINATURA VIP (FREEMIUM / PREMIUM)
@@ -693,6 +792,19 @@ fun ProfileScreen(
                 }
 
                 // =============================================================
+                // ASSINATURA, CANCELAMENTO & POLÍTICA DE REEMBOLSO (GOOGLE PLAY)
+                // =============================================================
+                PlayStoreBillingAndRefundSection(
+                    onManageSubscriptionsClick = {
+                        openExternalPlayUrl(context, GOOGLE_PLAY_SUBSCRIPTIONS_URL)
+                    },
+                    onOpenRefundPolicyClick = {
+                        legalDialogSection = LegalDialogSection.REFUND
+                        showLegalDialog = true
+                    }
+                )
+
+                // =============================================================
                 // POLÍTICAS & TRANSPARÊNCIA (GOOGLE PLAY & LGPD COMPLIANT)
                 // =============================================================
                 Text(
@@ -715,7 +827,7 @@ fun ProfileScreen(
                         LegalActionRow(
                             icon = "🔒",
                             title = "Política de Privacidade",
-                            subtitle = "Armazenamento local, permissões e LGPD",
+                            subtitle = "Modo local, conta Google opcional e LGPD",
                             onClick = {
                                 legalDialogSection = LegalDialogSection.PRIVACY
                                 showLegalDialog = true
@@ -739,6 +851,19 @@ fun ProfileScreen(
                         HorizontalDivider(color = Color.White.copy(alpha = 0.06f))
 
                         LegalActionRow(
+                            icon = "💳",
+                            title = "Política de Reembolso & Cancelamento",
+                            subtitle = "Padrão oficial Google Play Store",
+                            onClick = {
+                                legalDialogSection = LegalDialogSection.REFUND
+                                showLegalDialog = true
+                            },
+                            testTag = "btn_open_refund_policy"
+                        )
+
+                        HorizontalDivider(color = Color.White.copy(alpha = 0.06f))
+
+                        LegalActionRow(
                             icon = "🔞",
                             title = "Aviso +18 & Consentimento Mútuo",
                             subtitle = "Diretrizes de segurança e respeito na mesa",
@@ -752,59 +877,15 @@ fun ProfileScreen(
                 }
 
                 // =============================================================
-                // GERENCIAMENTO DE DADOS & PRIVACIDADE DO USUÁRIO
+                // EXCLUSÃO DE CONTA E DADOS (GOOGLE PLAY DATA SAFETY & LGPD)
                 // =============================================================
-                Text(
-                    text = "🛡️ Seus Dados Locais",
-                    style = VDTypography.SubTitle,
-                    fontSize = 17.sp,
-                    color = VDColorPalette.IceWhite
-                )
-
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFF140D22)),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f))
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Text(
-                            text = "Seu perfil, conquistas, histórico de rodadas e pontuações ficam salvos unicamente na memória interna deste celular.",
-                            fontSize = 12.sp,
-                            color = VDColorPalette.SoftTextSlate,
-                            lineHeight = 17.sp
-                        )
-
-                        OutlinedButton(
-                            onClick = { showDeleteDataConfirmationDialog = true },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("btn_delete_local_data"),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                contentColor = Color(0xFFFF5252)
-                            ),
-                            border = BorderStroke(1.dp, Color(0xFFFF5252).copy(alpha = 0.4f)),
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.DeleteForever,
-                                contentDescription = null,
-                                tint = Color(0xFFFF5252),
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "Excluir Todos os Dados Locais",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 13.sp,
-                                color = Color(0xFFFF5252)
-                            )
-                        }
+                AccountDeletionSection(
+                    isGoogleSignedIn = firebaseUser != null,
+                    onRequestDeleteAccount = {
+                        deletionError = null
+                        showDeleteDataConfirmationDialog = true
                     }
-                }
+                )
 
                 Spacer(modifier = Modifier.height(16.dp))
 
@@ -981,6 +1062,18 @@ fun ProfileScreen(
                                 gender = editGender,
                                 city = editCity
                             )
+                            if (firebaseUser != null) {
+                                scope.launch {
+                                    runCatching {
+                                        FirestoreOnlineRoomRepository(context).saveUserProfile(
+                                            displayName = editName,
+                                            avatarEmoji = editAvatar,
+                                            gender = editGender,
+                                            physicalPreference = ""
+                                        )
+                                    }
+                                }
+                            }
                             Toast.makeText(context, "Perfil atualizado com sucesso!", Toast.LENGTH_SHORT).show()
                             showEditProfileDialog = false
                         } else {
@@ -1017,59 +1110,67 @@ fun ProfileScreen(
         initialSection = legalDialogSection
     )
 
-    // Diálogo de Confirmação de Exclusão de Dados
-    if (showDeleteDataConfirmationDialog) {
-        AlertDialog(
-            onDismissRequest = { showDeleteDataConfirmationDialog = false },
-            containerColor = Color(0xFF1F1214),
-            icon = {
-                Icon(
-                    imageVector = Icons.Default.Warning,
-                    contentDescription = null,
-                    tint = Color(0xFFFF5252),
-                    modifier = Modifier.size(32.dp)
-                )
-            },
-            title = {
-                Text(
-                    text = "Excluir Todos os Dados?",
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White,
-                    fontSize = 18.sp
-                )
-            },
-            text = {
-                Text(
-                    text = "Esta ação apagará permanentemente todo o seu perfil, histórico de partidas, conquistas e configurações salvas neste smartphone. Essa operação não pode ser desfeita.",
-                    color = Color.LightGray,
-                    fontSize = 13.sp,
-                    lineHeight = 18.sp
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        PlayerProfileManager.clearProfile()
-                        PlayerProfileManager.init(context)
-                        Toast.makeText(context, "Todos os dados locais foram excluídos com sucesso.", Toast.LENGTH_LONG).show()
-                        showDeleteDataConfirmationDialog = false
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF5252)),
-                    modifier = Modifier.testTag("btn_confirm_delete_all_data")
-                ) {
-                    Text("Sim, Excluir Tudo", fontWeight = FontWeight.Bold, color = Color.White)
+    // Diálogo de Confirmação de Exclusão de Conta e Dados (Google Play Compliant)
+    AccountDeletionConfirmationDialog(
+        isOpen = showDeleteDataConfirmationDialog,
+        isGoogleSignedIn = firebaseUser != null,
+        isDeleting = isDeletingAccount,
+        errorMessage = deletionError,
+        onOpenSubscriptions = {
+            openExternalPlayUrl(context, GOOGLE_PLAY_SUBSCRIPTIONS_URL)
+        },
+        onConfirmDelete = {
+            deletionError = null
+            if (firebaseUser != null) {
+                isDeletingAccount = true
+                scope.launch {
+                    val result = deleteGoogleAccountCompletely(
+                        context = context,
+                        onBeforeAuthDelete = {
+                            if (LocalRoomSyncEngine.currentRoom.value != null) {
+                                LocalRoomSyncEngine.leaveRoom()
+                            }
+                        },
+                        onAfterSuccess = {
+                            PlayerProfileManager.clearProfile()
+                        }
+                    )
+                    isDeletingAccount = false
+                    when (result) {
+                        AccountDeletionResult.Success -> {
+                            showDeleteDataConfirmationDialog = false
+                            Toast.makeText(
+                                context,
+                                "Sua conta e todos os seus dados foram excluídos permanentemente.",
+                                Toast.LENGTH_LONG
+                            ).show()
+                            onAccountDeletedNavigateWelcome()
+                        }
+                        AccountDeletionResult.Cancelled -> {
+                            deletionError = "Confirmação Google cancelada. Sua conta não foi excluída."
+                        }
+                        is AccountDeletionResult.Error -> {
+                            deletionError = result.message
+                        }
+                    }
                 }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { showDeleteDataConfirmationDialog = false },
-                    modifier = Modifier.testTag("btn_cancel_delete_data")
-                ) {
-                    Text("Cancelar", color = Color.LightGray)
-                }
+            } else {
+                PlayerProfileManager.clearProfile()
+                AccountAccessPrefs.clearAccessChoice(context)
+                showDeleteDataConfirmationDialog = false
+                Toast.makeText(
+                    context,
+                    "Todos os dados locais foram excluídos com sucesso.",
+                    Toast.LENGTH_LONG
+                ).show()
+                onAccountDeletedNavigateWelcome()
             }
-        )
-    }
+        },
+        onDismiss = {
+            showDeleteDataConfirmationDialog = false
+            deletionError = null
+        }
+    )
 }
 
 @Composable

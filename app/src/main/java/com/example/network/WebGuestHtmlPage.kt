@@ -231,33 +231,104 @@ object WebGuestHtmlPage {
     margin-bottom: 12px;
   }
 
-  /* ===== DEDICATED LIVE GAME SCREEN (GAME_IN_PROGRESS) ===== */
+  /* ===== DEDICATED LIVE GAME SCREEN (HOST-STYLE UNIFIED LAYOUT) ===== */
   #liveGameModeView {
     flex: 1;
     display: flex;
     flex-direction: column;
-    gap: 12px;
-    padding-bottom: calc(82px + env(safe-area-inset-bottom));
+    gap: 10px;
+    padding-bottom: calc(20px + env(safe-area-inset-bottom));
   }
   .live-topbar {
-    display: flex; align-items: center; justify-content: space-between; gap: 8px;
-    background: rgba(21, 20, 38, 0.92);
-    border: 1px solid rgba(255,255,255,0.1);
-    border-radius: 18px;
-    padding: 8px 10px;
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    background: rgba(20, 14, 34, 0.92);
+    border: 1px solid rgba(255,255,255,0.12);
+    border-radius: 26px;
+    padding: 8px 10px 8px 14px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
   }
   .live-round-meta {
-    display: flex; align-items: center; gap: 8px; min-width: 0;
+    display: flex; flex-direction: column; min-width: 0; flex: 1;
   }
-  .live-dot-badge {
-    display: inline-flex; align-items: center; gap: 5px;
-    padding: 4px 9px; border-radius: 999px;
-    background: rgba(34,197,94,0.18); color: var(--green);
-    font-size: 10px; font-weight: 900; letter-spacing: 0.6px;
+  .live-pin-sub {
+    font-size: 11px; font-weight: 700; color: var(--muted);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
   .live-round-label {
-    font-size: 13px; font-weight: 800; color: var(--text);
+    font-size: 14px; font-weight: 900; color: var(--text); line-height: 1.15;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .live-hud-pills {
+    display: flex; align-items: center; gap: 6px; flex-shrink: 0;
+  }
+  .live-player-pill {
+    display: inline-flex; align-items: center; gap: 4px;
+    padding: 5px 10px; border-radius: 999px;
+    background: rgba(255, 46, 95, 0.14);
+    border: 1px solid rgba(255, 46, 95, 0.45);
+    color: #fff; font-size: 12px; font-weight: 800;
+    max-width: 116px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .live-lvl-pill {
+    display: inline-flex; align-items: center; gap: 3px;
+    padding: 5px 9px; border-radius: 999px;
+    background: rgba(250, 204, 21, 0.14);
+    border: 1px solid rgba(250, 204, 21, 0.55);
+    color: var(--gold); font-size: 11px; font-weight: 900;
+    white-space: nowrap;
+  }
+  .live-exit-btn {
+    background: rgba(255, 46, 95, 0.18);
+    border: 1px solid rgba(255, 46, 95, 0.42);
+    color: #ff6b8b;
+    border-radius: 999px;
+    min-width: 44px; min-height: 44px;
+    font-size: 15px; font-weight: 900;
+    cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  .live-turn-banner {
+    width: 100%;
+    text-align: center;
+    padding: 11px 16px;
+    border-radius: 20px;
+    font-size: 15px; font-weight: 900; letter-spacing: 0.2px;
+    background: linear-gradient(135deg, rgba(157, 78, 221, 0.24), rgba(255, 46, 95, 0.18));
+    border: 1.5px solid rgba(255, 46, 95, 0.65);
+    color: #fff;
+    box-shadow: 0 6px 20px rgba(255, 46, 95, 0.18);
+  }
+  .live-turn-banner.mine {
+    background: linear-gradient(135deg, rgba(250, 204, 21, 0.22), rgba(255, 46, 95, 0.24));
+    border-color: var(--gold);
+    color: var(--gold);
+    animation: pulseGlow 1.8s ease-in-out infinite;
+  }
+  .live-controls-strip {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .ctrl-pill-btn {
+    flex: 1;
+    background: rgba(24, 18, 42, 0.88);
+    border: 1.5px solid rgba(255,255,255,0.16);
+    color: var(--text);
+    border-radius: 999px;
+    min-height: 44px;
+    padding: 0 10px;
+    font-size: 12px; font-weight: 800;
+    cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+    white-space: nowrap;
+  }
+  .ctrl-pill-btn.active {
+    background: rgba(157, 78, 221, 0.28);
+    border-color: rgba(192, 132, 252, 0.85);
+    color: #f5d0fe;
+    box-shadow: 0 0 14px rgba(157, 78, 221, 0.35);
+  }
+  .ctrl-pill-btn.cyan {
+    border-color: rgba(56, 189, 248, 0.55);
+    color: #bae6fd;
   }
   .icon-pill-btn {
     background: rgba(255,255,255,0.08);
@@ -271,42 +342,41 @@ object WebGuestHtmlPage {
     display: inline-flex; align-items: center; justify-content: center; gap: 4px;
   }
   .live-hero-card {
-    flex: 1;
-    min-height: 310px;
     display: flex;
     flex-direction: column;
-    justify-content: center;
     align-items: center;
     text-align: center;
-    gap: 16px;
-    background: radial-gradient(circle at top center, rgba(157, 78, 221, 0.28), rgba(18, 16, 36, 0.96) 65%);
-    border: 1.5px solid rgba(157, 78, 221, 0.55);
+    gap: 14px;
+    background: radial-gradient(circle at top center, rgba(168, 30, 82, 0.26), rgba(18, 12, 30, 0.97) 68%);
+    border: 1.5px solid rgba(255, 46, 95, 0.45);
     border-radius: 26px;
-    padding: 24px 18px;
+    padding: 18px 16px 20px;
     box-shadow: 0 18px 46px rgba(0, 0, 0, 0.5);
   }
   .live-hero-card.my-turn {
-    background: radial-gradient(circle at top center, rgba(255, 46, 95, 0.3), rgba(24, 14, 38, 0.97) 68%);
+    background: radial-gradient(circle at top center, rgba(255, 46, 95, 0.32), rgba(22, 12, 34, 0.98) 70%);
     border-color: rgba(250, 204, 21, 0.78);
-    box-shadow: 0 0 34px rgba(255, 46, 95, 0.28), 0 18px 46px rgba(0, 0, 0, 0.55);
+    box-shadow: 0 0 30px rgba(255, 46, 95, 0.26), 0 18px 46px rgba(0, 0, 0, 0.55);
   }
-  .turn-pill {
-    display: inline-flex; align-items: center; gap: 6px;
-    padding: 8px 16px; border-radius: 999px;
-    font-size: 13px; font-weight: 900; letter-spacing: 0.6px;
-    background: rgba(157, 78, 221, 0.24);
-    border: 1px solid rgba(192, 132, 252, 0.55);
-    color: #fff;
+  .live-mode-bar {
+    width: 100%;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    border-radius: 14px;
+    padding: 8px 12px;
+    font-size: 12px; font-weight: 800; color: #e2e8f0;
   }
-  .turn-pill.mine {
-    background: rgba(250, 204, 21, 0.22);
-    border-color: var(--gold);
-    color: var(--gold);
-    animation: pulseGlow 1.8s ease-in-out infinite;
+  .live-dot-badge {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 3px 8px; border-radius: 999px;
+    background: rgba(34,197,94,0.18); color: var(--green);
+    font-size: 10px; font-weight: 900; letter-spacing: 0.5px;
+    flex-shrink: 0;
   }
   @keyframes pulseGlow {
     0%, 100% { transform: scale(1); box-shadow: 0 0 0 rgba(250,204,21,0); }
-    50% { transform: scale(1.04); box-shadow: 0 0 18px rgba(250,204,21,0.4); }
+    50% { transform: scale(1.02); box-shadow: 0 0 16px rgba(250,204,21,0.35); }
   }
   .target-pill {
     font-size: 12px; font-weight: 800; color: var(--gold);
@@ -315,22 +385,23 @@ object WebGuestHtmlPage {
     padding: 5px 12px; border-radius: 999px;
   }
   .choice-tag {
-    font-size: 11px; font-weight: 900; letter-spacing: 1.4px; text-transform: uppercase;
-    padding: 5px 12px; border-radius: 10px;
+    font-size: 12px; font-weight: 900; letter-spacing: 1.4px; text-transform: uppercase;
+    padding: 6px 14px; border-radius: 999px;
     background: rgba(56, 189, 248, 0.18); color: var(--cyan);
   }
-  .choice-tag.dare { background: rgba(255, 46, 95, 0.2); color: #ff6b8b; }
-  .choice-tag.chaos { background: rgba(192, 38, 211, 0.24); color: #e879f9; }
+  .choice-tag.dare { background: rgba(255, 46, 95, 0.22); color: #ff6b8b; }
+  .choice-tag.chaos { background: rgba(192, 38, 211, 0.26); color: #e879f9; }
   .hero-prompt-box {
     width: 100%;
-    background: rgba(0, 0, 0, 0.34);
-    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: rgba(0, 0, 0, 0.32);
+    border: 1px solid rgba(255, 255, 255, 0.11);
     border-radius: 20px;
-    padding: 22px 16px;
-    font-size: 21px;
+    padding: 20px 16px;
+    font-size: 20px;
     font-weight: 900;
-    line-height: 1.42;
+    line-height: 1.44;
     color: #fff;
+    word-break: break-word;
   }
   .hero-subtext {
     font-size: 13px; color: var(--muted); max-width: 340px; line-height: 1.45;
@@ -343,38 +414,51 @@ object WebGuestHtmlPage {
     background: rgba(255,255,255,0.08); padding: 6px 12px; border-radius: 999px;
   }
 
-  /* ===== BOTTOM STICKY REACTION DOCK ===== */
+  /* ===== FLOATING TOGGLEABLE REACTION PILL (HOST-STYLE OVERLAY) ===== */
   .live-reaction-dock {
     position: fixed;
     left: 50%;
     transform: translateX(-50%);
-    bottom: calc(10px + env(safe-area-inset-bottom));
-    width: calc(100% - 24px);
-    max-width: 496px;
-    background: rgba(18, 17, 34, 0.92);
+    bottom: calc(14px + env(safe-area-inset-bottom));
+    width: calc(100% - 28px);
+    max-width: 440px;
+    background: rgba(26, 17, 46, 0.92);
     backdrop-filter: blur(14px);
     -webkit-backdrop-filter: blur(14px);
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    border-radius: 22px;
-    padding: 8px 10px;
+    border: 1.5px solid rgba(157, 78, 221, 0.58);
+    border-radius: 999px;
+    padding: 6px 8px;
     display: flex;
+    align-items: center;
     justify-content: space-between;
-    gap: 6px;
+    gap: 4px;
     z-index: 60;
-    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.55);
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.52);
   }
   .react-btn {
     flex: 1;
-    background: rgba(255, 255, 255, 0.06);
-    border: 1px solid rgba(255,255,255,0.08);
-    border-radius: 14px;
-    min-height: 46px;
-    font-size: 22px;
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255,255,255,0.1);
+    border-radius: 999px;
+    min-width: 42px;
+    min-height: 44px;
+    font-size: 20px;
     cursor: pointer;
     display: flex; align-items: center; justify-content: center;
     transition: transform 0.1s ease, background 0.15s ease;
   }
-  .react-btn:active { transform: scale(1.22); background: rgba(255, 46, 95, 0.25); }
+  .react-btn:active { transform: scale(1.2); background: rgba(255, 46, 95, 0.28); }
+  .react-close-btn {
+    background: rgba(255, 255, 255, 0.12);
+    border: none;
+    color: #e2e8f0;
+    border-radius: 999px;
+    min-width: 44px; min-height: 44px;
+    font-size: 14px; font-weight: 900;
+    cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center;
+    flex-shrink: 0;
+  }
 
   /* ===== INSTAGRAM-LIVE FLOATING REACTIONS LAYER ===== */
   #floatingReactionsLayer {
@@ -572,34 +656,46 @@ object WebGuestHtmlPage {
       </div>
     </div>
 
-    <!-- ===================== 2. DEDICATED LIVE GAME SCREEN ===================== -->
+    <!-- ===================== 2. DEDICATED LIVE GAME SCREEN (HOST-STYLE) ===================== -->
     <div id="liveGameModeView" class="hidden">
+      <!-- COMPACT HOST-STYLE TOP HUD -->
       <div class="live-topbar">
         <div class="live-round-meta">
-          <span id="liveConnDot" class="live-dot-badge">● AO VIVO</span>
+          <span id="livePinSubtitle" class="live-pin-sub">Verdade ou Desafio</span>
           <span id="liveRoundTitle" class="live-round-label">Rodada 1</span>
         </div>
-        <div class="row" style="gap:6px;">
-          <button type="button" class="icon-pill-btn" onclick="openSheet('roster')" aria-label="Participantes">
-            👥 <span id="livePlayersBadge">0</span>
-          </button>
-          <button type="button" class="icon-pill-btn" onclick="openSheet('profile')" aria-label="Perfil">
-            👤
-          </button>
+        <div class="live-hud-pills">
+          <span id="liveActivePlayerChip" class="live-player-pill">👤 Mesa</span>
+          <span id="liveLevelChip" class="live-lvl-pill">⭐ Lvl 3</span>
+          <button type="button" class="live-exit-btn" onclick="leaveRoom()" aria-label="Sair da Sala">↪</button>
         </div>
       </div>
 
-      <!-- LIVE TABLE PLAYERS STRIP -->
-      <div id="liveTableStrip" class="live-table-strip" aria-label="Participantes na mesa"></div>
+      <!-- HOST-STYLE TURN BANNER -->
+      <div id="liveTurnBadge" class="live-turn-banner">🎡 Girando a roleta na mesa...</div>
 
-      <!-- HERO GAME CARD -->
+      <!-- SLIM HOST-STYLE ACTION STRIP -->
+      <div class="live-controls-strip">
+        <button id="toggleReactionsBtn" type="button" class="ctrl-pill-btn" onclick="toggleReactionDock()">💬 Reações</button>
+        <button type="button" class="ctrl-pill-btn" onclick="openSheet('roster')" aria-label="Participantes">
+          👥 Mesa (<span id="livePlayersBadge">0</span>)
+        </button>
+        <button type="button" class="ctrl-pill-btn cyan" onclick="openSheet('profile')" aria-label="Perfil">
+          👤 Perfil
+        </button>
+      </div>
+
+      <!-- HERO GAME TABLE SURFACE -->
       <div id="liveHeroCard" class="live-hero-card">
-        <div id="liveTurnBadge" class="turn-pill">🎡 SORTEIO AO VIVO</div>
+        <div class="live-mode-bar">
+          <span id="liveModeHeader">Partida ao Vivo</span>
+          <span id="liveConnDot" class="live-dot-badge">● AO VIVO</span>
+        </div>
         <div id="liveTargetBadge" class="target-pill hidden">🎯 Alvo: ...</div>
 
         <!-- PHASE: SELECTING PLAYER -->
-        <div id="phaseSelectingBox" class="hidden" style="width:100%;">
-          <div style="font-size:46px;margin-bottom:10px;"><span class="wheel-spin">🎡</span></div>
+        <div id="phaseSelectingBox" class="hidden" style="width:100%;padding:12px 0;">
+          <div style="font-size:44px;margin-bottom:10px;"><span class="wheel-spin">🎡</span></div>
           <div style="font-size:20px;font-weight:900;margin-bottom:6px;">Girando a roleta na mesa...</div>
           <div class="hero-subtext" style="margin:0 auto;">Aguarde o sorteio do próximo jogador. A rodada aparece aqui ao vivo!</div>
         </div>
@@ -618,10 +714,10 @@ object WebGuestHtmlPage {
         </div>
 
         <!-- PHASE: CONTENT SELECTION (OTHER PLAYER'S TURN) -->
-        <div id="phaseWaitingChoiceBox" class="hidden" style="width:100%;">
+        <div id="phaseWaitingChoiceBox" class="hidden" style="width:100%;padding:10px 0;">
           <div style="font-size:40px;margin-bottom:8px;">🃏</div>
           <div id="waitingChoiceText" style="font-size:18px;font-weight:900;margin-bottom:6px;">Escolhendo carta...</div>
-          <div class="hero-subtext" style="margin:0 auto;">Mande reações ao vivo enquanto o jogador escolhe Verdade ou Desafio!</div>
+          <div class="hero-subtext" style="margin:0 auto;">Toque em 💬 Reações acima para mandar emojis ao vivo enquanto aguarda!</div>
         </div>
 
         <!-- PHASE: ACTIVE CARD (PRESENTATION / PLAYER_ACTION) -->
@@ -662,15 +758,18 @@ object WebGuestHtmlPage {
         <div id="voteStatus" class="muted"></div>
       </div>
 
-      <!-- STICKY BOTTOM REACTION DOCK -->
-      <div class="live-reaction-dock" role="toolbar" aria-label="Reações ao vivo">
-        <button type="button" class="react-btn" onclick="sendReaction('🔥')" aria-label="Fogo">🔥</button>
+      <!-- INLINE TABLE PLAYERS STRIP (NON-FIXED, FULL NAMES) -->
+      <div id="liveTableStrip" class="live-table-strip" aria-label="Participantes na mesa"></div>
+
+      <!-- TOGGLEABLE FLOATING REACTION PILL (HIDDEN BY DEFAULT) -->
+      <div id="liveReactionDock" class="live-reaction-dock hidden" role="toolbar" aria-label="Reações ao vivo">
         <button type="button" class="react-btn" onclick="sendReaction('😂')" aria-label="Risada">😂</button>
         <button type="button" class="react-btn" onclick="sendReaction('😱')" aria-label="Choque">😱</button>
         <button type="button" class="react-btn" onclick="sendReaction('👏')" aria-label="Aplausos">👏</button>
+        <button type="button" class="react-btn" onclick="sendReaction('🔥')" aria-label="Fogo">🔥</button>
         <button type="button" class="react-btn" onclick="sendReaction('❤️')" aria-label="Coração">❤️</button>
-        <button type="button" class="react-btn" onclick="sendReaction('🍺')" aria-label="Brinde">🍺</button>
-        <button type="button" class="react-btn" onclick="sendReaction('🤫')" aria-label="Segredo">🤫</button>
+        <button type="button" class="react-btn" onclick="sendReaction('🥳')" aria-label="Festa">🥳</button>
+        <button type="button" class="react-close-btn" onclick="setReactionDockVisible(false)" aria-label="Fechar reações">✕</button>
       </div>
     </div>
   </div>
@@ -738,6 +837,7 @@ let currentSecretCardId = null;
 let consecutiveFailures = 0;
 let profileHydrated = false;
 let isSendingTurnAction = false;
+let isReactionDockOpen = false;
 
 // Floating reactions deduplication state
 const seenReactionIds = new Set();
@@ -868,6 +968,7 @@ function wipePrivateUiState() {
   hasSeededInitialReactions = false;
   seenReactionIds.clear();
   localPendingEchoes = [];
+  setReactionDockVisible(false);
   closeSheet();
   document.getElementById('secretBox').classList.add('hidden');
   document.getElementById('secretTitle').textContent = 'Missão Secreta';
@@ -1129,9 +1230,27 @@ function renderLobbyMode(s, me, snap, devices) {
   renderRosterInto(document.getElementById('playersList'), devices, false);
 }
 
+function setReactionDockVisible(visible) {
+  isReactionDockOpen = Boolean(visible);
+  const dock = document.getElementById('liveReactionDock');
+  if (dock) dock.classList.toggle('hidden', !isReactionDockOpen);
+  const btn = document.getElementById('toggleReactionsBtn');
+  if (btn) {
+    btn.classList.toggle('active', isReactionDockOpen);
+    btn.textContent = isReactionDockOpen ? '💬 Reações ON' : '💬 Reações';
+  }
+}
+
+function toggleReactionDock() {
+  setReactionDockVisible(!isReactionDockOpen);
+}
+
 function renderLiveGameMode(s, me, snap, devices) {
   const roundNum = snap.currentRoundNumber || 1;
-  document.getElementById('liveRoundTitle').textContent = 'Rodada ' + roundNum + ' · #' + (s.roomCode || activeRoomPin);
+  const roomPin = s.roomCode || activeRoomPin;
+  const pinSub = document.getElementById('livePinSubtitle');
+  if (pinSub) pinSub.textContent = 'Verdade ou Desafio · #' + roomPin;
+  document.getElementById('liveRoundTitle').textContent = 'Rodada ' + roundNum;
 
   const phase = (s.currentTurnPhase || '').toUpperCase();
   const cardText = (s.currentCardText || '').trim();
@@ -1143,7 +1262,18 @@ function renderLiveGameMode(s, me, snap, devices) {
     (!turnDevId && turnName && me.name && turnName.toLowerCase() === me.name.toLowerCase())
   );
 
-  // Render live table roster strip
+  const playerChip = document.getElementById('liveActivePlayerChip');
+  if (playerChip) playerChip.textContent = '👤 ' + (turnName || me.name || 'Mesa');
+  const lvlChip = document.getElementById('liveLevelChip');
+  if (lvlChip) lvlChip.textContent = '⭐ Lvl ' + (snap.intensityLevel || 3);
+  const modeHeader = document.getElementById('liveModeHeader');
+  if (modeHeader) {
+    const packLabel = snap.selectedPack || 'Partida ao Vivo';
+    const atmosLabel = snap.atmosphereTheme || '';
+    modeHeader.textContent = atmosLabel ? (packLabel + ' · ' + atmosLabel) : packLabel;
+  }
+
+  // Render live table roster strip (full names, no truncation)
   const tableStrip = document.getElementById('liveTableStrip');
   if (tableStrip) {
     tableStrip.innerHTML = '';
@@ -1157,7 +1287,7 @@ function renderLiveGameMode(s, me, snap, devices) {
       const av = document.createElement('span');
       av.textContent = d.avatarEmoji || '😎';
       const label = document.createElement('span');
-      label.textContent = (d.name || 'Jogador').split(' ')[0] + (isTurn ? ' 🎯' : '');
+      label.textContent = (d.name || 'Jogador') + (d.id === deviceId ? ' (Você)' : '') + (isTurn ? ' 🎯' : '');
       chip.appendChild(av);
       chip.appendChild(label);
       tableStrip.appendChild(chip);
@@ -1168,10 +1298,10 @@ function renderLiveGameMode(s, me, snap, devices) {
   heroCard.classList.toggle('my-turn', Boolean(isMyTurn));
 
   const turnBadge = document.getElementById('liveTurnBadge');
-  turnBadge.className = isMyTurn ? 'turn-pill mine' : 'turn-pill';
+  turnBadge.className = isMyTurn ? 'live-turn-banner mine' : 'live-turn-banner';
   turnBadge.textContent = isSpinningRoulette
-    ? '🎡 SORTEIO AO VIVO'
-    : (isMyTurn ? '✨ É A SUA VEZ!' : (turnName ? ('🎯 Vez de ' + turnName) : '🎡 Preparando rodada...'));
+    ? '🎡 Girando a roleta na mesa...'
+    : (isMyTurn ? '✨ É a sua vez!' : (turnName ? ('🎯 É a vez de ' + turnName + '!') : '🎡 Preparando rodada...'));
 
   const targetBadge = document.getElementById('liveTargetBadge');
   if (!isSpinningRoulette && s.currentTargetPlayerName) {

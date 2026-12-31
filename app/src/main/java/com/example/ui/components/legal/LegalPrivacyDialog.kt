@@ -26,9 +26,15 @@ import com.example.ui.theme.CherryPink
 import com.example.ui.theme.GoldAccent
 import com.example.ui.theme.VDColorPalette
 
+import androidx.compose.ui.platform.LocalContext
+import com.example.ui.components.profile.GOOGLE_PLAY_REFUND_WORKFLOW_URL
+import com.example.ui.components.profile.GOOGLE_PLAY_SUBSCRIPTIONS_URL
+import com.example.ui.components.profile.openExternalPlayUrl
+
 enum class LegalDialogSection(val title: String, val icon: String) {
     PRIVACY("Privacidade", "🔒"),
-    TERMS("Termos de Uso", "📜"),
+    TERMS("Termos", "📜"),
+    REFUND("Reembolso", "💳"),
     SAFETY("Aviso +18", "🔞")
 }
 
@@ -123,13 +129,14 @@ fun LegalPrivacyDialog(
                             modifier = Modifier.weight(1f)
                         ) {
                             Row(
-                                modifier = Modifier.padding(vertical = 8.dp),
+                                modifier = Modifier.padding(vertical = 8.dp, horizontal = 2.dp),
                                 horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "${section.icon} ${section.title}",
-                                    fontSize = 11.sp,
+                                    text = "${section.icon}\n${section.title}",
+                                    fontSize = 10.5.sp,
+                                    lineHeight = 13.sp,
                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
                                     color = if (isSelected) Color.White else Color.Gray,
                                     textAlign = TextAlign.Center
@@ -151,6 +158,7 @@ fun LegalPrivacyDialog(
                     when (currentSection) {
                         LegalDialogSection.PRIVACY -> PrivacyPolicyContent()
                         LegalDialogSection.TERMS -> TermsOfServiceContent()
+                        LegalDialogSection.REFUND -> RefundPolicyContent()
                         LegalDialogSection.SAFETY -> SafetyDisclaimerContent()
                     }
                 }
@@ -183,9 +191,9 @@ fun LegalPrivacyDialog(
 private fun PrivacyPolicyContent() {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         LegalSectionCard(
-            title = "1. Arquitetura 100% Offline e Local",
+            title = "1. Modo Convidado Local & Conta Google Opcional",
             icon = "📱",
-            text = "O aplicativo 'Verdade ou Desafio' adota o modelo Offline-First. Suas preferências, apelidos, histórico de jogatinas, pontuações de XP e conquistas são salvos estritamente no armazenamento local do seu smartphone (memória do aplicativo) e nunca são transmitidos para servidores externos ou bancos de dados remotos."
+            text = "Você pode usar o 'Verdade ou Desafio' no Modo Convidado (100% local, sem envio de dados para servidores) ou conectar sua Conta Google para liberar o Modo Online à distância e salvar seu perfil básico na nuvem (Firebase Auth e Cloud Firestore)."
         )
 
         LegalSectionCard(
@@ -194,20 +202,20 @@ private fun PrivacyPolicyContent() {
             text = "Declaramos total transparência sobre as permissões solicitadas:\n\n" +
                     "• Câmera: Solicitada exclusivamente no momento em que você decide ler um QR Code para entrar na sala local de um amigo. Nenhuma foto ou gravação de vídeo é capturada, armazenada ou compartilhada.\n" +
                     "• Vibração: Utilizada estritamente para retorno háptico (sensorial) durante o giro de roletas e revelação de cartas.\n" +
-                    "• Wi-Fi / Rede Local: Utilizada apenas para descoberta de salas de jogo locais entre amigos conectados na mesma rede sem fio (P2P Local).\n" +
+                    "• Wi-Fi / Internet: Utilizada para salas locais na mesma rede (P2P Local) e, quando você opta pelo Modo Online, para sincronizar rodadas em tempo real via Firebase.\n" +
                     "• Áudio: O aplicativo apenas emite sons sintéticos de jogo. Não acessamos e não gravamos seu microfone."
         )
 
         LegalSectionCard(
             title = "3. Não Compartilhamento com Terceiros",
             icon = "🚫",
-            text = "Não coletamos dados pessoais para venda, análise de comportamento de terceiros, anunciantes ou plataformas de marketing. Não exibimos anúncios de redes de terceiros que rastreiem seu dispositivo."
+            text = "Não vendemos dados pessoais nem compartilhamos informações com anunciantes ou redes de rastreamento. Quando conectado com sua Conta Google, armazenamos somente seu identificador de usuário, nome/apelido, avatar, gênero e estado temporário da sala online ativa."
         )
 
         LegalSectionCard(
-            title = "4. Direito de Exclusão (LGPD / GDPR)",
+            title = "4. Direito de Exclusão de Conta e Dados (Google Play & LGPD)",
             icon = "🗑️",
-            text = "Você possui o controle absoluto dos seus dados. A qualquer momento, você pode apagar todo o seu histórico, conquistas e perfil selecionando a opção 'Excluir Todos os Dados Locais' na tela de Perfil. Isso limpará imediatamente todas as informações gravadas no dispositivo."
+            text = "Você possui controle absoluto sobre sua conta e dados. A qualquer momento, acesse Perfil > 'Excluir Minha Conta e Todos os Dados' para apagar permanentemente seu perfil no Firestore, encerrar salas online ativas, remover sua conta de acesso Firebase e limpar todos os dados locais do aparelho."
         )
 
         LegalSectionCard(
@@ -215,6 +223,68 @@ private fun PrivacyPolicyContent() {
             icon = "✉️",
             text = "Em caso de dúvidas sobre nossa política de privacidade e boas práticas de segurança, entre em contato através do canal de suporte informado na página oficial do aplicativo na Google Play Store."
         )
+    }
+}
+
+@Composable
+private fun RefundPolicyContent() {
+    val context = LocalContext.current
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        LegalSectionCard(
+            title = "1. Cobrança Oficial via Google Play",
+            icon = "💳",
+            text = "Todas as assinaturas e compras do Passe VIP são processadas exclusivamente pelo Google Play Billing e vinculadas à sua conta Google. Não armazenamos dados de cartão de crédito ou bancários no aplicativo."
+        )
+
+        LegalSectionCard(
+            title = "2. Cancelamento Sem Multa a Qualquer Momento",
+            icon = "🔄",
+            text = "Você pode cancelar a renovação automática da sua assinatura quando quiser diretamente em Google Play > Pagamentos e assinaturas > Assinaturas. Após o cancelamento, você continua aproveitando os benefícios VIP até o término do período já pago."
+        )
+
+        LegalSectionCard(
+            title = "3. Política de Reembolso Padrão do Google Play",
+            icon = "✅",
+            text = "Solicitações de reembolso seguem integralmente a Política Oficial de Reembolso da Google Play Store:\n\n" +
+                    "• Em até 48 horas após a compra ou renovação: você pode solicitar reembolso diretamente pelo fluxo oficial de suporte do Google Play.\n" +
+                    "• Direito de Arrependimento (Brasil - CDC): pedidos elegíveis dentro do prazo legal também podem ser analisados conforme as diretrizes da Google Play e legislação aplicável.\n" +
+                    "• A exclusão da conta no aplicativo não cancela assinaturas automaticamente; lembre-se de cancelar na Google Play."
+        )
+
+        Button(
+            onClick = { openExternalPlayUrl(context, GOOGLE_PLAY_SUBSCRIPTIONS_URL) },
+            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2A1D0A)),
+            border = BorderStroke(1.dp, GoldAccent.copy(alpha = 0.6f)),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("btn_legal_manage_subscriptions")
+        ) {
+            Text(
+                text = "Abrir Assinaturas na Google Play",
+                color = GoldAccent,
+                fontWeight = FontWeight.Bold,
+                fontSize = 13.sp
+            )
+        }
+
+        OutlinedButton(
+            onClick = { openExternalPlayUrl(context, GOOGLE_PLAY_REFUND_WORKFLOW_URL) },
+            border = BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.6f)),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("btn_legal_request_refund")
+        ) {
+            Text(
+                text = "Solicitar Reembolso no Google Play",
+                color = Color(0xFF7DD3FC),
+                fontWeight = FontWeight.Bold,
+                fontSize = 13.sp
+            )
+        }
     }
 }
 

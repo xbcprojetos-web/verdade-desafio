@@ -32,9 +32,12 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
 import com.example.domain.profile.PlayerProfile
 import com.example.domain.profile.PlayerProfileManager
+import com.example.firebase.FirestoreOnlineRoomRepository
+import com.example.firebase.currentFirebaseUserSafe
 import com.example.ui.components.DateMaskTransformation
 import com.example.ui.components.formatRawDigitsToDate
 import com.example.ui.theme.*
+import kotlinx.coroutines.launch
 
 /**
  * SPRINT 5.5 — Tela de Criação do Perfil do Jogador (Setup Inicial)
@@ -48,9 +51,11 @@ fun PlayerProfileSetupScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
+    val googleUser = remember { currentFirebaseUserSafe(context) }
 
-    var nameInput by remember { mutableStateOf("") }
+    var nameInput by remember { mutableStateOf(googleUser?.displayName?.trim().orEmpty()) }
     var nicknameInput by remember { mutableStateOf("") }
     var birthDateDigits by remember { mutableStateOf("") }
     var genderInput by remember { mutableStateOf("Masculino") }
@@ -385,6 +390,18 @@ fun PlayerProfileSetupScreen(
                                 )
                                 PlayerProfileManager.init(context)
                                 PlayerProfileManager.saveProfile(profile)
+                                if (currentFirebaseUserSafe(context) != null) {
+                                    scope.launch {
+                                        runCatching {
+                                            FirestoreOnlineRoomRepository(context).saveUserProfile(
+                                                displayName = profile.displayName,
+                                                avatarEmoji = profile.avatar,
+                                                gender = profile.gender,
+                                                physicalPreference = ""
+                                            )
+                                        }
+                                    }
+                                }
                                 onSetupCompleted()
                             }
                         },

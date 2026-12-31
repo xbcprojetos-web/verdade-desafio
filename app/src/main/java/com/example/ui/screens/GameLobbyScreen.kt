@@ -20,6 +20,13 @@ import com.example.domain.ParticipationFormat
 import com.example.domain.TruthOrDareModeId
 import com.example.domain.premium.PremiumManager
 import com.example.domain.profile.PlayerProfileManager
+import com.example.firebase.OnlineAccountBanner
+import com.example.firebase.OnlineGoogleSignInCard
+import com.example.firebase.attemptAutoSignIn
+import com.example.firebase.currentFirebaseUserSafe
+import com.example.firebase.observeFirebaseAuthStateSafe
+import com.example.firebase.onGoogleSignInClicked
+import com.example.firebase.signOutGoogleAccount
 import com.example.ui.components.HostDiagnosticsPanelDialog
 import com.example.ui.components.RoomJoinModal
 import com.example.ui.components.SecretActionDispatcherModal
@@ -178,7 +185,11 @@ fun GameLobbyScreen(
         }
     }
 
-    // Modals & Paywall state
+    // Modals, Online Firebase Auth & Paywall state
+    var isOnlineFirebaseMode by remember(canonicalGameId, lobbyNonce) { mutableStateOf(false) }
+    var isCreatingOnlineRoom by remember { mutableStateOf(false) }
+    var isSigningInGoogle by remember { mutableStateOf(false) }
+    var googleAuthError by remember { mutableStateOf<String?>(null) }
     var showPaywallDialog by remember { mutableStateOf(false) }
     var paywallReason by remember { mutableStateOf("Desbloqueie modos e pacotes avançados!") }
     var showJoinRoomModal by remember { mutableStateOf(false) }
@@ -190,7 +201,36 @@ fun GameLobbyScreen(
     var isCountdownActive by remember { mutableStateOf(false) }
     var hasDispatchedLanStart by remember(lobbyNonce) { mutableStateOf(false) }
 
-    // Live LAN Room state (NEVER auto-created!)
+    val firebaseUser by remember(context) { observeFirebaseAuthStateSafe(context) }
+        .collectAsState(initial = currentFirebaseUserSafe(context))
+
+    LaunchedEffect(isOnlineFirebaseMode, showJoinRoomModal) {
+        if ((isOnlineFirebaseMode || showJoinRoomModal) && firebaseUser == null) {
+            attemptAutoSignIn(context)
+        }
+    }
+
+    LaunchedEffect(firebaseUser?.uid) {
+        val gName = firebaseUser?.displayName?.trim().orEmpty()
+        if (gName.isNotBlank() && hostProfile.displayName.isBlank()) {
+            hostProfile = hostProfile.copy(displayName = gName.take(24))
+        }
+    }
+
+    fun triggerGoogleSignIn() {
+        if (isSigningInGoogle) return
+        isSigningInGoogle = true
+        googleAuthError = null
+        lobbyCoroutineScope.launch {
+            onGoogleSignInClicked(
+                context = context,
+                onError = { err -> googleAuthError = err }
+            )
+            isSigningInGoogle = false
+        }
+    }
+
+    // Live LAN / Online Room state (NEVER auto-created!)
     val activeRoom by LocalRoomSyncEngine.currentRoomFlow.collectAsState()
     val liveReactions by LocalRoomSyncEngine.recentReactionsFlow.collectAsState()
     val isInActiveRoom = supportsLan && activeRoom != null && !activeRoom!!.roomState.isTerminal()
@@ -442,8 +482,41 @@ fun GameLobbyScreen(
                         participationFormat = participationFormat,
                         onSelectParticipationFormat = { nextFormat ->
                             participationFormat = if (supportsLan) nextFormat else ParticipationFormat.SHARED_DEVICE
+                            if (nextFormat != ParticipationFormat.INDIVIDUAL_DEVICES) {
+                                isOnlineFirebaseMode = false
+                            }
                         },
-                        onOpenJoinModal = { showJoinRoomModal = true }
+                        onOpenJoinModal = { showJoinRoomModal = true },
+                        isOnlineModeSelected = isOnlineFirebaseMode,
+                        onSelectOnlineMode = { enabled ->
+                            isOnlineFirebaseMode = supportsLan && enabled
+                            googleAuthError = null
+                        },
+                        onlineAuthContent = {
+                            val currentUser = firebaseUser
+                            if (currentUser == null) {
+                                OnlineGoogleSignInCard(
+                                    isSigningIn = isSigningInGoogle,
+                                    errorMessage = googleAuthError,
+                                    onSignInClick = { triggerGoogleSignIn() }
+                                )
+                            } else {
+                                key(currentUser.uid) {
+                                    OnlineAccountBanner(
+                                        user = currentUser,
+                                        onSignOutClick = {
+                                            lobbyCoroutineScope.launch {
+                                                signOutGoogleAccount(context) {
+                                                    if (LocalRoomSyncEngine.isOnlineCloudRoom()) {
+                                                        LocalRoomSyncEngine.leaveRoom()
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                        }
                     )
 
                     LobbyParticipantsSection(
@@ -511,18 +584,23 @@ fun GameLobbyScreen(
                         onRandomOrderChange = { randomOrder = it }
                     )
 
-                    val canProceed = if (participationFormat == ParticipationFormat.INDIVIDUAL_DEVICES) {
-                        LobbyDomainRules.canCreateLanRoom(hostProfile)
-                    } else {
-                        LobbyDomainRules.canStartSharedDeviceMatch(localParticipants)
+                    val canProceed = when {
+                        participationFormat == ParticipationFormat.INDIVIDUAL_DEVICES && isOnlineFirebaseMode ->
+                            firebaseUser != null && LobbyDomainRules.canCreateLanRoom(hostProfile) && !isCreatingOnlineRoom
+                        participationFormat == ParticipationFormat.INDIVIDUAL_DEVICES ->
+                            LobbyDomainRules.canCreateLanRoom(hostProfile)
+                        else ->
+                            LobbyDomainRules.canStartSharedDeviceMatch(localParticipants)
                     }
 
                     val blockingHint = when {
                         canProceed -> null
+                        participationFormat == ParticipationFormat.INDIVIDUAL_DEVICES && isOnlineFirebaseMode && firebaseUser == null ->
+                            "Entre com sua conta Google acima para criar uma sala online."
                         participationFormat == ParticipationFormat.INDIVIDUAL_DEVICES && hostProfile.displayName.isBlank() ->
-                            "Informe seu nome de Anfitrião para criar a sala local."
+                            "Informe seu nome de Anfitrião para criar a sala."
                         participationFormat == ParticipationFormat.INDIVIDUAL_DEVICES ->
-                            "Escolha sua preferência de interação física para criar a sala local."
+                            "Escolha sua preferência de interação física para criar a sala."
                         else ->
                             "Adicione pelo menos 2 participantes para iniciar a partida."
                     }
@@ -537,9 +615,41 @@ fun GameLobbyScreen(
                         localParticipantsCount = localParticipants.size,
                         canProceed = canProceed,
                         blockingHint = blockingHint,
+                        isOnlineMode = isOnlineFirebaseMode,
+                        isCreatingOnlineRoom = isCreatingOnlineRoom,
                         onPrimaryAction = {
                             if (participationFormat == ParticipationFormat.INDIVIDUAL_DEVICES) {
-                                if (LobbyDomainRules.canCreateLanRoom(hostProfile)) {
+                                if (isOnlineFirebaseMode) {
+                                    if (firebaseUser != null && LobbyDomainRules.canCreateLanRoom(hostProfile) && !isCreatingOnlineRoom) {
+                                        isCreatingOnlineRoom = true
+                                        hasDispatchedLanStart = false
+                                        lobbyCoroutineScope.launch {
+                                            val result = LocalRoomSyncEngine.createOnlineRoom(
+                                                context = context,
+                                                hostName = hostProfile.displayName,
+                                                isTvMode = isTvDisplayEnabled,
+                                                hostGender = hostProfile.gender,
+                                                hostPhysicalPreference = hostProfile.interactionPreference,
+                                                hostPlayerLevel = hostProfile.playerLevel,
+                                                hostAvatar = hostProfile.avatarId
+                                            )
+                                            isCreatingOnlineRoom = false
+                                            if (result.isSuccess) {
+                                                LocalRoomSyncEngine.updateLobbyConfig(
+                                                    packName = selectedPack.displayName,
+                                                    intensity = selectedIntensity,
+                                                    atmosphere = selectedAtmosphere,
+                                                    rules = currentRulesMap(),
+                                                    timerSeconds = if (timerEnabled) timerSeconds else 0
+                                                )
+                                            } else {
+                                                val err = result.exceptionOrNull()?.message
+                                                    ?: "Não foi possível criar a sala online."
+                                                Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+                                            }
+                                        }
+                                    }
+                                } else if (LobbyDomainRules.canCreateLanRoom(hostProfile)) {
                                     hasDispatchedLanStart = false
                                     LocalRoomSyncEngine.createRoom(
                                         hostName = hostProfile.displayName,
@@ -590,7 +700,7 @@ fun GameLobbyScreen(
         )
     }
 
-    // Android Guest Join Modal (QR + PIN + complete structured profile, runs off Main Thread!)
+    // Android Guest Join Modal (Online Firebase + Wi-Fi LAN QR/PIN, runs off Main Thread!)
     if (showJoinRoomModal) {
         RoomJoinModal(
             onDismiss = {
@@ -601,6 +711,39 @@ fun GameLobbyScreen(
             },
             isJoining = isJoiningRoom,
             externalErrorMessage = joinRoomErrorMessage,
+            isFirebaseSignedIn = firebaseUser != null,
+            isSigningInGoogle = isSigningInGoogle,
+            googleSignInError = googleAuthError,
+            initialOnlineMode = isOnlineFirebaseMode,
+            onGoogleSignInClick = { triggerGoogleSignIn() },
+            onJoinOnlineWithProfile = { code, name, avatar, gender, physicalPreference ->
+                if (isJoiningRoom) return@RoomJoinModal
+                isJoiningRoom = true
+                joinRoomErrorMessage = null
+                lobbyCoroutineScope.launch {
+                    val result = LocalRoomSyncEngine.joinOnlineRoom(
+                        context = context,
+                        code = code,
+                        guestName = name,
+                        avatar = avatar,
+                        gender = gender,
+                        physicalPreference = physicalPreference,
+                        playerLevel = profileStats.level.coerceAtLeast(1)
+                    )
+                    isJoiningRoom = false
+                    if (result.isSuccess) {
+                        showJoinRoomModal = false
+                        joinRoomErrorMessage = null
+                    } else {
+                        val errMsg = result.exceptionOrNull()?.message
+                            ?: LocalRoomSyncEngine.connectionStatusMessage.ifBlank {
+                                "Não foi possível entrar na sala online."
+                            }
+                        joinRoomErrorMessage = errMsg
+                        Toast.makeText(context, errMsg, Toast.LENGTH_LONG).show()
+                    }
+                }
+            },
             onJoinWithProfile = { code, name, avatar, gender, physicalPreference ->
                 if (isJoiningRoom) return@RoomJoinModal
                 isJoiningRoom = true

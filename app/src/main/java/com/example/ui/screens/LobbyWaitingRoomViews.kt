@@ -63,12 +63,17 @@ internal fun HostWaitingLobbyView(
     val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current
 
-    val webGuestUrl = remember(roomSession.roomCode) {
-        LocalRoomSyncEngine.getWebGuestUrl().ifBlank { "http://127.0.0.1:8889/?pin=${roomSession.roomCode}" }
+    val isOnlineCloudRoom = LocalRoomSyncEngine.isOnlineCloudRoom()
+    val webGuestUrl = remember(roomSession.roomCode, isOnlineCloudRoom) {
+        if (isOnlineCloudRoom) {
+            ""
+        } else {
+            LocalRoomSyncEngine.getWebGuestUrl().ifBlank { "http://127.0.0.1:8889/?pin=${roomSession.roomCode}" }
+        }
     }
     // Universal HTTP URL works with Android Camera, iPhone Safari Camera, AND in-app QR Scanner (parses IP, tcpPort, PIN)
-    val qrPayload = remember(roomSession.roomCode, webGuestUrl) {
-        webGuestUrl.ifBlank { LocalRoomSyncEngine.getHostRoomQrPayload() }
+    val qrPayload = remember(roomSession.roomCode, webGuestUrl, isOnlineCloudRoom) {
+        if (isOnlineCloudRoom) "" else webGuestUrl.ifBlank { LocalRoomSyncEngine.getHostRoomQrPayload() }
     }
 
     var pendingKickDevice by remember { mutableStateOf<ConnectedDevice?>(null) }
@@ -114,8 +119,8 @@ internal fun HostWaitingLobbyView(
                 ) {
                     Column {
                         Text(
-                            text = "CONVITE DA MESA · MESMO WI-FI",
-                            color = VDColorPalette.NeonPurpleGlow,
+                            text = if (isOnlineCloudRoom) "SALA ONLINE · JOGUE À DISTÂNCIA 🌐" else "CONVITE DA MESA · MESMO WI-FI",
+                            color = if (isOnlineCloudRoom) Color(0xFF38BDF8) else VDColorPalette.NeonPurpleGlow,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Black,
                             letterSpacing = 1.sp
@@ -150,20 +155,60 @@ internal fun HostWaitingLobbyView(
                     }
                 }
 
-                LocalRoomQRCodeView(
-                    roomCode = qrPayload,
-                    modifier = Modifier
-                        .size(204.dp)
-                        .testTag("host_room_qr_code"),
-                    accentColor = VDColorPalette.NeonPurpleGlow
-                )
+                if (isOnlineCloudRoom) {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = Color(0xFF0C2236),
+                        border = BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("host_online_room_banner")
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Public,
+                                contentDescription = "Sala Online via Firebase",
+                                tint = Color(0xFF38BDF8),
+                                modifier = Modifier.size(30.dp)
+                            )
+                            Text(
+                                text = "Conectado via Internet (Firebase)",
+                                color = VDColorPalette.IceWhite,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                textAlign = TextAlign.Center
+                            )
+                            Text(
+                                text = "Seus amigos podem entrar de qualquer casa ou rede (Wi-Fi ou 4G/5G): basta abrir o app, tocar em \"Entrar na sala\" → aba Online e digitar o PIN #${roomSession.roomCode}.",
+                                color = VDColorPalette.IceWhiteSecondary,
+                                fontSize = 12.sp,
+                                textAlign = TextAlign.Center,
+                                lineHeight = 17.sp
+                            )
+                        }
+                    }
+                } else {
+                    LocalRoomQRCodeView(
+                        roomCode = qrPayload,
+                        modifier = Modifier
+                            .size(204.dp)
+                            .testTag("host_room_qr_code"),
+                        accentColor = VDColorPalette.NeonPurpleGlow
+                    )
 
-                Text(
-                    text = "Aponte a câmera do celular ou envie o convite para jogar cada um no seu aparelho.",
-                    color = VDColorPalette.IceWhiteSecondary,
-                    fontSize = 12.sp,
-                    textAlign = TextAlign.Center
-                )
+                    Text(
+                        text = "Aponte a câmera do celular ou envie o convite para jogar cada um no seu aparelho.",
+                        color = VDColorPalette.IceWhiteSecondary,
+                        fontSize = 12.sp,
+                        textAlign = TextAlign.Center
+                    )
+                }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -171,7 +216,11 @@ internal fun HostWaitingLobbyView(
                 ) {
                     Button(
                         onClick = {
-                            val shareText = "🔥 Verdade ou Desafio — Entre na minha sala (mesmo Wi-Fi)!\nPIN: ${roomSession.roomCode}\nAcesso rápido: $webGuestUrl"
+                            val shareText = if (isOnlineCloudRoom) {
+                                "🔥 Verdade ou Desafio Online — Jogue comigo de onde você estiver!\nAbra o app, toque em Entrar na Sala (aba Online) e digite o PIN: ${roomSession.roomCode}"
+                            } else {
+                                "🔥 Verdade ou Desafio — Entre na minha sala (mesmo Wi-Fi)!\nPIN: ${roomSession.roomCode}\nAcesso rápido: $webGuestUrl"
+                            }
                             if (onShareInvite != null) {
                                 onShareInvite(shareText)
                             } else {
@@ -186,7 +235,7 @@ internal fun HostWaitingLobbyView(
                         },
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = VDColorPalette.NeonPurple,
+                            containerColor = if (isOnlineCloudRoom) Color(0xFF0284C7) else VDColorPalette.NeonPurple,
                             contentColor = Color.White
                         ),
                         modifier = Modifier
@@ -201,11 +250,16 @@ internal fun HostWaitingLobbyView(
 
                     OutlinedButton(
                         onClick = {
+                            val copyValue = if (isOnlineCloudRoom) roomSession.roomCode else webGuestUrl
                             if (onCopyLink != null) {
-                                onCopyLink(webGuestUrl)
+                                onCopyLink(copyValue)
                             } else {
-                                clipboardManager.setText(AnnotatedString(webGuestUrl))
-                                Toast.makeText(context, "Link de acesso copiado!", Toast.LENGTH_SHORT).show()
+                                clipboardManager.setText(AnnotatedString(copyValue))
+                                Toast.makeText(
+                                    context,
+                                    if (isOnlineCloudRoom) "PIN ${roomSession.roomCode} copiado!" else "Link de acesso copiado!",
+                                    Toast.LENGTH_SHORT
+                                ).show()
                             }
                         },
                         shape = RoundedCornerShape(14.dp),
@@ -217,41 +271,47 @@ internal fun HostWaitingLobbyView(
                     ) {
                         Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Copiar Link", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = if (isOnlineCloudRoom) "Copiar PIN" else "Copiar Link",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
 
-                // Subtle local Wi-Fi address chip (kept unobtrusive so the UI feels like a native app)
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = Color.Black.copy(alpha = 0.28f),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.06f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                // Subtle local Wi-Fi address chip (LAN rooms only)
+                if (!isOnlineCloudRoom) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color.Black.copy(alpha = 0.28f),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.06f)),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Wifi,
-                            contentDescription = null,
-                            tint = VDColorPalette.SoftTextSlate,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            text = webGuestUrl,
-                            color = VDColorPalette.SoftTextSlate,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                        Row(
                             modifier = Modifier
-                                .weight(1f)
-                                .testTag("host_web_guest_url")
-                        )
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Wifi,
+                                contentDescription = null,
+                                tint = VDColorPalette.SoftTextSlate,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = webGuestUrl,
+                                color = VDColorPalette.SoftTextSlate,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("host_web_guest_url")
+                            )
+                        }
                     }
                 }
             }

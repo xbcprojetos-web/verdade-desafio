@@ -3369,16 +3369,7 @@ fun MechanicsEngine(
                         val event = ChaosEventSystem.triggerEvent(isCoupleMode = isCoupleMode)
                         activeChaosName = event.name
                         activeSession.chaosTriggers[activePId] = (activeSession.chaosTriggers[activePId] ?: 0) + 1
-                        val calculatedIntensity = activeSession.baseIntensity
-                        val randomPrompt = DynamicPromptEngine.generateChaos(
-                            style = activeSession.matchStyle,
-                            intensity = calculatedIntensity,
-                            activePlayer = activePNickname,
-                            targetPlayer = targetPlayer?.nickname ?: "Parceiro",
-                            activePlayerId = activePId,
-                            targetPlayerId = targetPlayer?.id
-                        )
-                        activeChallengeText = "${event.description}\n\n👉 $randomPrompt"
+                        activeChallengeText = event.description
                         setRoundState(RoundState.CONTENT_PRESENTATION)
                         checkpointMechanics(activeSession, true)
                     }
@@ -5193,14 +5184,10 @@ fun MechanicsEngine(
                                             targetPlayerId = targetPlayer?.id
                                         )
                                     } else if (turnActionSelected == "chaos") {
-                                        activeChallengeText = DynamicPromptEngine.generateChaos(
-                                            style = activeSession.matchStyle,
-                                            intensity = calculatedIntensity,
-                                            activePlayer = selectedPlayer?.nickname ?: "Jogador",
-                                            targetPlayer = targetPlayer?.nickname ?: "Parceiro",
-                                            activePlayerId = selectedPlayer?.id,
-                                            targetPlayerId = targetPlayer?.id
-                                        )
+                                        val isCoupleMode = activeSession.config.gameplayMode == com.example.ui.gameengine.GameplayMode.CASAL || activeSession.config.players.size <= 2
+                                        val nextEvent = ChaosEventSystem.triggerEvent(isCoupleMode = isCoupleMode)
+                                        activeChaosName = nextEvent.name
+                                        activeChallengeText = nextEvent.description
                                     } else {
                                         activeChallengeText = DynamicPromptEngine.generateDare(
                                             style = activeSession.matchStyle,

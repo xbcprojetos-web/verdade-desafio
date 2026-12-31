@@ -1,0 +1,395 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private per-user online player preferences for Verdade ou Desafio.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID matching the document ID."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Player chosen display nickname (1-40 chars)."
+        },
+        "avatarEmoji": {
+          "type": "string",
+          "description": "Avatar emoji chosen by the player."
+        },
+        "gender": {
+          "type": "string",
+          "enum": ["UNSPECIFIED", "FEMALE", "MALE", "OTHER"],
+          "description": "Player gender preference."
+        },
+        "physicalPreference": {
+          "type": "string",
+          "enum": ["UNSPECIFIED", "NO_PHYSICAL", "WOMEN_ONLY", "MEN_ONLY", "ANY_PARTICIPANT"],
+          "description": "Player physical interaction preference."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was last updated."
+        }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "avatarEmoji",
+        "gender",
+        "physicalPreference",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "OnlineRoom": {
+      "title": "OnlineRoom",
+      "description": "Real-time cloud multiplayer room synchronized over Firestore.",
+      "type": "object",
+      "properties": {
+        "roomCode": {
+          "type": "string",
+          "description": "Short 4-8 char room PIN matching the document ID."
+        },
+        "roomInstanceId": {
+          "type": "string",
+          "description": "Unique instance ID for this room lifecycle."
+        },
+        "hostUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the room host."
+        },
+        "hostDeviceId": {
+          "type": "string",
+          "description": "Logical device ID of the room host."
+        },
+        "memberUids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "List of authenticated Firebase Auth UIDs currently in the room (max 12)."
+        },
+        "roomState": {
+          "type": "string",
+          "enum": ["LOBBY_WAITING", "CONFIGURING", "READY_TO_START", "GAME_IN_PROGRESS", "ENDED"],
+          "description": "Current room lifecycle state."
+        },
+        "selectedPack": {
+          "type": "string",
+          "description": "Selected game pack name."
+        },
+        "intensityLevel": {
+          "type": "integer",
+          "description": "Selected intensity level (1-5)."
+        },
+        "atmosphereTheme": {
+          "type": "string",
+          "description": "Selected atmosphere theme."
+        },
+        "timeLimitSeconds": {
+          "type": "integer",
+          "description": "Round timer in seconds (0-600)."
+        },
+        "countdownSeconds": {
+          "type": "integer",
+          "description": "Start countdown seconds (0-10)."
+        },
+        "currentRoundNumber": {
+          "type": "integer",
+          "description": "Current round number."
+        },
+        "currentCardText": {
+          "type": "string",
+          "description": "Active card prompt text."
+        },
+        "currentTurnPlayerName": {
+          "type": "string",
+          "description": "Name of player taking the current turn."
+        },
+        "currentTurnDeviceId": {
+          "type": "string",
+          "description": "Device ID of player taking the current turn."
+        },
+        "currentTurnPhase": {
+          "type": "string",
+          "enum": [
+            "IDLE",
+            "WAITING_ROUND",
+            "SELECTING_PLAYER",
+            "PLAYER_REVEAL",
+            "GAME_MASTER_INTRO",
+            "PLAYER_CONFIRMATION",
+            "CONTENT_SELECTION",
+            "CONTENT_PRESENTATION",
+            "PLAYER_ACTION",
+            "RESULT_PROCESSING",
+            "ROUND_SUMMARY",
+            "NEXT_ROUND"
+          ],
+          "description": "Interactive phase for the current turn matching RoundState."
+        },
+        "currentTurnChoiceType": {
+          "type": "string",
+          "description": "Choice type selected (TRUTH, DARE, CHAOS, etc.)."
+        },
+        "currentTargetPlayerName": {
+          "type": "string",
+          "description": "Target player name for the current card."
+        },
+        "truthLocked": {
+          "type": "boolean",
+          "description": "Whether Truth choice is locked this turn."
+        },
+        "dareLocked": {
+          "type": "boolean",
+          "description": "Whether Dare choice is locked this turn."
+        },
+        "chaosRemaining": {
+          "type": "integer",
+          "description": "Remaining Chaos actions for the active player."
+        },
+        "tvModeEnabled": {
+          "type": "boolean",
+          "description": "Whether TV / presentation mode is active."
+        },
+        "latestNudgeTimestamp": {
+          "type": "integer",
+          "description": "Timestamp of the latest host nudge."
+        },
+        "latestNudgeDeviceId": {
+          "type": "string",
+          "description": "Optional target device ID for nudge."
+        },
+        "devicesJson": {
+          "type": "string",
+          "description": "Serialized JSON array of connected devices (non-PII display data)."
+        },
+        "reactionsJson": {
+          "type": "string",
+          "description": "Serialized JSON array of recent ephemeral live reactions."
+        },
+        "voteStateJson": {
+          "type": "string",
+          "description": "Serialized JSON of active simultaneous vote state (empty when none)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when room was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest room update."
+        }
+      },
+      "required": [
+        "roomCode",
+        "roomInstanceId",
+        "hostUid",
+        "hostDeviceId",
+        "memberUids",
+        "roomState",
+        "selectedPack",
+        "intensityLevel",
+        "atmosphereTheme",
+        "timeLimitSeconds",
+        "countdownSeconds",
+        "currentRoundNumber",
+        "currentCardText",
+        "currentTurnPlayerName",
+        "currentTurnDeviceId",
+        "currentTurnPhase",
+        "currentTurnChoiceType",
+        "currentTargetPlayerName",
+        "truthLocked",
+        "dareLocked",
+        "chaosRemaining",
+        "tvModeEnabled",
+        "latestNudgeTimestamp",
+        "latestNudgeDeviceId",
+        "devicesJson",
+        "reactionsJson",
+        "voteStateJson",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RoomAction": {
+      "title": "RoomAction",
+      "description": "Append-only guest-to-host command queued in an online room.",
+      "type": "object",
+      "properties": {
+        "senderUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the action sender."
+        },
+        "hostUid": {
+          "type": "string",
+          "description": "Denormalized Firebase Auth UID of the room host for filtered host listeners."
+        },
+        "senderDeviceId": {
+          "type": "string",
+          "description": "Logical device ID of the sender."
+        },
+        "roomCode": {
+          "type": "string",
+          "description": "Parent room code."
+        },
+        "roomInstanceId": {
+          "type": "string",
+          "description": "Parent room instance ID."
+        },
+        "actionType": {
+          "type": "string",
+          "enum": [
+            "JOIN_ROOM",
+            "LEAVE_ROOM",
+            "TOGGLE_READY",
+            "UPDATE_PROFILE",
+            "SEND_REACTION",
+            "TURN_ACTION",
+            "CAST_VOTE",
+            "COMPLETE_SECRET",
+            "REVEAL_SECRET"
+          ],
+          "description": "Type of guest command."
+        },
+        "payloadJson": {
+          "type": "string",
+          "description": "JSON payload for the action."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when action was submitted."
+        }
+      },
+      "required": [
+        "senderUid",
+        "hostUid",
+        "senderDeviceId",
+        "roomCode",
+        "roomInstanceId",
+        "actionType",
+        "payloadJson",
+        "createdAt"
+      ]
+    },
+    "RoomSecret": {
+      "title": "RoomSecret",
+      "description": "Private secret mission or sabotage card assigned to a single participant.",
+      "type": "object",
+      "properties": {
+        "targetUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the target player matching document ID."
+        },
+        "hostUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the room host."
+        },
+        "roomCode": {
+          "type": "string",
+          "description": "Parent room code."
+        },
+        "cardId": {
+          "type": "string",
+          "description": "Unique secret card identifier."
+        },
+        "targetPlayerId": {
+          "type": "string",
+          "description": "Target logical player/device ID."
+        },
+        "targetPlayerName": {
+          "type": "string",
+          "description": "Target player display name."
+        },
+        "senderName": {
+          "type": "string",
+          "description": "Name of player or system who triggered the secret."
+        },
+        "title": {
+          "type": "string",
+          "description": "Title of the secret mission."
+        },
+        "challengeText": {
+          "type": "string",
+          "description": "Secret challenge description."
+        },
+        "secretType": {
+          "type": "string",
+          "enum": ["SECRET_MISSION", "SABOTAGE"],
+          "description": "Category of secret card."
+        },
+        "completed": {
+          "type": "boolean",
+          "description": "Whether the target marked the secret completed."
+        },
+        "revealed": {
+          "type": "boolean",
+          "description": "Whether the target revealed the secret to the room."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when secret was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last secret status update."
+        }
+      },
+      "required": [
+        "targetUid",
+        "hostUid",
+        "roomCode",
+        "cardId",
+        "targetPlayerId",
+        "targetPlayerName",
+        "senderName",
+        "title",
+        "challengeText",
+        "secretType",
+        "completed",
+        "revealed",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Owner-private online player profile preferences."
+    },
+    "/online_rooms/{roomCode}": {
+      "schema": {
+        "$ref": "#/entities/OnlineRoom"
+      },
+      "description": "Active online multiplayer room documents keyed by PIN code."
+    },
+    "/online_rooms/{roomCode}/actions/{actionId}": {
+      "schema": {
+        "$ref": "#/entities/RoomAction"
+      },
+      "description": "Guest-to-host command queue processed and deleted by the room host."
+    },
+    "/online_rooms/{roomCode}/secrets/{targetUid}": {
+      "schema": {
+        "$ref": "#/entities/RoomSecret"
+      },
+      "description": "Private secret missions visible only to host and target until revealed."
+    }
+  }
+}

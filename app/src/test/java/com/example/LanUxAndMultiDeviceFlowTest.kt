@@ -241,6 +241,9 @@ class LanUxAndMultiDeviceFlowTest {
         assertTrue("Deve possuir camada flutuante de reações estilo Instagram Live", html.contains("id=\"floatingReactionsLayer\""))
         assertTrue("Deve animar bolhas de reação subindo e sumindo", html.contains("@keyframes liveFloatUp"))
         assertTrue("Deve expor controles interativos remotos /api/turn-action", html.contains("/api/turn-action"))
+        assertTrue("Dock de reações deve começar oculto e alternável no estilo do Host", html.contains("id=\"liveReactionDock\" class=\"live-reaction-dock hidden\""))
+        assertTrue("Deve possuir botão para alternar reações ao vivo", html.contains("toggleReactionDock()"))
+        assertFalse("Não deve truncar nomes como 'Jogador 1' com split(' ')", html.contains(".split(' ')[0]"))
         assertFalse("Não deve mais empilhar lista estática #reactionFeed", html.contains("id=\"reactionFeed\""))
     }
 
