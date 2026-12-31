@@ -394,7 +394,6 @@ object LocalRoomSyncEngine {
             connectionStatusMessage = err.message ?: "Não foi possível criar a sala online."
             return Result.failure(err)
         }
-        val code = codeResult.getOrThrow()
         val roomInstanceId = UUID.randomUUID().toString()
         val safeHostName = hostName.trim().ifBlank { "Anfitrião" }.take(24)
         val resolvedAvatar = hostAvatar.trim().take(8).ifBlank { if (isTvMode) "📺" else "👑" }
@@ -410,7 +409,8 @@ object LocalRoomSyncEngine {
             connectionStatus = ParticipantConnectionStatus.CONNECTED
         )
 
-        val newRoom = LocalRoomSession(
+        var code = codeResult.getOrThrow()
+        var newRoom = LocalRoomSession(
             roomCode = code,
             roomInstanceId = roomInstanceId,
             hostDeviceId = myDeviceId,
@@ -423,12 +423,33 @@ object LocalRoomSyncEngine {
             isTvModeEnabled = isTvMode
         )
 
-        val startResult = OnlineRoomTransportController.startHostOnlineRoom(
+        var startResult = OnlineRoomTransportController.startHostOnlineRoom(
             context = context,
             session = newRoom,
             hostProfile = hostDevice,
             onIncomingAction = { action -> handleOnlineActionOnHost(action) }
         )
+        var retries = 0
+        while (startResult.isFailure && retries < 4) {
+            val cause = startResult.exceptionOrNull()
+            val fsException = cause as? com.google.firebase.firestore.FirebaseFirestoreException
+            val isCollision = fsException?.code == com.google.firebase.firestore.FirebaseFirestoreException.Code.PERMISSION_DENIED ||
+                fsException?.code == com.google.firebase.firestore.FirebaseFirestoreException.Code.ALREADY_EXISTS
+            if (!isCollision) break
+            retries++
+            code = OnlineRoomTransportController.generateCandidateRoomCode()
+            newRoom = newRoom.copy(
+                roomCode = code,
+                snapshot = newRoom.snapshot.copy(roomName = "Sala Online #$code")
+            )
+            startResult = OnlineRoomTransportController.startHostOnlineRoom(
+                context = context,
+                session = newRoom,
+                hostProfile = hostDevice,
+                onIncomingAction = { action -> handleOnlineActionOnHost(action) }
+            )
+        }
+
         if (startResult.isFailure) {
             val err = startResult.exceptionOrNull() ?: IllegalStateException("Erro ao publicar sala online.")
             connectionStatusMessage = err.message ?: "Falha ao criar sala online."
@@ -615,7 +636,7 @@ object LocalRoomSyncEngine {
                 }
 
                 "LEAVE_ROOM" -> {
-                    OnlineRoomTransportController.unregisterDevice(boundDeviceId)
+                    OnlineRoomTransportController.kickGuestDeviceAsync(boundDeviceId)
                     handleGuestDisconnectedOnHost(boundDeviceId, expectedRoomInstanceId = room.roomInstanceId)
                 }
 
@@ -1437,7 +1458,7 @@ object LocalRoomSyncEngine {
                 cancelCountdown()
             }
             if (_transportMode.value == RoomTransportMode.CLOUD_FIREBASE) {
-                OnlineRoomTransportController.unregisterDevice(targetDeviceId)
+                OnlineRoomTransportController.kickGuestDeviceAsync(targetDeviceId)
             } else {
                 LocalNetworkEngine.kickGuest(
                     deviceId = targetDeviceId,

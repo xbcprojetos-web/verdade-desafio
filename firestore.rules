@@ -197,19 +197,24 @@ service cloud.firestore {
     }
 
     match /online_rooms/{roomCode} {
-      // Exact PIN lookup for authenticated players joining a room
-      allow get: if isSignedIn() && isValidId(roomCode);
+      // Strictly authorized reads only: host or active memberUids (blocks PIN enumeration & non-member exposure)
+      allow get: if isSignedIn()
+        && isValidId(roomCode)
+        && (
+          existing().hostUid == request.auth.uid
+          || request.auth.uid in existing().memberUids
+        );
 
       // Filtered query only: user must filter by memberUids array-contains uid
       allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
 
       allow create: if isSignedIn()
         && isValidId(roomCode)
+        && isValidOnlineRoom(incoming(), roomCode)
         && incoming().hostUid == request.auth.uid
         && incoming().memberUids.size() == 1
         && incoming().memberUids[0] == request.auth.uid
-        && incoming().roomState != 'ENDED'
-        && isValidOnlineRoom(incoming(), roomCode);
+        && incoming().roomState != 'ENDED';
 
       allow update: if isSignedIn()
         && isValidId(roomCode)
@@ -220,19 +225,62 @@ service cloud.firestore {
         && incoming().roomInstanceId == existing().roomInstanceId
         && incoming().createdAt == existing().createdAt
         && (
-          // Host authoritative state update
-          existing().hostUid == request.auth.uid
+          // Action 1A: Host authoritative state publication (MUST NOT overwrite memberUids)
+          (
+            existing().hostUid == request.auth.uid
+            && incoming().memberUids == existing().memberUids
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'roomState',
+              'selectedPack',
+              'intensityLevel',
+              'atmosphereTheme',
+              'timeLimitSeconds',
+              'countdownSeconds',
+              'currentRoundNumber',
+              'currentCardText',
+              'currentTurnPlayerName',
+              'currentTurnDeviceId',
+              'currentTurnPhase',
+              'currentTurnChoiceType',
+              'currentTargetPlayerName',
+              'truthLocked',
+              'dareLocked',
+              'chaosRemaining',
+              'tvModeEnabled',
+              'latestNudgeTimestamp',
+              'latestNudgeDeviceId',
+              'devicesJson',
+              'reactionsJson',
+              'voteStateJson',
+              'updatedAt'
+            ])
+          )
+          // Action 1B: Host explicit atomic removal of a non-host participant (kick / cleanup)
           || (
-            // Authenticated guest joining an open waiting room by adding only their own UID
+            existing().hostUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt'])
+            && existing().memberUids.hasAll(incoming().memberUids)
+            && incoming().memberUids.size() >= existing().memberUids.size() - 1
+            && existing().hostUid in incoming().memberUids
+          )
+          // Action 2A: Authenticated guest atomic self-join on an open waiting room
+          || (
             !(request.auth.uid in existing().memberUids)
             && request.auth.uid in incoming().memberUids
             && incoming().memberUids.size() == existing().memberUids.size() + 1
             && incoming().memberUids.hasAll(existing().memberUids)
-            && existing().roomState != 'GAME_IN_PROGRESS'
+            && existing().roomState in ['LOBBY_WAITING', 'CONFIGURING', 'READY_TO_START']
             && incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt'])
           )
+          // Action 2B: Authenticated guest idempotent self-join retry when already a member
           || (
-            // Authenticated guest leaving by removing only their own UID
+            request.auth.uid in existing().memberUids
+            && existing().hostUid != request.auth.uid
+            && incoming().memberUids == existing().memberUids
+            && incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt'])
+          )
+          // Action 2C: Authenticated guest atomic self-leave removing only their own UID
+          || (
             request.auth.uid in existing().memberUids
             && existing().hostUid != request.auth.uid
             && !(request.auth.uid in incoming().memberUids)
@@ -262,6 +310,7 @@ service cloud.firestore {
           && exists(/databases/$(database)/documents/online_rooms/$(roomCode))
           && get(/databases/$(database)/documents/online_rooms/$(roomCode)).data.roomState != 'ENDED'
           && get(/databases/$(database)/documents/online_rooms/$(roomCode)).data.hostUid == incoming().hostUid
+          && get(/databases/$(database)/documents/online_rooms/$(roomCode)).data.roomInstanceId == incoming().roomInstanceId
           && request.auth.uid in get(/databases/$(database)/documents/online_rooms/$(roomCode)).data.memberUids;
 
         allow update: if false;

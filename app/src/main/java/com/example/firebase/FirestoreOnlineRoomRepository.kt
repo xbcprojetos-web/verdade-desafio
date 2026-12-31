@@ -13,16 +13,49 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.util.UUID
 
+internal interface OnlineRoomBackend {
+    suspend fun createRoom(session: LocalRoomSession): Result<OnlineRoomDoc>
+    suspend fun publishRoomState(session: LocalRoomSession): Result<Unit>
+    suspend fun removeMemberUid(roomCode: String, targetUid: String): Result<Unit>
+    suspend fun closeRoom(roomCode: String): Result<Unit>
+    suspend fun joinRoom(roomCode: String, guestDevice: ConnectedDevice): Result<OnlineRoomDoc>
+    suspend fun leaveRoomAsGuest(
+        roomCode: String,
+        hostUid: String,
+        roomInstanceId: String,
+        senderDeviceId: String
+    ): Result<Unit>
+    suspend fun sendGuestAction(
+        roomCode: String,
+        hostUid: String,
+        roomInstanceId: String,
+        senderDeviceId: String,
+        actionType: String,
+        payloadJson: String
+    ): Result<Unit>
+    suspend fun deleteAction(roomCode: String, actionId: String)
+    fun observeRoom(roomCode: String): Flow<OnlineRoomDoc?>
+    fun observeHostActions(roomCode: String, hostUid: String): Flow<List<RoomActionDoc>>
+    suspend fun saveUserProfile(
+        displayName: String,
+        avatarEmoji: String,
+        gender: String,
+        physicalPreference: String
+    ): Result<Unit>
+}
+
 class FirestoreOnlineRoomRepository(
     private val db: FirebaseFirestore
-) {
+) : OnlineRoomBackend {
     constructor(context: Context) : this(
         FirebaseFirestore.getInstance(
             context.applicationContext.getString(R.string.firestore_database_id)
@@ -40,21 +73,7 @@ class FirestoreOnlineRoomRepository(
         Firebase.auth.currentUser?.uid
             ?: throw IllegalStateException("Faça login com o Google para jogar no modo Online.")
 
-    suspend fun isRoomCodeAvailable(roomCode: String): Boolean {
-        requireUserId()
-        val path = "$COLLECTION_ROOMS/$roomCode"
-        return try {
-            val snap = db.collection(COLLECTION_ROOMS).document(roomCode).get().await()
-            !snap.exists()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.w(TAG, "Error checking room code availability for $path: ${e.message}")
-            false
-        }
-    }
-
-    suspend fun createRoom(session: LocalRoomSession): Result<OnlineRoomDoc> {
+    override suspend fun createRoom(session: LocalRoomSession): Result<OnlineRoomDoc> {
         val uid = runCatching { requireUserId() }.getOrElse { return Result.failure(it) }
         val path = "$COLLECTION_ROOMS/${session.roomCode}"
         return try {
@@ -81,15 +100,17 @@ class FirestoreOnlineRoomRepository(
         }
     }
 
-    suspend fun publishRoomState(
-        session: LocalRoomSession,
-        memberUids: List<String>
+    /**
+     * Publishes authoritative Host game/session state WITHOUT modifying `memberUids`.
+     * Prevents stale in-memory snapshots from overwriting concurrent guest `arrayUnion` joins.
+     */
+    override suspend fun publishRoomState(
+        session: LocalRoomSession
     ): Result<Unit> {
-        val uid = runCatching { requireUserId() }.getOrElse { return Result.failure(it) }
+        runCatching { requireUserId() }.getOrElse { return Result.failure(it) }
         val path = "$COLLECTION_ROOMS/${session.roomCode}"
-        val safeMembers = (memberUids + uid).distinct().take(12)
         return try {
-            val payload = OnlineRoomSerializer.buildUpdateRoomMap(session, safeMembers)
+            val payload = OnlineRoomSerializer.buildHostStateUpdateMap(session)
             db.collection(COLLECTION_ROOMS)
                 .document(session.roomCode)
                 .update(payload)
@@ -103,7 +124,40 @@ class FirestoreOnlineRoomRepository(
         }
     }
 
-    suspend fun closeRoom(roomCode: String): Result<Unit> {
+    /**
+     * Atomically removes a single non-host participant UID from `memberUids` via `FieldValue.arrayRemove`.
+     * Preserves all other concurrent members in `memberUids`.
+     */
+    override suspend fun removeMemberUid(
+        roomCode: String,
+        targetUid: String
+    ): Result<Unit> {
+        val hostUid = runCatching { requireUserId() }.getOrElse { return Result.failure(it) }
+        val cleanTarget = targetUid.trim()
+        if (cleanTarget.isBlank() || cleanTarget == hostUid) {
+            return Result.success(Unit)
+        }
+        val path = "$COLLECTION_ROOMS/$roomCode"
+        return try {
+            db.collection(COLLECTION_ROOMS)
+                .document(roomCode)
+                .update(
+                    mapOf(
+                        "memberUids" to FieldValue.arrayRemove(cleanTarget),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Error removing member $cleanTarget from $path: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun closeRoom(roomCode: String): Result<Unit> {
         runCatching { requireUserId() }.getOrElse { return Result.failure(it) }
         val path = "$COLLECTION_ROOMS/$roomCode"
         return try {
@@ -126,15 +180,47 @@ class FirestoreOnlineRoomRepository(
         }
     }
 
-    suspend fun joinRoom(
+    override suspend fun joinRoom(
         roomCode: String,
         guestDevice: ConnectedDevice
     ): Result<OnlineRoomDoc> {
         val uid = runCatching { requireUserId() }.getOrElse { return Result.failure(it) }
         val path = "$COLLECTION_ROOMS/$roomCode"
+        val docRef = db.collection(COLLECTION_ROOMS).document(roomCode)
+        var addedSelfToMembers = false
         return try {
-            val docRef = db.collection(COLLECTION_ROOMS).document(roomCode)
-            val snapshot = docRef.get().await()
+            // 1. Try authorized read first: succeeds immediately if caller is already host or member (idempotent rejoin).
+            val snapshot: DocumentSnapshot = try {
+                docRef.get().await()
+            } catch (readErr: FirebaseFirestoreException) {
+                if (readErr.code != FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                    throw readErr
+                }
+                // 2. Caller is not yet a member: perform blind atomic self-join.
+                // Rules enforce open waiting state, max 12 members, and only adding own UID.
+                try {
+                    docRef.update(
+                        mapOf(
+                            "memberUids" to FieldValue.arrayUnion(uid),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                    addedSelfToMembers = true
+                } catch (joinErr: FirebaseFirestoreException) {
+                    val userMessage = when (joinErr.code) {
+                        FirebaseFirestoreException.Code.NOT_FOUND ->
+                            "Sala online #$roomCode não encontrada."
+                        FirebaseFirestoreException.Code.PERMISSION_DENIED ->
+                            "Sala online #$roomCode indisponível, lotada ou já iniciada."
+                        else ->
+                            joinErr.message ?: "Não foi possível entrar na sala online #$roomCode."
+                    }
+                    return Result.failure(IllegalStateException(userMessage, joinErr))
+                }
+                // 3. Now authorized as a member -> read room state.
+                docRef.get().await()
+            }
+
             if (!snapshot.exists()) {
                 return Result.failure(IllegalArgumentException("Sala online #$roomCode não encontrada."))
             }
@@ -146,20 +232,14 @@ class FirestoreOnlineRoomRepository(
             if (roomDoc.roomState == "ENDED") {
                 return Result.failure(IllegalStateException("Esta sala online já foi encerrada."))
             }
+            if (roomDoc.hostUid == uid) {
+                return Result.failure(IllegalStateException("Você já é o anfitrião da sala online #$roomCode."))
+            }
             if (roomDoc.roomState == "GAME_IN_PROGRESS" && uid !in roomDoc.memberUids) {
                 return Result.failure(IllegalStateException("A partida nesta sala já começou."))
             }
-            if (uid !in roomDoc.memberUids && roomDoc.memberUids.size >= 12) {
-                return Result.failure(IllegalStateException("Esta sala online está lotada (máx. 12 jogadores)."))
-            }
-
             if (uid !in roomDoc.memberUids) {
-                docRef.update(
-                    mapOf(
-                        "memberUids" to FieldValue.arrayUnion(uid),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
+                return Result.failure(IllegalStateException("Sem permissão para ingressar na sala #$roomCode."))
             }
 
             val joinPayload = JSONObject().apply {
@@ -172,25 +252,55 @@ class FirestoreOnlineRoomRepository(
                 put("playerLevel", guestDevice.playerLevel.coerceAtLeast(1))
             }.toString()
 
-            sendGuestAction(
+            val actionResult = sendGuestAction(
                 roomCode = roomCode,
                 hostUid = roomDoc.hostUid,
                 roomInstanceId = roomDoc.roomInstanceId,
                 senderDeviceId = guestDevice.id,
                 actionType = "JOIN_ROOM",
                 payloadJson = joinPayload
-            ).getOrThrow()
+            )
+            if (actionResult.isFailure) {
+                if (addedSelfToMembers) {
+                    withContext(NonCancellable) {
+                        runCatching {
+                            docRef.update(
+                                mapOf(
+                                    "memberUids" to FieldValue.arrayRemove(uid),
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                            ).await()
+                        }
+                    }
+                }
+                return Result.failure(
+                    actionResult.exceptionOrNull()
+                        ?: IllegalStateException("Falha ao registrar entrada na sala #$roomCode.")
+                )
+            }
 
             Result.success(roomDoc.copy(memberUids = (roomDoc.memberUids + uid).distinct()))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (addedSelfToMembers) {
+                withContext(NonCancellable) {
+                    runCatching {
+                        docRef.update(
+                            mapOf(
+                                "memberUids" to FieldValue.arrayRemove(uid),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                    }
+                }
+            }
             runCatching { handleFirestoreError(e, OperationType.WRITE, path) }
             Result.failure(e)
         }
     }
 
-    suspend fun leaveRoomAsGuest(
+    override suspend fun leaveRoomAsGuest(
         roomCode: String,
         hostUid: String,
         roomInstanceId: String,
@@ -229,7 +339,7 @@ class FirestoreOnlineRoomRepository(
         }
     }
 
-    suspend fun sendGuestAction(
+    override suspend fun sendGuestAction(
         roomCode: String,
         hostUid: String,
         roomInstanceId: String,
@@ -266,7 +376,7 @@ class FirestoreOnlineRoomRepository(
         }
     }
 
-    suspend fun deleteAction(roomCode: String, actionId: String) {
+    override suspend fun deleteAction(roomCode: String, actionId: String) {
         val path = "$COLLECTION_ROOMS/$roomCode/$COLLECTION_ACTIONS/$actionId"
         try {
             db.collection(COLLECTION_ROOMS)
@@ -282,7 +392,7 @@ class FirestoreOnlineRoomRepository(
         }
     }
 
-    fun observeRoom(roomCode: String): Flow<OnlineRoomDoc?> {
+    override fun observeRoom(roomCode: String): Flow<OnlineRoomDoc?> {
         val path = "$COLLECTION_ROOMS/$roomCode"
         return db.collection(COLLECTION_ROOMS)
             .document(roomCode)
@@ -312,7 +422,7 @@ class FirestoreOnlineRoomRepository(
             }
     }
 
-    fun observeHostActions(roomCode: String, hostUid: String): Flow<List<RoomActionDoc>> {
+    override fun observeHostActions(roomCode: String, hostUid: String): Flow<List<RoomActionDoc>> {
         val path = "$COLLECTION_ROOMS/$roomCode/$COLLECTION_ACTIONS"
         return db.collection(COLLECTION_ROOMS)
             .document(roomCode)
@@ -342,7 +452,7 @@ class FirestoreOnlineRoomRepository(
             }
     }
 
-    suspend fun saveUserProfile(
+    override suspend fun saveUserProfile(
         displayName: String,
         avatarEmoji: String,
         gender: String,

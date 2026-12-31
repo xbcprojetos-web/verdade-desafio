@@ -20,6 +20,14 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * Coordinates real-time Firestore transport for Online Multiplayer rooms while keeping
  * all authoritative game rules inside LocalRoomSyncEngine.
+ *
+ * Concurrency & Security Invariants (Sprint A):
+ * - Room creation never performs unauthorized `get()` PIN probes; codes are 6-digit random PINs
+ *   validated atomically by Firestore `create` rules with collision retry.
+ * - Host session publications NEVER write `memberUids`, eliminating stale-snapshot overwrites of
+ *   concurrent guest `arrayUnion` joins.
+ * - Explicit participant removals (kick / leave cleanup) use atomic `FieldValue.arrayRemove(uid)`
+ *   serialized through `membershipMutex` without touching any other participant's UID.
  */
 object OnlineRoomTransportController {
 
@@ -28,9 +36,22 @@ object OnlineRoomTransportController {
     private val secureRandom = SecureRandom()
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val publishMutex = Mutex()
+    private val membershipMutex = Mutex()
+
+    private val trivialCodes = setOf(
+        "000000", "111111", "222222", "333333", "444444",
+        "555555", "666666", "777777", "888888", "999999",
+        "123456", "654321"
+    )
 
     @Volatile
-    private var repository: FirestoreOnlineRoomRepository? = null
+    private var backend: OnlineRoomBackend? = null
+
+    @Volatile
+    private var testBackendOverride: OnlineRoomBackend? = null
+
+    @Volatile
+    private var testUidOverride: String? = null
 
     private var listenerJob: Job? = null
 
@@ -58,24 +79,39 @@ object OnlineRoomTransportController {
         return "CLOUD_${clean.ifBlank { "GUEST" }}"
     }
 
-    suspend fun allocateAvailableRoomCode(context: Context): Result<String> {
-        if (!isFirebaseAvailable(context)) {
-            return Result.failure(IllegalStateException("Firebase indisponível neste dispositivo."))
-        }
-        val uid = Firebase.auth.currentUser?.uid
-            ?: return Result.failure(IllegalStateException("Entre com sua conta Google para criar uma sala online."))
-        val repo = FirestoreOnlineRoomRepository(context.applicationContext)
-        repository = repo
-        repeat(10) {
-            val candidate = (1000 + secureRandom.nextInt(9000)).toString()
-            if (candidate != "1234" && repo.isRoomCodeAvailable(candidate)) {
-                return Result.success(candidate)
+    internal fun generateCandidateRoomCode(): String {
+        repeat(16) {
+            val candidate = (100000 + secureRandom.nextInt(900000)).toString()
+            if (candidate !in trivialCodes) {
+                return candidate
             }
         }
-        // Fallback to 6-digit code if 4-digit probes collided
-        val fallback = (100000 + secureRandom.nextInt(900000)).toString()
-        Log.d(TAG, "Allocated fallback online room code for host $uid: $fallback")
-        return Result.success(fallback)
+        return (100000 + secureRandom.nextInt(900000)).toString()
+    }
+
+    private fun resolveUid(): String? =
+        testUidOverride ?: runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
+
+    private fun resolveBackend(context: Context): OnlineRoomBackend? {
+        testBackendOverride?.let { return it }
+        if (!isFirebaseAvailable(context)) return null
+        return backend ?: FirestoreOnlineRoomRepository(context.applicationContext).also { backend = it }
+    }
+
+    suspend fun allocateAvailableRoomCode(context: Context): Result<String> {
+        if (testBackendOverride == null && !isFirebaseAvailable(context)) {
+            return Result.failure(IllegalStateException("Firebase indisponível neste dispositivo."))
+        }
+        val uid = resolveUid()
+            ?: return Result.failure(IllegalStateException("Entre com sua conta Google para criar uma sala online."))
+        val resolvedBackend = resolveBackend(context)
+            ?: return Result.failure(IllegalStateException("Firebase indisponível neste dispositivo."))
+        backend = resolvedBackend
+        // Generate a 6-digit random PIN without probing Firestore `get()`, preventing PIN enumeration.
+        // Collision safety is enforced atomically by Firestore `allow create` during `startHostOnlineRoom`.
+        val candidate = generateCandidateRoomCode()
+        Log.d(TAG, "Generated online room PIN candidate for host $uid")
+        return Result.success(candidate)
     }
 
     suspend fun startHostOnlineRoom(
@@ -84,19 +120,19 @@ object OnlineRoomTransportController {
         hostProfile: ConnectedDevice,
         onIncomingAction: (RoomActionDoc) -> Unit
     ): Result<Unit> {
-        if (!isFirebaseAvailable(context)) {
-            return Result.failure(IllegalStateException("Firebase indisponível neste dispositivo."))
-        }
-        val hostUid = Firebase.auth.currentUser?.uid
+        val resolvedBackend = resolveBackend(context)
+            ?: return Result.failure(IllegalStateException("Firebase indisponível neste dispositivo."))
+        val hostUid = resolveUid()
             ?: return Result.failure(IllegalStateException("Entre com sua conta Google para criar uma sala online."))
 
-        val repo = repository ?: FirestoreOnlineRoomRepository(context.applicationContext).also { repository = it }
-        val createResult = repo.createRoom(session)
+        backend = resolvedBackend
+        val createResult = resolvedBackend.createRoom(session)
         if (createResult.isFailure) {
             return Result.failure(createResult.exceptionOrNull() ?: IllegalStateException("Erro ao criar sala online."))
         }
 
         stopTransportOnly()
+        backend = resolvedBackend
         activeRoomCode = session.roomCode
         activeHostUid = hostUid
         activeRoomInstanceId = session.roomInstanceId
@@ -105,7 +141,7 @@ object OnlineRoomTransportController {
         uidToDeviceId[hostUid] = session.hostDeviceId
 
         listenerJob = scope.launch {
-            repo.observeHostActions(session.roomCode, hostUid).collect { actions ->
+            resolvedBackend.observeHostActions(session.roomCode, hostUid).collect { actions ->
                 actions
                     .sortedBy { it.createdAt?.toDate()?.time ?: 0L }
                     .forEach { action ->
@@ -113,7 +149,7 @@ object OnlineRoomTransportController {
                             runCatching { onIncomingAction(action) }
                                 .onFailure { Log.e(TAG, "Error handling online action ${action.actionType}", it) }
                             scope.launch {
-                                repo.deleteAction(session.roomCode, action.actionId)
+                                resolvedBackend.deleteAction(session.roomCode, action.actionId)
                             }
                         }
                     }
@@ -121,7 +157,7 @@ object OnlineRoomTransportController {
         }
 
         scope.launch {
-            repo.saveUserProfile(
+            resolvedBackend.saveUserProfile(
                 displayName = hostProfile.name,
                 avatarEmoji = hostProfile.avatarEmoji,
                 gender = hostProfile.gender,
@@ -139,22 +175,25 @@ object OnlineRoomTransportController {
         onRoomUpdated: (OnlineRoomDoc) -> Unit,
         onRoomEnded: (String) -> Unit
     ): Result<OnlineRoomDoc> {
-        if (!isFirebaseAvailable(context)) {
-            return Result.failure(IllegalStateException("Firebase indisponível neste dispositivo."))
+        val resolvedBackend = testBackendOverride ?: run {
+            if (!isFirebaseAvailable(context)) {
+                return Result.failure(IllegalStateException("Firebase indisponível neste dispositivo."))
+            }
+            FirestoreOnlineRoomRepository(context.applicationContext)
         }
-        val uid = Firebase.auth.currentUser?.uid
+        val uid = resolveUid()
             ?: return Result.failure(IllegalStateException("Entre com sua conta Google para entrar em uma sala online."))
 
-        val repo = FirestoreOnlineRoomRepository(context.applicationContext)
-        repository = repo
+        backend = resolvedBackend
 
-        val joinResult = repo.joinRoom(roomCode, guestDevice)
+        val joinResult = resolvedBackend.joinRoom(roomCode, guestDevice)
         if (joinResult.isFailure) {
             return joinResult
         }
         val initialDoc = joinResult.getOrThrow()
 
         stopTransportOnly()
+        backend = resolvedBackend
         activeRoomCode = roomCode
         activeHostUid = initialDoc.hostUid
         activeRoomInstanceId = initialDoc.roomInstanceId
@@ -163,7 +202,7 @@ object OnlineRoomTransportController {
         uidToDeviceId[uid] = guestDevice.id
 
         listenerJob = scope.launch {
-            repo.observeRoom(roomCode).collectLatest { doc ->
+            resolvedBackend.observeRoom(roomCode).collectLatest { doc ->
                 if (doc == null || doc.roomState == "ENDED") {
                     onRoomEnded("Sala online encerrada pelo anfitrião.")
                 } else {
@@ -173,7 +212,7 @@ object OnlineRoomTransportController {
         }
 
         scope.launch {
-            repo.saveUserProfile(
+            resolvedBackend.saveUserProfile(
                 displayName = guestDevice.name,
                 avatarEmoji = guestDevice.avatarEmoji,
                 gender = guestDevice.gender,
@@ -191,35 +230,80 @@ object OnlineRoomTransportController {
         }
     }
 
-    fun unregisterDevice(deviceId: String) {
+    fun unregisterDevice(deviceId: String): String? {
         val uid = deviceIdToUid.remove(deviceId)
         if (uid != null) {
             uidToDeviceId.remove(uid)
+        }
+        return uid
+    }
+
+    /**
+     * Unregisters a guest locally and atomically removes only their UID from Firestore `memberUids`
+     * via `FieldValue.arrayRemove(uid)`, preserving all concurrent joins of other participants.
+     */
+    fun kickGuestDeviceAsync(deviceId: String) {
+        val removedUid = unregisterDevice(deviceId)
+        if (!isHostSession) return
+        val activeBackend = backend ?: return
+        val roomCode = activeRoomCode ?: return
+        val hostUid = activeHostUid ?: return
+        if (removedUid.isNullOrBlank() || removedUid == hostUid) return
+
+        scope.launch {
+            membershipMutex.withLock {
+                activeBackend.removeMemberUid(roomCode, removedUid)
+            }
+        }
+    }
+
+    internal suspend fun kickGuestDeviceSuspended(deviceId: String): Result<Unit> {
+        val removedUid = unregisterDevice(deviceId)
+        if (!isHostSession) return Result.success(Unit)
+        val activeBackend = backend ?: return Result.success(Unit)
+        val roomCode = activeRoomCode ?: return Result.success(Unit)
+        val hostUid = activeHostUid ?: return Result.success(Unit)
+        if (removedUid.isNullOrBlank() || removedUid == hostUid) return Result.success(Unit)
+
+        return membershipMutex.withLock {
+            activeBackend.removeMemberUid(roomCode, removedUid)
         }
     }
 
     fun resolveDeviceIdForUid(uid: String): String? = uidToDeviceId[uid]
 
+    /**
+     * Publishes the latest Host session state asynchronously.
+     * NEVER overwrites `memberUids`, preventing race conditions with concurrent guest joins.
+     */
     fun publishHostSessionAsync(session: LocalRoomSession) {
         if (!isHostSession) return
-        val repo = repository ?: return
+        val activeBackend = backend ?: return
         if (activeRoomCode != session.roomCode) return
 
         pendingSessionToPublish = session
         scope.launch {
-            publishMutex.withLock {
-                val latest = pendingSessionToPublish ?: return@withLock
-                pendingSessionToPublish = null
-                val hostUid = activeHostUid ?: return@withLock
-                val activeDeviceIds = latest.devices.map { it.id }.toSet()
-                val memberUids = buildList {
-                    add(hostUid)
-                    activeDeviceIds.forEach { devId ->
-                        deviceIdToUid[devId]?.let { add(it) }
-                    }
-                }.distinct()
-                repo.publishRoomState(latest, memberUids)
+            publishLatestPendingSession(activeBackend)
+        }
+    }
+
+    internal suspend fun publishHostSessionSuspended(session: LocalRoomSession): Result<Unit> {
+        if (!isHostSession) return Result.success(Unit)
+        val activeBackend = backend ?: return Result.success(Unit)
+        if (activeRoomCode != session.roomCode) return Result.success(Unit)
+
+        pendingSessionToPublish = session
+        return publishLatestPendingSession(activeBackend)
+    }
+
+    private suspend fun publishLatestPendingSession(activeBackend: OnlineRoomBackend): Result<Unit> {
+        return publishMutex.withLock {
+            val latest = pendingSessionToPublish ?: return@withLock Result.success(Unit)
+            pendingSessionToPublish = null
+            if (!isHostSession || activeRoomCode != latest.roomCode) {
+                return@withLock Result.success(Unit)
             }
+            activeBackend.publishRoomState(latest)
         }
     }
 
@@ -229,13 +313,13 @@ object OnlineRoomTransportController {
         payloadJson: String
     ): Boolean {
         if (isHostSession) return false
-        val repo = repository ?: return false
+        val activeBackend = backend ?: return false
         val roomCode = activeRoomCode ?: return false
         val hostUid = activeHostUid ?: return false
         val roomInstanceId = activeRoomInstanceId ?: return false
 
         scope.launch {
-            repo.sendGuestAction(
+            activeBackend.sendGuestAction(
                 roomCode = roomCode,
                 hostUid = hostUid,
                 roomInstanceId = roomInstanceId,
@@ -248,19 +332,19 @@ object OnlineRoomTransportController {
     }
 
     fun teardownOnLeave(wasHost: Boolean, senderDeviceId: String) {
-        val repo = repository
+        val activeBackend = backend
         val roomCode = activeRoomCode
         val hostUid = activeHostUid
         val roomInstanceId = activeRoomInstanceId
 
         stopTransportOnly()
 
-        if (repo != null && !roomCode.isNullOrBlank()) {
+        if (activeBackend != null && !roomCode.isNullOrBlank()) {
             scope.launch {
                 if (wasHost) {
-                    repo.closeRoom(roomCode)
+                    activeBackend.closeRoom(roomCode)
                 } else if (!hostUid.isNullOrBlank() && !roomInstanceId.isNullOrBlank()) {
-                    repo.leaveRoomAsGuest(
+                    activeBackend.leaveRoomAsGuest(
                         roomCode = roomCode,
                         hostUid = hostUid,
                         roomInstanceId = roomInstanceId,
@@ -282,5 +366,22 @@ object OnlineRoomTransportController {
         deviceIdToUid.clear()
         uidToDeviceId.clear()
         processedActionIds.clear()
+    }
+
+    internal fun installTestBackendForTests(
+        testBackend: OnlineRoomBackend,
+        currentUid: String
+    ) {
+        stopTransportOnly()
+        testBackendOverride = testBackend
+        testUidOverride = currentUid
+        backend = testBackend
+    }
+
+    internal fun resetForTests() {
+        stopTransportOnly()
+        testBackendOverride = null
+        testUidOverride = null
+        backend = null
     }
 }

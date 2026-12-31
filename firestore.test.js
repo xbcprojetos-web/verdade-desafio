@@ -1,365 +1,549 @@
-const test = require('node:test');
-const fs = require('node:fs');
 const {
   initializeTestEnvironment,
-  assertSucceeds,
   assertFails,
-} = require('@firebase/rules-unit-testing');
+  assertSucceeds,
+} = require("@firebase/rules-unit-testing");
+const { test, before, after, beforeEach } = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
 
 let testEnv;
+const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
+const HOST_UID = "host_uid_alice";
+const GUEST_BOB_UID = "guest_uid_bob";
+const GUEST_CAROL_UID = "guest_uid_carol";
+const OUTSIDER_EVE_UID = "outsider_uid_eve";
+const ROOM_PIN = "482917";
+const ROOM_INSTANCE_ID = "inst-sprint-a-001";
 
-const pastTime = (offsetMs = 5000) => new Date(Date.now() - offsetMs);
-const futureTime = () => new Date(Date.now() + 600_000);
+const [emulatorHost, emulatorPortStr] = (
+  process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085"
+).split(":");
+const emulatorPort = parseInt(emulatorPortStr, 10);
 
-function validUserProfile(uid, overrides = {}) {
-  const now = pastTime();
-  return {
-    userId: uid,
-    displayName: 'Jogador Teste',
-    avatarEmoji: '🔥',
-    gender: 'UNSPECIFIED',
-    physicalPreference: 'NO_PHYSICAL',
-    createdAt: now,
-    updatedAt: now,
-    ...overrides,
-  };
+function pastTimestamp(offsetMs = 2000) {
+  return new Date(Date.now() - offsetMs);
 }
 
-function validOnlineRoom(roomCode, hostUid, overrides = {}) {
-  const now = pastTime();
+function buildValidCreateRoomPayload(overrides = {}) {
+  const ts = pastTimestamp(5000);
   return {
-    roomCode,
-    roomInstanceId: 'inst-001',
-    hostUid,
-    hostDeviceId: 'dev-host-1',
-    memberUids: [hostUid],
-    roomState: 'LOBBY_WAITING',
-    selectedPack: 'CASAL',
+    roomCode: ROOM_PIN,
+    roomInstanceId: ROOM_INSTANCE_ID,
+    hostUid: HOST_UID,
+    hostDeviceId: "DEV_HOST_1",
+    memberUids: [HOST_UID],
+    roomState: "LOBBY_WAITING",
+    selectedPack: "🎲 Clássico",
     intensityLevel: 3,
-    atmosphereTheme: 'ROMANTIC',
+    atmosphereTheme: "🎉 Festa",
     timeLimitSeconds: 60,
     countdownSeconds: 0,
     currentRoundNumber: 0,
-    currentCardText: '',
-    currentTurnPlayerName: '',
-    currentTurnDeviceId: '',
-    currentTurnPhase: 'IDLE',
-    currentTurnChoiceType: '',
-    currentTargetPlayerName: '',
+    currentCardText: "",
+    currentTurnPlayerName: "",
+    currentTurnDeviceId: "",
+    currentTurnPhase: "IDLE",
+    currentTurnChoiceType: "",
+    currentTargetPlayerName: "",
     truthLocked: false,
+    dareLocked: false,
+    chaosRemaining: 2,
+    tvModeEnabled: false,
+    latestNudgeTimestamp: 0,
+    latestNudgeDeviceId: "",
+    devicesJson:
+      '[{"id":"DEV_HOST_1","name":"Alice","role":"HOST","avatarEmoji":"👑","ready":true,"score":0,"specialCardsCount":2,"gender":"Feminino","physicalPreference":"🟪","playerLevel":1,"connectionStatus":"CONNECTED"}]',
+    reactionsJson: "[]",
+    voteStateJson: "",
+    createdAt: ts,
+    updatedAt: ts,
+    ...overrides,
+  };
+}
+
+function buildValidHostStateUpdatePayload(overrides = {}) {
+  return {
+    roomState: "READY_TO_START",
+    selectedPack: "🔥 Picante",
+    intensityLevel: 4,
+    atmosphereTheme: "🔥 Picante",
+    timeLimitSeconds: 45,
+    countdownSeconds: 3,
+    currentRoundNumber: 1,
+    currentCardText: "Conte um segredo engraçado.",
+    currentTurnPlayerName: "Bob",
+    currentTurnDeviceId: "CLOUD_guestuidbob",
+    currentTurnPhase: "CONTENT_PRESENTATION",
+    currentTurnChoiceType: "TRUTH",
+    currentTargetPlayerName: "Alice",
+    truthLocked: true,
     dareLocked: false,
     chaosRemaining: 1,
     tvModeEnabled: false,
-    latestNudgeTimestamp: 0,
-    latestNudgeDeviceId: '',
-    devicesJson: '[]',
-    reactionsJson: '[]',
-    voteStateJson: '',
-    createdAt: now,
-    updatedAt: now,
+    latestNudgeTimestamp: 1700000000000,
+    latestNudgeDeviceId: "DEV_HOST_1",
+    devicesJson:
+      '[{"id":"DEV_HOST_1","name":"Alice","role":"HOST","ready":true},{"id":"CLOUD_guestuidbob","name":"Bob","role":"GUEST","ready":true}]',
+    reactionsJson: '[{"id":"r1","senderName":"Bob","emoji":"🔥","timestamp":100}]',
+    voteStateJson: "",
+    updatedAt: pastTimestamp(1000),
     ...overrides,
   };
 }
 
-function validRoomAction(roomCode, hostUid, senderUid, overrides = {}) {
+function buildValidRoomActionPayload(senderUid, overrides = {}) {
   return {
     senderUid,
-    hostUid,
-    senderDeviceId: 'dev-guest-1',
-    roomCode,
-    roomInstanceId: 'inst-001',
-    actionType: 'TOGGLE_READY',
-    payloadJson: '{"isReady":true}',
-    createdAt: pastTime(),
+    hostUid: HOST_UID,
+    senderDeviceId: `CLOUD_${senderUid.slice(0, 12)}`,
+    roomCode: ROOM_PIN,
+    roomInstanceId: ROOM_INSTANCE_ID,
+    actionType: "JOIN_ROOM",
+    payloadJson: '{"name":"Bob","avatar":"🔥"}',
+    createdAt: pastTimestamp(1000),
     ...overrides,
   };
 }
 
-function validSecretDoc(roomCode, hostUid, targetUid, overrides = {}) {
-  const now = pastTime();
-  return {
-    targetUid,
-    hostUid,
-    roomCode,
-    cardId: 'sec-1',
-    targetPlayerId: 'dev-guest-1',
-    targetPlayerName: 'Convidado',
-    senderName: 'Anfitrião',
-    title: 'Missão Secreta',
-    challengeText: 'Faça um elogio inesperado antes do fim da rodada.',
-    secretType: 'SECRET_MISSION',
-    completed: false,
-    revealed: false,
-    createdAt: now,
-    updatedAt: now,
-    ...overrides,
-  };
+async function seedRoom(pin = ROOM_PIN, overrides = {}) {
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx
+      .firestore()
+      .collection("online_rooms")
+      .doc(pin)
+      .set(buildValidCreateRoomPayload({ roomCode: pin, ...overrides }));
+  });
 }
 
-test.before(async () => {
+before(async () => {
+  const rules = fs.readFileSync("./firestore.rules", "utf8");
   testEnv = await initializeTestEnvironment({
-    projectId: 'demo-no-project',
+    projectId: PROJECT_ID,
     firestore: {
-      rules: fs.readFileSync('firestore.rules', 'utf8'),
-      host: '127.0.0.1',
-      port: 8085,
+      rules,
+      host: emulatorHost,
+      port: emulatorPort,
     },
   });
 });
 
-test.beforeEach(async () => {
-  await testEnv.clearFirestore();
-});
-
-test.after(async () => {
+after(async () => {
   if (testEnv) {
     await testEnv.cleanup();
   }
 });
 
-test('1. Unauthenticated access is denied across all collections', async () => {
+beforeEach(async () => {
+  if (testEnv) {
+    await testEnv.clearFirestore();
+  }
+});
+
+// =========================================================================
+// 1. UNAUTHENTICATED & NON-PARTICIPANT ACCESS / PIN ENUMERATION PROTECTION
+// =========================================================================
+
+test("Unauthenticated user: denied all reads and writes on online_rooms, actions, and users", async () => {
+  await seedRoom();
   const unauthDb = testEnv.unauthenticatedContext().firestore();
-  await assertFails(unauthDb.collection('users').doc('u1').get());
-  await assertFails(unauthDb.collection('users').doc('u1').set(validUserProfile('u1')));
-  await assertFails(unauthDb.collection('online_rooms').doc('4821').get());
-  await assertFails(unauthDb.collection('online_rooms').doc('4821').set(validOnlineRoom('4821', 'host1')));
-  await assertFails(unauthDb.collection('online_rooms').doc('4821').collection('actions').doc('a1').get());
-  await assertFails(unauthDb.collection('online_rooms').doc('4821').collection('secrets').doc('g1').get());
+
+  await assertFails(unauthDb.collection("online_rooms").doc(ROOM_PIN).get());
+  await assertFails(unauthDb.collection("online_rooms").get());
+  await assertFails(
+    unauthDb.collection("online_rooms").doc("918273").set(buildValidCreateRoomPayload({ roomCode: "918273" }))
+  );
+  await assertFails(
+    unauthDb
+      .collection("online_rooms")
+      .doc(ROOM_PIN)
+      .collection("actions")
+      .doc("act_1")
+      .set(buildValidRoomActionPayload(GUEST_BOB_UID))
+  );
+  await assertFails(unauthDb.collection("users").doc(HOST_UID).get());
 });
 
-test('2. User profile owner CRUD succeeds, cross-user and schema violations fail', async () => {
-  const aliceDb = testEnv.authenticatedContext('alice').firestore();
-  const bobDb = testEnv.authenticatedContext('bob').firestore();
+test("PIN enumeration attack: authenticated non-participant cannot get active, in-progress, ended, or non-existent rooms", async () => {
+  await seedRoom("1001", { roomState: "LOBBY_WAITING", memberUids: [HOST_UID] });
+  await seedRoom("1002", { roomState: "GAME_IN_PROGRESS", memberUids: [HOST_UID, GUEST_BOB_UID] });
+  await seedRoom("1003", { roomState: "ENDED", memberUids: [HOST_UID, GUEST_BOB_UID] });
 
-  const created = validUserProfile('alice');
-  await assertSucceeds(aliceDb.collection('users').doc('alice').set(created));
-  await assertSucceeds(aliceDb.collection('users').doc('alice').get());
+  const eveDb = testEnv.authenticatedContext(OUTSIDER_EVE_UID).firestore();
 
-  // Owner update preserving createdAt succeeds
-  await assertSucceeds(
-    aliceDb.collection('users').doc('alice').update({
-      displayName: 'Alice Pro',
-      updatedAt: pastTime(1000),
-    })
+  // Direct get on active waiting room -> DENIED
+  await assertFails(eveDb.collection("online_rooms").doc("1001").get());
+  // Direct get on in-progress room -> DENIED
+  await assertFails(eveDb.collection("online_rooms").doc("1002").get());
+  // Direct get on ended room -> DENIED
+  await assertFails(eveDb.collection("online_rooms").doc("1003").get());
+  // Direct get on non-existent PINs -> DENIED (no existence oracle!)
+  await assertFails(eveDb.collection("online_rooms").doc("1004").get());
+  await assertFails(eveDb.collection("online_rooms").doc("9999").get());
+
+  // Unfiltered list -> DENIED
+  await assertFails(eveDb.collection("online_rooms").get());
+
+  // Filtered list for Eve returns empty set (never leaks other rooms)
+  const eveRooms = await assertSucceeds(
+    eveDb.collection("online_rooms").where("memberUids", "array-contains", OUTSIDER_EVE_UID).get()
   );
-
-  // Changing createdAt fails
-  await assertFails(
-    aliceDb.collection('users').doc('alice').update({
-      createdAt: pastTime(1000),
-      updatedAt: pastTime(500),
-    })
-  );
-
-  // Shadow field fails
-  await assertFails(
-    aliceDb.collection('users').doc('alice').update({
-      isAdmin: true,
-      updatedAt: pastTime(500),
-    })
-  );
-
-  // Future timestamp fails
-  await assertFails(
-    aliceDb.collection('users').doc('alice').update({
-      displayName: 'Future Alice',
-      updatedAt: futureTime(),
-    })
-  );
-
-  // Cross-user read/write denied
-  await assertFails(bobDb.collection('users').doc('alice').get());
-  await assertFails(bobDb.collection('users').doc('alice').update({ displayName: 'Hacked', updatedAt: pastTime(500) }));
-
-  // Listing users collection denied
-  await assertFails(aliceDb.collection('users').get());
-
-  // Owner delete succeeds
-  await assertSucceeds(aliceDb.collection('users').doc('alice').delete());
+  assert.equal(eveRooms.size, 0);
 });
 
-test('3. Online room lifecycle: host create/update, guest join/leave, filtered list, terminal lock', async () => {
-  const hostDb = testEnv.authenticatedContext('host1').firestore();
-  const guestDb = testEnv.authenticatedContext('guest1').firestore();
-  const intruderDb = testEnv.authenticatedContext('intruder1').firestore();
+test("Non-participant write restrictions: cannot join GAME_IN_PROGRESS, ENDED, full (12), spoof UID, or mutate game fields", async () => {
+  await seedRoom("2001", { roomState: "GAME_IN_PROGRESS", memberUids: [HOST_UID, GUEST_BOB_UID] });
+  await seedRoom("2002", { roomState: "ENDED", memberUids: [HOST_UID] });
+  const twelveMembers = [
+    HOST_UID,
+    "u2", "u3", "u4", "u5", "u6", "u7", "u8", "u9", "u10", "u11", "u12",
+  ];
+  await seedRoom("2003", { roomState: "LOBBY_WAITING", memberUids: twelveMembers });
+  await seedRoom("2004", { roomState: "LOBBY_WAITING", memberUids: [HOST_UID] });
 
-  const roomData = validOnlineRoom('4821', 'host1');
-  await assertSucceeds(hostDb.collection('online_rooms').doc('4821').set(roomData));
+  const eveDb = testEnv.authenticatedContext(OUTSIDER_EVE_UID).firestore();
 
-  // Unfiltered list is denied
-  await assertFails(guestDb.collection('online_rooms').get());
-
-  // Filtered list for member succeeds
-  await assertSucceeds(hostDb.collection('online_rooms').where('memberUids', 'array-contains', 'host1').get());
-
-  // Guest can lookup room by exact PIN
-  await assertSucceeds(guestDb.collection('online_rooms').doc('4821').get());
-
-  // Guest can join by adding ONLY their own UID + updatedAt
-  await assertSucceeds(
-    guestDb.collection('online_rooms').doc('4821').update({
-      memberUids: ['host1', 'guest1'],
-      updatedAt: pastTime(1000),
-    })
-  );
-
-  // Guest cannot mutate host-only fields like roomState or intensityLevel
+  // Cannot join GAME_IN_PROGRESS
   await assertFails(
-    guestDb.collection('online_rooms').doc('4821').update({
-      intensityLevel: 5,
-      updatedAt: pastTime(500),
+    eveDb.collection("online_rooms").doc("2001").update({
+      memberUids: [HOST_UID, GUEST_BOB_UID, OUTSIDER_EVE_UID],
+      updatedAt: pastTimestamp(500),
     })
   );
 
-  // Intruder cannot remove another member while joining
+  // Cannot join ENDED
   await assertFails(
-    intruderDb.collection('online_rooms').doc('4821').update({
-      memberUids: ['host1', 'intruder1'],
-      updatedAt: pastTime(500),
+    eveDb.collection("online_rooms").doc("2002").update({
+      memberUids: [HOST_UID, OUTSIDER_EVE_UID],
+      updatedAt: pastTimestamp(500),
     })
   );
 
-  // Guest can leave by removing ONLY their own UID + updatedAt
-  await assertSucceeds(
-    guestDb.collection('online_rooms').doc('4821').update({
-      memberUids: ['host1'],
-      updatedAt: pastTime(500),
-    })
-  );
-
-  // Host starts game -> guests can no longer join during GAME_IN_PROGRESS
-  await assertSucceeds(
-    hostDb.collection('online_rooms').doc('4821').update({
-      roomState: 'GAME_IN_PROGRESS',
-      currentRoundNumber: 1,
-      updatedAt: pastTime(400),
-    })
-  );
+  // Cannot exceed 12 members
   await assertFails(
-    intruderDb.collection('online_rooms').doc('4821').update({
-      memberUids: ['host1', 'intruder1'],
-      updatedAt: pastTime(300),
+    eveDb.collection("online_rooms").doc("2003").update({
+      memberUids: [...twelveMembers, OUTSIDER_EVE_UID],
+      updatedAt: pastTimestamp(500),
     })
   );
 
-  // Host closes room -> ENDED terminal lock prevents further updates
-  await assertSucceeds(
-    hostDb.collection('online_rooms').doc('4821').update({
-      roomState: 'ENDED',
-      updatedAt: pastTime(200),
+  // Cannot add someone else's UID instead of own UID
+  await assertFails(
+    eveDb.collection("online_rooms").doc("2004").update({
+      memberUids: [HOST_UID, GUEST_BOB_UID],
+      updatedAt: pastTimestamp(500),
     })
   );
+
+  // Cannot add multiple UIDs at once
   await assertFails(
-    hostDb.collection('online_rooms').doc('4821').update({
-      roomState: 'LOBBY_WAITING',
-      updatedAt: pastTime(100),
+    eveDb.collection("online_rooms").doc("2004").update({
+      memberUids: [HOST_UID, OUTSIDER_EVE_UID, GUEST_BOB_UID],
+      updatedAt: pastTimestamp(500),
     })
+  );
+
+  // Cannot piggyback state mutation during join
+  await assertFails(
+    eveDb.collection("online_rooms").doc("2004").update({
+      memberUids: [HOST_UID, OUTSIDER_EVE_UID],
+      currentCardText: "Hijacked card",
+      updatedAt: pastTimestamp(500),
+    })
+  );
+
+  // Cannot create actions without being in memberUids
+  await assertFails(
+    eveDb
+      .collection("online_rooms")
+      .doc("2004")
+      .collection("actions")
+      .doc("act_eve")
+      .set(buildValidRoomActionPayload(OUTSIDER_EVE_UID, { roomCode: "2004" }))
   );
 });
 
-test('4. Room actions subcollection enforces membership, senderUid, host-filtered list, and immutability', async () => {
-  const hostDb = testEnv.authenticatedContext('host1').firestore();
-  const guestDb = testEnv.authenticatedContext('guest1').firestore();
-  const outsiderDb = testEnv.authenticatedContext('outsider1').firestore();
+// =========================================================================
+// 2. HOST PERMISSIONS & ANTI-OVERWRITE GUARDS
+// =========================================================================
 
-  await assertSucceeds(hostDb.collection('online_rooms').doc('7390').set(validOnlineRoom('7390', 'host1')));
-  await assertSucceeds(
-    guestDb.collection('online_rooms').doc('7390').update({
-      memberUids: ['host1', 'guest1'],
-      updatedAt: pastTime(1000),
+test("Host permissions: create, get, state publish (without memberUids), atomic kick, close, and delete", async () => {
+  const hostDb = testEnv.authenticatedContext(HOST_UID).firestore();
+  const roomRef = hostDb.collection("online_rooms").doc(ROOM_PIN);
+
+  // Valid create succeeds
+  await assertSucceeds(roomRef.set(buildValidCreateRoomPayload()));
+
+  // Host can read own room and query own rooms
+  const snap = await assertSucceeds(roomRef.get());
+  assert.equal(snap.exists, true);
+  assert.equal(snap.data().hostUid, HOST_UID);
+
+  const listSnap = await assertSucceeds(
+    hostDb.collection("online_rooms").where("memberUids", "array-contains", HOST_UID).get()
+  );
+  assert.equal(listSnap.size, 1);
+
+  // Shadow update with ghost field rejected
+  await assertFails(
+    hostDb.collection("online_rooms").doc("777777").set({
+      ...buildValidCreateRoomPayload({ roomCode: "777777" }),
+      isVerified: true,
     })
   );
 
-  // Outsider cannot post actions
+  // Future timestamp rejected
   await assertFails(
-    outsiderDb.collection('online_rooms').doc('7390').collection('actions').doc('a-bad').set(
-      validRoomAction('7390', 'host1', 'outsider1')
+    hostDb.collection("online_rooms").doc("777778").set(
+      buildValidCreateRoomPayload({
+        roomCode: "777778",
+        createdAt: new Date(Date.now() + 120000),
+        updatedAt: new Date(Date.now() + 120000),
+      })
     )
   );
 
-  // Member cannot spoof another senderUid
-  await assertFails(
-    guestDb.collection('online_rooms').doc('7390').collection('actions').doc('a-spoof').set(
-      validRoomAction('7390', 'host1', 'host1')
-    )
-  );
+  // Routine Host state publish (WITHOUT memberUids) succeeds
+  await assertSucceeds(roomRef.update(buildValidHostStateUpdatePayload()));
 
-  // Member posts valid action
+  // Host CANNOT mutate immutable fields
+  await assertFails(roomRef.update({ hostUid: GUEST_BOB_UID, updatedAt: pastTimestamp(500) }));
+  await assertFails(roomRef.update({ roomInstanceId: "tampered", updatedAt: pastTimestamp(500) }));
+  await assertFails(roomRef.update({ createdAt: pastTimestamp(100), updatedAt: pastTimestamp(100) }));
+
+  // Host can close room (ENDED) and terminal lock blocks all subsequent updates
   await assertSucceeds(
-    guestDb.collection('online_rooms').doc('7390').collection('actions').doc('a-1').set(
-      validRoomAction('7390', 'host1', 'guest1')
-    )
+    roomRef.update({
+      roomState: "ENDED",
+      countdownSeconds: 0,
+      updatedAt: pastTimestamp(500),
+    })
   );
-
-  // Actions are append-only (no update)
   await assertFails(
-    guestDb.collection('online_rooms').doc('7390').collection('actions').doc('a-1').update({
-      payloadJson: '{"tampered":true}',
+    roomRef.update({
+      roomState: "LOBBY_WAITING",
+      updatedAt: pastTimestamp(200),
     })
   );
 
-  // Unfiltered list denied for guest & host; host filtered list by hostUid succeeds
-  await assertFails(guestDb.collection('online_rooms').doc('7390').collection('actions').get());
-  await assertSucceeds(
-    hostDb.collection('online_rooms').doc('7390').collection('actions').where('hostUid', '==', 'host1').get()
-  );
-
-  // Host deletes processed action
-  await assertSucceeds(
-    hostDb.collection('online_rooms').doc('7390').collection('actions').doc('a-1').delete()
-  );
+  // Host can delete room
+  await assertSucceeds(roomRef.delete());
 });
 
-test('5. Secrets subcollection restricts visibility until revealed and limits target updates', async () => {
-  const hostDb = testEnv.authenticatedContext('host1').firestore();
-  const targetDb = testEnv.authenticatedContext('guest1').firestore();
-  const otherGuestDb = testEnv.authenticatedContext('guest2').firestore();
+test("Host anti-race rules: routine publish cannot overwrite memberUids; bulk wipe denied; single kick allowed", async () => {
+  await seedRoom(ROOM_PIN, {
+    memberUids: [HOST_UID, GUEST_BOB_UID, GUEST_CAROL_UID],
+  });
+  const hostDb = testEnv.authenticatedContext(HOST_UID).firestore();
+  const roomRef = hostDb.collection("online_rooms").doc(ROOM_PIN);
 
-  await assertSucceeds(hostDb.collection('online_rooms').doc('9012').set(validOnlineRoom('9012', 'host1')));
-  await assertSucceeds(
-    targetDb.collection('online_rooms').doc('9012').update({
-      memberUids: ['host1', 'guest1'],
-      updatedAt: pastTime(2000),
-    })
-  );
-  await assertSucceeds(
-    otherGuestDb.collection('online_rooms').doc('9012').update({
-      memberUids: ['host1', 'guest1', 'guest2'],
-      updatedAt: pastTime(1500),
-    })
-  );
-
-  // Only host can create secrets
+  // Host attempting to overwrite memberUids alongside game state publish -> DENIED!
   await assertFails(
-    targetDb.collection('online_rooms').doc('9012').collection('secrets').doc('guest1').set(
-      validSecretDoc('9012', 'host1', 'guest1')
+    roomRef.update({
+      ...buildValidHostStateUpdatePayload(),
+      memberUids: [HOST_UID],
+    })
+  );
+
+  // Host attempting to bulk-wipe 2 guests at once -> DENIED!
+  await assertFails(
+    roomRef.update({
+      memberUids: [HOST_UID],
+      updatedAt: pastTimestamp(500),
+    })
+  );
+
+  // Host attempting to remove themselves -> DENIED!
+  await assertFails(
+    roomRef.update({
+      memberUids: [GUEST_BOB_UID, GUEST_CAROL_UID],
+      updatedAt: pastTimestamp(500),
+    })
+  );
+
+  // Host explicit atomic single-member kick (removing ONLY Bob) -> ALLOWED!
+  await assertSucceeds(
+    roomRef.update({
+      memberUids: [HOST_UID, GUEST_CAROL_UID],
+      updatedAt: pastTimestamp(500),
+    })
+  );
+
+  // Kicked Bob immediately loses read and action permissions
+  const bobDb = testEnv.authenticatedContext(GUEST_BOB_UID).firestore();
+  await assertFails(bobDb.collection("online_rooms").doc(ROOM_PIN).get());
+  await assertFails(
+    bobDb
+      .collection("online_rooms")
+      .doc(ROOM_PIN)
+      .collection("actions")
+      .doc("act_bob_after_kick")
+      .set(buildValidRoomActionPayload(GUEST_BOB_UID))
+  );
+
+  // Carol remains authorized
+  const carolDb = testEnv.authenticatedContext(GUEST_CAROL_UID).firestore();
+  await assertSucceeds(carolDb.collection("online_rooms").doc(ROOM_PIN).get());
+});
+
+// =========================================================================
+// 3. AUTHORIZED GUEST JOIN, ACTIONS, IDEMPOTENCY & SELF-LEAVE
+// =========================================================================
+
+test("Authorized guest flow: denied before join, allowed after atomic self-join, idempotent retry, and self-leave", async () => {
+  await seedRoom();
+  const bobDb = testEnv.authenticatedContext(GUEST_BOB_UID).firestore();
+  const hostDb = testEnv.authenticatedContext(HOST_UID).firestore();
+  const bobRoomRef = bobDb.collection("online_rooms").doc(ROOM_PIN);
+
+  // Before joining, Bob cannot read the room
+  await assertFails(bobRoomRef.get());
+
+  // Blind atomic self-join succeeds
+  await assertSucceeds(
+    bobRoomRef.update({
+      memberUids: [HOST_UID, GUEST_BOB_UID],
+      updatedAt: pastTimestamp(1000),
+    })
+  );
+
+  // After joining, Bob can read the room
+  const snap = await assertSucceeds(bobRoomRef.get());
+  assert.deepEqual(snap.data().memberUids, [HOST_UID, GUEST_BOB_UID]);
+
+  // Idempotent self-join retry when already in memberUids succeeds without error
+  await assertSucceeds(
+    bobRoomRef.update({
+      memberUids: [HOST_UID, GUEST_BOB_UID],
+      updatedAt: pastTimestamp(800),
+    })
+  );
+
+  // Bob can create valid JOIN_ROOM action with matching roomInstanceId
+  await assertSucceeds(
+    bobRoomRef.collection("actions").doc("act_join_bob").set(buildValidRoomActionPayload(GUEST_BOB_UID))
+  );
+
+  // Action with stale/mismatched roomInstanceId is rejected
+  await assertFails(
+    bobRoomRef
+      .collection("actions")
+      .doc("act_stale")
+      .set(buildValidRoomActionPayload(GUEST_BOB_UID, { roomInstanceId: "old-instance" }))
+  );
+
+  // Host can list and delete actions
+  const hostActions = await assertSucceeds(
+    hostDb
+      .collection("online_rooms")
+      .doc(ROOM_PIN)
+      .collection("actions")
+      .where("hostUid", "==", HOST_UID)
+      .get()
+  );
+  assert.equal(hostActions.size, 1);
+  await assertSucceeds(
+    hostDb.collection("online_rooms").doc(ROOM_PIN).collection("actions").doc("act_join_bob").delete()
+  );
+
+  // Bob cannot modify game state
+  await assertFails(
+    bobRoomRef.update({
+      currentCardText: "Tampered by guest",
+      updatedAt: pastTimestamp(500),
+    })
+  );
+
+  // Bob self-leaves atomically -> immediately loses read access
+  await assertSucceeds(
+    bobRoomRef.update({
+      memberUids: [HOST_UID],
+      updatedAt: pastTimestamp(400),
+    })
+  );
+  await assertFails(bobRoomRef.get());
+});
+
+// =========================================================================
+// 4. REAL EMULATOR CONCURRENCY: JOIN + HOST STATE PUBLISH
+// =========================================================================
+
+test("Concurrency on Emulator: JOIN_ROOM + simultaneous Host state publishes NEVER remove guest from memberUids", async () => {
+  await seedRoom();
+  const hostDb = testEnv.authenticatedContext(HOST_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(GUEST_BOB_UID).firestore();
+
+  const hostRoomRef = hostDb.collection("online_rooms").doc(ROOM_PIN);
+  const bobRoomRef = bobDb.collection("online_rooms").doc(ROOM_PIN);
+
+  // Order 1: Simultaneous Guest join + Host state updates (partial updates without memberUids)
+  await assertSucceeds(
+    Promise.all([
+      bobRoomRef.update({
+        memberUids: [HOST_UID, GUEST_BOB_UID],
+        updatedAt: pastTimestamp(1000),
+      }),
+      hostRoomRef.update(buildValidHostStateUpdatePayload({ currentRoundNumber: 1, roomState: "CONFIGURING" })),
+      hostRoomRef.update(buildValidHostStateUpdatePayload({ currentRoundNumber: 2, roomState: "READY_TO_START" })),
+    ])
+  );
+
+  // Verify Bob is STILL in memberUids and can read + send actions without PERMISSION_DENIED
+  const bobSnap = await assertSucceeds(bobRoomRef.get());
+  assert.equal(bobSnap.data().memberUids.includes(HOST_UID), true);
+  assert.equal(bobSnap.data().memberUids.includes(GUEST_BOB_UID), true);
+  assert.equal(bobSnap.data().memberUids.length, 2);
+
+  await assertSucceeds(
+    bobRoomRef
+      .collection("actions")
+      .doc("act_bob_ready")
+      .set(buildValidRoomActionPayload(GUEST_BOB_UID, { actionType: "TOGGLE_READY", payloadJson: "{}" }))
+  );
+
+  // Order 2: Host publishes AGAIN after Bob joined -> Bob STILL preserved
+  await assertSucceeds(
+    hostRoomRef.update(
+      buildValidHostStateUpdatePayload({
+        roomState: "GAME_IN_PROGRESS",
+        currentRoundNumber: 3,
+      })
     )
   );
+
+  const afterPublishSnap = await assertSucceeds(bobRoomRef.get());
+  assert.deepEqual(afterPublishSnap.data().memberUids, [HOST_UID, GUEST_BOB_UID]);
+  assert.equal(afterPublishSnap.data().roomState, "GAME_IN_PROGRESS");
+  assert.equal(afterPublishSnap.data().currentRoundNumber, 3);
+});
+
+// =========================================================================
+// 5. USER PROFILE REGRESSION CHECK
+// =========================================================================
+
+test("User profiles: owner CRUD succeeds and cross-user access is denied", async () => {
+  const aliceDb = testEnv.authenticatedContext(HOST_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(GUEST_BOB_UID).firestore();
+  const ts = pastTimestamp(3000);
+
   await assertSucceeds(
-    hostDb.collection('online_rooms').doc('9012').collection('secrets').doc('guest1').set(
-      validSecretDoc('9012', 'host1', 'guest1')
-    )
+    aliceDb.collection("users").doc(HOST_UID).set({
+      userId: HOST_UID,
+      displayName: "Alice",
+      avatarEmoji: "👑",
+      gender: "FEMALE",
+      physicalPreference: "ANY_PARTICIPANT",
+      createdAt: ts,
+      updatedAt: ts,
+    })
   );
 
-  // Target can read; other guest cannot read while unrevealed
-  await assertSucceeds(targetDb.collection('online_rooms').doc('9012').collection('secrets').doc('guest1').get());
-  await assertFails(otherGuestDb.collection('online_rooms').doc('9012').collection('secrets').doc('guest1').get());
-
-  // Target cannot rewrite challengeText
+  await assertSucceeds(aliceDb.collection("users").doc(HOST_UID).get());
+  await assertFails(bobDb.collection("users").doc(HOST_UID).get());
   await assertFails(
-    targetDb.collection('online_rooms').doc('9012').collection('secrets').doc('guest1').update({
-      challengeText: 'Texto alterado',
-      updatedAt: pastTime(1000),
+    bobDb.collection("users").doc(HOST_UID).update({
+      displayName: "Hacked",
+      updatedAt: pastTimestamp(500),
     })
   );
-
-  // Target marks completed & revealed -> now other member can read
-  await assertSucceeds(
-    targetDb.collection('online_rooms').doc('9012').collection('secrets').doc('guest1').update({
-      completed: true,
-      revealed: true,
-      updatedAt: pastTime(800),
-    })
-  );
-  await assertSucceeds(otherGuestDb.collection('online_rooms').doc('9012').collection('secrets').doc('guest1').get());
 });

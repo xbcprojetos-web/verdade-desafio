@@ -261,28 +261,25 @@ object OnlineRoomSerializer {
         session: LocalRoomSession,
         hostUid: String
     ): Map<String, Any> {
-        return buildMutableRoomFieldsMap(session, listOf(hostUid)) + mapOf(
+        return buildHostStateUpdateMap(session) + mapOf(
             "roomCode" to session.roomCode.take(8),
             "roomInstanceId" to session.roomInstanceId.take(64),
             "hostUid" to hostUid.take(128),
             "hostDeviceId" to session.hostDeviceId.take(64),
+            "memberUids" to listOf(hostUid.take(128)),
             "createdAt" to FieldValue.serverTimestamp()
         )
     }
 
-    fun buildUpdateRoomMap(
-        session: LocalRoomSession,
-        memberUids: List<String>
-    ): Map<String, Any> {
-        return buildMutableRoomFieldsMap(session, memberUids)
-    }
-
-    private fun buildMutableRoomFieldsMap(
-        session: LocalRoomSession,
-        memberUids: List<String>
+    /**
+     * Builds the partial update map for authoritative Host session publication.
+     * Deliberately excludes `memberUids` so concurrent guest `arrayUnion` joins
+     * can NEVER be overwritten by an in-memory Host snapshot.
+     */
+    fun buildHostStateUpdateMap(
+        session: LocalRoomSession
     ): Map<String, Any> {
         return mapOf(
-            "memberUids" to memberUids.distinct().take(12),
             "roomState" to normalizeRoomStateForFirestore(session.roomState),
             "selectedPack" to session.snapshot.selectedPack.take(64),
             "intensityLevel" to session.snapshot.intensityLevel.coerceIn(1, 5),
@@ -308,6 +305,10 @@ object OnlineRoomSerializer {
             "updatedAt" to FieldValue.serverTimestamp()
         )
     }
+
+    fun buildUpdateRoomMap(
+        session: LocalRoomSession
+    ): Map<String, Any> = buildHostStateUpdateMap(session)
 
     fun toLocalRoomSession(doc: OnlineRoomDoc): LocalRoomSession {
         val devices = deserializeDevices(doc.devicesJson)
