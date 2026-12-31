@@ -181,6 +181,23 @@ object ChaosEventSystem {
     val groupEvents: List<ChaosEvent> get() = ChaosEventsEditorialCatalog.groupEvents
     val coupleEvents: List<ChaosEvent> get() = ChaosEventsEditorialCatalog.coupleEvents
 
+    data class ChaosExecutionConstraints(
+        val isCoupleMode: Boolean,
+        val remoteOnly: Boolean,
+        val allowPhysicalContact: Boolean,
+        val allowCollectivePhysicalContact: Boolean
+    )
+
+    val SAFE_REMOTE_NO_CONTACT_FALLBACK_EVENT = ChaosEvent(
+        name = "RODADA CRIATIVA ✨",
+        description = "Modo seguro sem contato físico: o jogador da vez tem 15 segundos para inventar uma pergunta inesperada ou um elogio criativo e original para movimentar a rodada!",
+        penaltyDouble = false,
+        multiPlayerCount = 2,
+        requiresPhysicalContact = false,
+        remoteCompatible = true,
+        semanticGroup = "chaos_safe_fallback"
+    )
+
     private val usedGroupEvents = mutableSetOf<String>()
     private val usedCoupleEvents = mutableSetOf<String>()
     private val recentSemanticGroups = ArrayDeque<String>()
@@ -197,16 +214,92 @@ object ChaosEventSystem {
         return if (isCoupleMode) coupleEvents else groupEvents
     }
 
+    /**
+     * Resolve fail-closed Chaos Mode constraints from the active GameSession:
+     * - Remote/online sessions ALWAYS disable physical and in-person events.
+     * - Pair physical events require explicit bilateral physical consent (UNSPECIFIED/⚪ => false).
+     * - Collective physical events (multiPlayerCount > 2) require ALL active players to authorize physical contact.
+     */
+    fun resolveConstraintsForSession(
+        session: com.example.ui.gameengine.GameSession?,
+        activePlayerId: String? = null,
+        targetPlayerId: String? = null,
+        activePlayerName: String = "",
+        targetPlayerName: String = ""
+    ): ChaosExecutionConstraints {
+        val players = session?.config?.players.orEmpty()
+        val isCoupleMode = session?.config?.gameplayMode == com.example.ui.gameengine.GameplayMode.CASAL ||
+            players.size <= 2
+        val remoteOnly = com.example.ui.gameengine.ContentDirectorAI.isCurrentSessionRemote()
+
+        val p1 = players.find { !activePlayerId.isNullOrBlank() && it.id == activePlayerId }
+            ?: players.find { activePlayerName.isNotBlank() && (it.nickname.equals(activePlayerName, true) || it.name.equals(activePlayerName, true)) }
+            ?: players.firstOrNull()
+        val p2 = players.find { !targetPlayerId.isNullOrBlank() && it.id == targetPlayerId }
+            ?: players.find { targetPlayerName.isNotBlank() && (it.nickname.equals(targetPlayerName, true) || it.name.equals(targetPlayerName, true)) }
+            ?: players.firstOrNull { it.id != p1?.id }
+
+        val allowPhysicalContact = if (remoteOnly) {
+            false
+        } else {
+            com.example.ui.gameengine.ContentDirectorAI.InteractionConsentEvaluator.evaluateBilateralPhysicalConsent(p1, p2)
+        }
+        val allowCollectivePhysicalContact = if (remoteOnly) {
+            false
+        } else {
+            com.example.ui.gameengine.ContentDirectorAI.evaluateCollectivePhysicalConsent(players)
+        }
+        return ChaosExecutionConstraints(
+            isCoupleMode = isCoupleMode,
+            remoteOnly = remoteOnly,
+            allowPhysicalContact = allowPhysicalContact,
+            allowCollectivePhysicalContact = allowCollectivePhysicalContact
+        )
+    }
+
+    fun triggerEventForSession(
+        session: com.example.ui.gameengine.GameSession?,
+        activePlayerId: String? = null,
+        targetPlayerId: String? = null,
+        activePlayerName: String = "",
+        targetPlayerName: String = ""
+    ): ChaosEvent {
+        val constraints = resolveConstraintsForSession(
+            session = session,
+            activePlayerId = activePlayerId,
+            targetPlayerId = targetPlayerId,
+            activePlayerName = activePlayerName,
+            targetPlayerName = targetPlayerName
+        )
+        return triggerEvent(
+            isCoupleMode = constraints.isCoupleMode,
+            remoteOnly = constraints.remoteOnly,
+            allowPhysicalContact = constraints.allowPhysicalContact,
+            allowCollectivePhysicalContact = constraints.allowCollectivePhysicalContact
+        )
+    }
+
     fun triggerEvent(
         isCoupleMode: Boolean = false,
         remoteOnly: Boolean = false,
-        allowPhysicalContact: Boolean = true
+        allowPhysicalContact: Boolean = true,
+        allowCollectivePhysicalContact: Boolean = allowPhysicalContact
     ): ChaosEvent {
         val baseList = if (isCoupleMode) coupleEvents else groupEvents
         val filteredList = baseList.filter { ev ->
-            (!remoteOnly || ev.remoteCompatible) &&
-                (allowPhysicalContact || !ev.requiresPhysicalContact)
-        }.ifEmpty { baseList }
+            val remoteOk = !remoteOnly || ev.remoteCompatible
+            val physicalOk = if (!ev.requiresPhysicalContact) {
+                true
+            } else if (ev.multiPlayerCount > 2) {
+                allowCollectivePhysicalContact && allowPhysicalContact
+            } else {
+                allowPhysicalContact
+            }
+            remoteOk && physicalOk
+        }.ifEmpty {
+            // Safe deterministic fallback — NEVER re-enables physical or in-person events
+            listOf(SAFE_REMOTE_NO_CONTACT_FALLBACK_EVENT)
+        }
         val used = if (isCoupleMode) usedCoupleEvents else usedGroupEvents
 
         var available = filteredList.filter { it.name !in used }
@@ -255,10 +348,15 @@ object DynamicPromptEngine {
 
     /**
      * Adapta desafios físicos para formato à distância com redação natural em português,
-     * sem substituição mecânica de palavras e sem exigir fotos ou vídeos íntimos.
+     * sem substituição mecânica de palavras e respeitando estritamente o consentimento digital
+     * (por padrão, nunca solicita áudio, texto externo, foto ou vídeo quando não autorizado).
      * Se o texto já for nativamente compatível com partida remota, preserva-o integralmente.
      */
-    fun translateChallengeToRemote(originalText: String): String {
+    fun translateChallengeToRemote(
+        originalText: String,
+        allowAudio: Boolean = false,
+        allowTextExternal: Boolean = false
+    ): String {
         val alreadyRemoteSafe = com.example.ui.gameengine.ContentTaxonomyClassifier.isRemoteCompatible(
             text = originalText,
             category = "Desafio",
@@ -269,48 +367,89 @@ object DynamicPromptEngine {
         }
 
         val lower = originalText.lowercase()
-        val variants = when {
+        val pureVerbalVariants = when {
             lower.contains("beij") || lower.contains("pescoço") || lower.contains("pescoco") || lower.contains("lábio") || lower.contains("labio") -> listOf(
-                "Envie um áudio de 15 segundos descrevendo, com calma e sem pressa, exatamente como gostaria que fosse o próximo encontro de vocês.",
-                "Mande uma mensagem curta e provocante contando qual detalhe da voz ou do olhar do seu par mais mexe com você à distância.",
-                "Grave uma nota de voz sussurrada dizendo o que você faria nos primeiros 30 segundos assim que estivessem frente a frente.",
-                "Escolha uma música que traduza o clima entre vocês agora e envie o link com uma frase marcante explicando o trecho escolhido."
+                "Descreva em voz alta, com calma e sem pressa, exatamente como gostaria que fosse o próximo encontro de vocês.",
+                "Conte qual detalhe da voz, do sorriso ou do olhar do seu par mais mexe com você à distância.",
+                "Diga o que você faria nos primeiros 30 segundos assim que estivessem frente a frente.",
+                "Escolha uma música que traduza o clima entre vocês agora e explique em voz alta o motivo da escolha."
             )
             lower.contains("massag") || lower.contains("carícia") || lower.contains("caricia") || lower.contains("cafuné") || lower.contains("cafune") || lower.contains("pele") -> listOf(
-                "Guie um momento de relaxamento à distância por áudio de 20 segundos, usando sua voz mais calma e acolhedora.",
+                "Guie um momento de relaxamento verbal de 20 segundos usando sua voz mais calma e acolhedora.",
                 "Descreva em detalhes sensoriais o roteiro completo da noite perfeita que você prepararia quando estiverem juntos pessoalmente.",
-                "Conte por mensagem ou voz qual gesto de carinho você mais sente falta quando estão longe um do outro.",
-                "Envie 3 emojis que representem o clima que você quer criar no próximo encontro e desafie o outro a decifrar cada um."
+                "Conte qual gesto de carinho você mais sente falta quando estão longe um do outro.",
+                "Crie três pistas sobre o clima que você quer criar no próximo encontro e desafie o outro a decifrar cada uma."
             )
             lower.contains("abraç") || lower.contains("abrac") || lower.contains("mão") || lower.contains("mãos") || lower.contains("danç") -> listOf(
-                "Façam uma contagem simultânea de 3 a 1 e enviem ao mesmo tempo a primeira palavra que vem à mente quando pensam na sintonia de vocês.",
-                "Conte por áudio uma lembrança real de vocês que sempre faz você sorrir quando bate a saudade.",
+                "Façam uma contagem simultânea de 3 a 1 e digam ao mesmo tempo a primeira palavra que vem à mente quando pensam na sintonia de vocês.",
+                "Conte uma lembrança real de vocês que sempre faz você sorrir quando bate a saudade.",
                 "Escolha uma música especial para os dois ouvirem ao mesmo tempo agora e comentem juntos a parte favorita.",
-                "Escreva uma declaração curta e autêntica sem usar clichês e envie imediatamente na conversa."
+                "Faça uma declaração curta e autêntica sem usar clichês."
             )
             lower.contains("colo") || lower.contains("sedu") || lower.contains("sensual") || lower.contains("roupa") || lower.contains("lingerie") || lower.contains("tapa") || lower.contains("oral") -> listOf(
-                "Revele por voz ou texto uma fantasia criativa que você gostaria de viver no próximo encontro presencial, mantendo o mistério no ar.",
-                "Envie uma pergunta ousada e direta que você sempre teve curiosidade de fazer, dando 20 segundos para uma resposta sem filtro.",
-                "Crie um convite provocante em duas frases para a próxima noite juntos e envie agora no chat da partida.",
+                "Revele em voz alta uma fantasia criativa que você gostaria de viver no próximo encontro presencial, mantendo o mistério no ar.",
+                "Faça uma pergunta ousada e direta que você sempre teve curiosidade de fazer, dando 20 segundos para uma resposta sincera.",
+                "Crie um convite provocante em duas frases para a próxima noite juntos.",
                 "Conte qual cena ou gesto simples do seu par mais desperta desejo em você, mesmo estando à distância."
             )
             else -> listOf(
-                "Envie um áudio de 15 segundos cumprindo esta rodada com interpretação criativa e personalidade para animar quem está do outro lado.",
-                "Escreva no chat um desafio rápido de imaginação ou adivinhação para o outro participante responder em 10 segundos.",
-                "Faça uma pequena narração ao vivo por voz como se estivessem dividindo o mesmo sofá agora.",
+                "Cumpra esta rodada com uma interpretação verbal criativa e cheia de personalidade para animar quem está do outro lado.",
+                "Proponha um desafio rápido de imaginação ou adivinhação para o outro participante responder em 10 segundos.",
+                "Faça uma pequena narração ao vivo como se estivessem dividindo o mesmo sofá agora.",
                 "Proponha uma escolha rápida de 'Você Prefere' criada na hora para testar a sintonia à distância."
             )
         }
-        return pickFreshRemote(variants)
+
+        val optionalExtras = mutableListOf<String>()
+        if (allowAudio) {
+            optionalExtras.add(
+                "Se ambos estiverem à vontade, grave pelo canal externo um áudio curto de 15 segundos descrevendo com calma como gostaria que fosse o próximo encontro."
+            )
+        }
+        if (allowTextExternal) {
+            optionalExtras.add(
+                "Se ambos estiverem à vontade, envie pelo canal externo uma frase curta e autêntica que traduza o clima desta rodada."
+            )
+        }
+        return pickFreshRemote(pureVerbalVariants + optionalExtras)
     }
 
-    private fun applyRemoteTranslationIfNeeded(payload: com.example.ui.gameengine.ContentDirectorAI.SelectedCardPayload): com.example.ui.gameengine.ContentDirectorAI.SelectedCardPayload {
-        val activeBlueprint = com.example.domain.ExperienceJourneyEngine.activeBlueprint
-        val needsRemoteTranslation = activeBlueprint?.sessionContext?.sessionMode == com.example.domain.SessionMode.REMOTE ||
-                activeBlueprint?.relationshipState == com.example.domain.RelationshipState.LongDistance ||
-                com.example.ui.gameengine.LocalRoomSyncEngine.isOnlineCloudRoom()
+    private fun applyRemoteTranslationIfNeeded(
+        payload: com.example.ui.gameengine.ContentDirectorAI.SelectedCardPayload,
+        activePlayerId: String? = null,
+        targetPlayerId: String? = null
+    ): com.example.ui.gameengine.ContentDirectorAI.SelectedCardPayload {
+        // REGRA SOBERANA: Verdades NUNCA são transformadas em desafios pela tradução remota.
+        if (payload.family == "VERDADE" || com.example.ui.gameengine.ContentDirectorAI.isTruthCategory(payload.category)) {
+            return payload
+        }
+        val needsRemoteTranslation = com.example.ui.gameengine.ContentDirectorAI.isCurrentSessionRemote()
         return if (needsRemoteTranslation && !payload.item.remoteCompatible) {
-            payload.copy(cardText = translateChallengeToRemote(payload.cardText))
+            val session = com.example.ui.gameengine.SessionConstitution.activeSession
+            val players = session?.config?.players.orEmpty()
+            val p1 = players.find { !activePlayerId.isNullOrBlank() && it.id == activePlayerId }
+                ?: players.find { it.nickname.equals(payload.activePlayer, true) || it.name.equals(payload.activePlayer, true) }
+            val p2 = players.find { !targetPlayerId.isNullOrBlank() && it.id == targetPlayerId }
+                ?: players.find { it.nickname.equals(payload.targetPlayer, true) || it.name.equals(payload.targetPlayer, true) }
+            val allowAudio = com.example.domain.DigitalConsentEvaluator.evaluateBilateralDigitalConsent(
+                actor = p1?.digitalPreferences,
+                target = p2?.digitalPreferences,
+                mediaRequirement = com.example.domain.DigitalMediaRequirement.AUDIO,
+                isVirtualAdultCard = false
+            )
+            val allowTextExternal = com.example.domain.DigitalConsentEvaluator.evaluateBilateralDigitalConsent(
+                actor = p1?.digitalPreferences,
+                target = p2?.digitalPreferences,
+                mediaRequirement = com.example.domain.DigitalMediaRequirement.TEXT,
+                isVirtualAdultCard = false
+            )
+            payload.copy(
+                cardText = translateChallengeToRemote(
+                    originalText = payload.cardText,
+                    allowAudio = allowAudio,
+                    allowTextExternal = allowTextExternal
+                )
+            )
         } else {
             payload
         }
@@ -333,7 +472,7 @@ object DynamicPromptEngine {
             activePlayerId = activePlayerId,
             targetPlayerId = targetPlayerId
         )
-        return applyRemoteTranslationIfNeeded(payload)
+        return applyRemoteTranslationIfNeeded(payload, activePlayerId, targetPlayerId)
     }
 
     fun generateDarePayload(
@@ -353,7 +492,7 @@ object DynamicPromptEngine {
             activePlayerId = activePlayerId,
             targetPlayerId = targetPlayerId
         )
-        return applyRemoteTranslationIfNeeded(payload)
+        return applyRemoteTranslationIfNeeded(payload, activePlayerId, targetPlayerId)
     }
 
     fun generateChaosPayload(
@@ -373,7 +512,7 @@ object DynamicPromptEngine {
             activePlayerId = activePlayerId,
             targetPlayerId = targetPlayerId
         )
-        return applyRemoteTranslationIfNeeded(payload)
+        return applyRemoteTranslationIfNeeded(payload, activePlayerId, targetPlayerId)
     }
 
     fun generateTruth(
@@ -1093,6 +1232,9 @@ fun MechanicsEngine(
     }
     var activeChallengeText by remember(mechanicsSessionKey) {
         mutableStateOf(initialTodState.activeChallengeText)
+    }
+    var activeCardItem by remember(mechanicsSessionKey) {
+        mutableStateOf<com.example.ui.gameengine.ContentDirectorAI.SmartContentItem?>(null)
     }
     var isChaosEventActive by remember(mechanicsSessionKey) {
         mutableStateOf(initialTodState.isChaosEventActive)
@@ -3376,7 +3518,7 @@ fun MechanicsEngine(
                         playerConsecutiveTruthCount[activePId] = truthConsecutive + 1
                         playerConsecutiveDareCount[activePId] = 0
                         val calculatedIntensity = activeSession.baseIntensity
-                        activeChallengeText = DynamicPromptEngine.generateTruth(
+                        val payload = DynamicPromptEngine.generateTruthPayload(
                             style = activeSession.matchStyle,
                             intensity = calculatedIntensity,
                             activePlayer = activePNickname,
@@ -3384,6 +3526,8 @@ fun MechanicsEngine(
                             activePlayerId = activePId,
                             targetPlayerId = targetPlayer?.id
                         )
+                        activeCardItem = payload.item
+                        activeChallengeText = payload.cardText
                         setRoundState(RoundState.CONTENT_PRESENTATION)
                         checkpointMechanics(activeSession, true)
                     }
@@ -3402,7 +3546,7 @@ fun MechanicsEngine(
                         playerConsecutiveDareCount[activePId] = dareConsecutive + 1
                         playerConsecutiveTruthCount[activePId] = 0
                         val calculatedIntensity = activeSession.baseIntensity
-                        activeChallengeText = DynamicPromptEngine.generateDare(
+                        val payload = DynamicPromptEngine.generateDarePayload(
                             style = activeSession.matchStyle,
                             intensity = calculatedIntensity,
                             activePlayer = activePNickname,
@@ -3410,6 +3554,8 @@ fun MechanicsEngine(
                             activePlayerId = activePId,
                             targetPlayerId = targetPlayer?.id
                         )
+                        activeCardItem = payload.item
+                        activeChallengeText = payload.cardText
                         setRoundState(RoundState.CONTENT_PRESENTATION)
                         checkpointMechanics(activeSession, true)
                     }
@@ -3426,13 +3572,62 @@ fun MechanicsEngine(
                         playerConsecutiveTruthCount[activePId] = 0
                         playerConsecutiveDareCount[activePId] = 0
                         isChaosEventActive = true
-                        val isCoupleMode = activeSession.config.gameplayMode == com.example.ui.gameengine.GameplayMode.CASAL || activeSession.config.players.size <= 2
-                        val event = ChaosEventSystem.triggerEvent(isCoupleMode = isCoupleMode)
+                        activeCardItem = null
+                        val event = ChaosEventSystem.triggerEventForSession(
+                            session = activeSession,
+                            activePlayerId = activePId,
+                            targetPlayerId = targetPlayer?.id,
+                            activePlayerName = activePNickname,
+                            targetPlayerName = targetPlayer?.nickname ?: ""
+                        )
                         activeChaosName = event.name
                         activeSession.chaosTriggers[activePId] = (activeSession.chaosTriggers[activePId] ?: 0) + 1
                         activeChallengeText = event.description
                         setRoundState(RoundState.CONTENT_PRESENTATION)
                         checkpointMechanics(activeSession, true)
+                    }
+
+                    // Revogação imediata durante a partida: se as preferências físicas ou digitais mudarem
+                    // e tornarem a carta atual incompatível, descarta e substitui automaticamente.
+                    val liveConsentSignature = activeSession.config.players.joinToString("|") { p ->
+                        "${p.id}:${p.physicalPreference}:${p.digitalPreferences}"
+                    }
+                    LaunchedEffect(liveConsentSignature, activeCardItem?.id, activeRoundState) {
+                        val currentItem = activeCardItem ?: return@LaunchedEffect
+                        if (activeRoundState !in setOf(RoundState.CONTENT_PRESENTATION, RoundState.PLAYER_ACTION)) {
+                            return@LaunchedEffect
+                        }
+                        val stillCompatible = com.example.ui.gameengine.ContentDirectorAI.isCardCompatibleWithCurrentPreferences(
+                            item = currentItem,
+                            activePlayerId = selectedPlayer?.id,
+                            targetPlayerId = targetPlayer?.id,
+                            activePlayerName = selectedPlayer?.nickname ?: "",
+                            targetPlayerName = targetPlayer?.nickname ?: ""
+                        )
+                        if (!stillCompatible) {
+                            val replacement = if (turnActionSelected == "truth") {
+                                DynamicPromptEngine.generateTruthPayload(
+                                    style = activeSession.matchStyle,
+                                    intensity = activeSession.baseIntensity,
+                                    activePlayer = selectedPlayer?.nickname ?: "Jogador",
+                                    targetPlayer = targetPlayer?.nickname ?: "Parceiro",
+                                    activePlayerId = selectedPlayer?.id,
+                                    targetPlayerId = targetPlayer?.id
+                                )
+                            } else {
+                                DynamicPromptEngine.generateDarePayload(
+                                    style = activeSession.matchStyle,
+                                    intensity = activeSession.baseIntensity,
+                                    activePlayer = selectedPlayer?.nickname ?: "Jogador",
+                                    targetPlayer = targetPlayer?.nickname ?: "Parceiro",
+                                    activePlayerId = selectedPlayer?.id,
+                                    targetPlayerId = targetPlayer?.id
+                                )
+                            }
+                            activeCardItem = replacement.item
+                            activeChallengeText = replacement.cardText
+                            checkpointMechanics(activeSession, true)
+                        }
                     }
 
                     // Process remote guest turn actions (Verdade/Desafio/Caos, Aceitar, Cumprido, Recusar) from their own phone
@@ -5215,19 +5410,23 @@ fun MechanicsEngine(
                         val activePId = selectedPlayer?.id ?: "p0"
                         val swapsUsed = playerSwapCardUsesCount[activePId] ?: 0
                         val swapsRemaining = (2 - swapsUsed).coerceAtLeast(0)
-                        val allowSkipEnabled = activeSession.config.allowSkip
-                        val penaltiesEnabled = activeSession.config.penaltiesEnabled
+                        val isExternalMediaCard = activeCardItem?.mediaRequirement?.involvesExternalMedia == true
+                        val allowSkipEnabled = activeSession.config.allowSkip || isExternalMediaCard
+                        val penaltiesEnabled = if (isExternalMediaCard) false else activeSession.config.penaltiesEnabled
 
                         RefusalDecisionModal(
                             playerNickname = selectedPlayer?.nickname ?: "Jogador",
                             themeColor = localThemeColor,
-                            swapsRemaining = swapsRemaining,
+                            swapsRemaining = if (isExternalMediaCard) 2 else swapsRemaining,
                             allowSkip = allowSkipEnabled,
                             penaltiesEnabled = penaltiesEnabled,
+                            isExternalMediaVoluntary = isExternalMediaCard,
                             onSwapCard = {
-                                if (allowSkipEnabled && swapsRemaining > 0) {
+                                if (isExternalMediaCard || (allowSkipEnabled && swapsRemaining > 0)) {
                                     val pId = selectedPlayer?.id ?: "p0"
-                                    playerSwapCardUsesCount[pId] = swapsUsed + 1
+                                    if (!isExternalMediaCard) {
+                                        playerSwapCardUsesCount[pId] = swapsUsed + 1
+                                    }
                                     com.example.ui.gameengine.ExperienceDirectorAI.registerGameAction(
                                         playerId = pId,
                                         playerName = selectedPlayer?.nickname ?: "",
@@ -5236,7 +5435,7 @@ fun MechanicsEngine(
                                     )
                                     val calculatedIntensity = activeSession.baseIntensity
                                     if (turnActionSelected == "truth") {
-                                        activeChallengeText = DynamicPromptEngine.generateTruth(
+                                        val nextPayload = DynamicPromptEngine.generateTruthPayload(
                                             style = activeSession.matchStyle,
                                             intensity = calculatedIntensity,
                                             activePlayer = selectedPlayer?.nickname ?: "Jogador",
@@ -5244,13 +5443,21 @@ fun MechanicsEngine(
                                             activePlayerId = selectedPlayer?.id,
                                             targetPlayerId = targetPlayer?.id
                                         )
+                                        activeCardItem = nextPayload.item
+                                        activeChallengeText = nextPayload.cardText
                                     } else if (turnActionSelected == "chaos") {
-                                        val isCoupleMode = activeSession.config.gameplayMode == com.example.ui.gameengine.GameplayMode.CASAL || activeSession.config.players.size <= 2
-                                        val nextEvent = ChaosEventSystem.triggerEvent(isCoupleMode = isCoupleMode)
+                                        activeCardItem = null
+                                        val nextEvent = ChaosEventSystem.triggerEventForSession(
+                                            session = activeSession,
+                                            activePlayerId = selectedPlayer?.id,
+                                            targetPlayerId = targetPlayer?.id,
+                                            activePlayerName = selectedPlayer?.nickname ?: "",
+                                            targetPlayerName = targetPlayer?.nickname ?: ""
+                                        )
                                         activeChaosName = nextEvent.name
                                         activeChallengeText = nextEvent.description
                                     } else {
-                                        activeChallengeText = DynamicPromptEngine.generateDare(
+                                        val nextPayload = DynamicPromptEngine.generateDarePayload(
                                             style = activeSession.matchStyle,
                                             intensity = calculatedIntensity,
                                             activePlayer = selectedPlayer?.nickname ?: "Jogador",
@@ -5258,6 +5465,8 @@ fun MechanicsEngine(
                                             activePlayerId = selectedPlayer?.id,
                                             targetPlayerId = targetPlayer?.id
                                         )
+                                        activeCardItem = nextPayload.item
+                                        activeChallengeText = nextPayload.cardText
                                     }
                                     showRefusalDialog = false
                                     setRoundState(RoundState.CONTENT_PRESENTATION)
@@ -5289,14 +5498,16 @@ fun MechanicsEngine(
                                 )
 
                                 userVotedOutcome = "arregou"
-                                if (penaltiesEnabled) {
+                                if (penaltiesEnabled && !isExternalMediaCard) {
                                     isPunishedActive = true
                                     punishmentText = PunishmentSystem.drawPunishment(activeSession.baseIntensity)
                                 } else {
                                     isPunishedActive = false
                                     punishmentText = ""
                                 }
-                                activeSession.refusalsCount[pId] = (activeSession.refusalsCount[pId] ?: 0) + 1
+                                if (!isExternalMediaCard) {
+                                    activeSession.refusalsCount[pId] = (activeSession.refusalsCount[pId] ?: 0) + 1
+                                }
                                 activeSession.historySkippedCount++
                                 activeSession.completedTurnsCount++
                                 activeSession.completedRoundsCount = computeMechanicsCompletedRounds(activeSession)
@@ -5305,7 +5516,7 @@ fun MechanicsEngine(
                                     playerId = pId,
                                     playerName = selectedPlayer?.nickname ?: "",
                                     accepted = false,
-                                    wasPunished = penaltiesEnabled
+                                    wasPunished = penaltiesEnabled && !isExternalMediaCard
                                 )
 
                                 val playerConfig = activeSession.config.players.find { player ->
@@ -7997,17 +8208,18 @@ fun RefusalDecisionModal(
     swapsRemaining: Int = 2,
     allowSkip: Boolean = true,
     penaltiesEnabled: Boolean = true,
+    isExternalMediaVoluntary: Boolean = false,
     onSwapCard: () -> Unit,
     onTakeConsequence: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    val isSwapLocked = !allowSkip || swapsRemaining <= 0
+    val isSwapLocked = !isExternalMediaVoluntary && (!allowSkip || swapsRemaining <= 0)
 
     androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
         Surface(
             shape = RoundedCornerShape(24.dp),
             color = Color(0xFF19102B),
-            border = BorderStroke(2.dp, Color(0xFFFF5252)),
+            border = BorderStroke(2.dp, if (isExternalMediaVoluntary) Color(0xFF00E5FF) else Color(0xFFFF5252)),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(16.dp)
@@ -8021,14 +8233,14 @@ fun RefusalDecisionModal(
                     modifier = Modifier
                         .size(52.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFFFF5252).copy(alpha = 0.2f)),
+                        .background((if (isExternalMediaVoluntary) Color(0xFF00E5FF) else Color(0xFFFF5252)).copy(alpha = 0.2f)),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("⚠️", fontSize = 28.sp)
+                    Text(if (isExternalMediaVoluntary) "🛡️" else "⚠️", fontSize = 28.sp)
                 }
 
                 Text(
-                    text = "DECISÃO DE RECUSA",
+                    text = if (isExternalMediaVoluntary) "INTERAÇÃO 100% VOLUNTÁRIA" else "DECISÃO DE RECUSA",
                     style = MaterialTheme.typography.titleMedium.copy(
                         fontWeight = FontWeight.Black,
                         color = Color.White,
@@ -8037,7 +8249,11 @@ fun RefusalDecisionModal(
                 )
 
                 Text(
-                    text = "$playerNickname hesitou no desafio! Como a mesa deseja prosseguir?",
+                    text = if (isExternalMediaVoluntary) {
+                        "Interações por canais externos são sempre opcionais. $playerNickname pode trocar de carta ou pular sem nenhuma penalidade."
+                    } else {
+                        "$playerNickname hesitou no desafio! Como a mesa deseja prosseguir?"
+                    },
                     style = MaterialTheme.typography.bodyMedium.copy(
                         color = SoftText,
                         textAlign = TextAlign.Center
@@ -8046,8 +8262,8 @@ fun RefusalDecisionModal(
 
                 Spacer(modifier = Modifier.height(4.dp))
 
-                // Option 1: Swap Card (somente quando allowSkip = true)
-                if (allowSkip) {
+                // Option 1: Swap Card (sempre livre sem castigo em cartas de mídia externa)
+                if (allowSkip || isExternalMediaVoluntary) {
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = if (isSwapLocked) Color(0xFF1B1429) else Color(0xFF23183D),
@@ -8076,7 +8292,11 @@ fun RefusalDecisionModal(
                                     color = if (isSwapLocked) Color.LightGray else Color.White
                                 )
                                 Text(
-                                    text = if (isSwapLocked) "Limite de 2 trocas atingido nesta sessão!" else "Troca de carta sem castigo ($swapsRemaining/2 restantes)",
+                                    text = when {
+                                        isExternalMediaVoluntary -> "Troca livre e sem penalidade (canal externo opcional)"
+                                        isSwapLocked -> "Limite de 2 trocas atingido nesta sessão!"
+                                        else -> "Troca de carta sem castigo ($swapsRemaining/2 restantes)"
+                                    },
                                     fontSize = 11.sp,
                                     color = if (isSwapLocked) Color(0xFFFF5252) else SoftText,
                                     fontWeight = if (isSwapLocked) FontWeight.Bold else FontWeight.Normal

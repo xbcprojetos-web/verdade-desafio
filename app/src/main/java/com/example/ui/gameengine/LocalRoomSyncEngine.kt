@@ -690,6 +690,13 @@ object LocalRoomSyncEngine {
                                 payload.optString("physicalPreference", "")
                             } else {
                                 null
+                            },
+                            digitalPreferences = if (payload.has("digitalPreferences")) {
+                                com.example.domain.DigitalInteractionPreferences.fromJson(
+                                    payload.optJSONObject("digitalPreferences")
+                                )
+                            } else {
+                                null
                             }
                         )
                     }.getOrDefault(false)
@@ -1521,7 +1528,8 @@ object LocalRoomSyncEngine {
         displayName: String? = null,
         avatarEmoji: String? = null,
         gender: String? = null,
-        physicalPreference: String? = null
+        physicalPreference: String? = null,
+        digitalPreferences: com.example.domain.DigitalInteractionPreferences? = null
     ): Boolean {
         val room = _currentRoom.value ?: return false
         if (room.roomState.isTerminal()) return false
@@ -1533,6 +1541,7 @@ object LocalRoomSyncEngine {
                 avatarEmoji?.trim()?.take(8)?.takeIf { it.isNotBlank() }?.let { put("avatar", it) }
                 gender?.let { put("gender", sanitizeGender(it)) }
                 physicalPreference?.let { put("physicalPreference", sanitizePhysicalPreference(it)) }
+                digitalPreferences?.let { put("digitalPreferences", it.toJson()) }
             }.toString()
             if (_transportMode.value == RoomTransportMode.CLOUD_FIREBASE) {
                 return OnlineRoomTransportController.sendGuestActionAsync(
@@ -1558,13 +1567,14 @@ object LocalRoomSyncEngine {
             name = displayName,
             avatar = avatarEmoji,
             gender = gender,
-            physicalPreference = physicalPreference
+            physicalPreference = physicalPreference,
+            digitalPreferences = digitalPreferences
         )
     }
 
     /**
      * Enforce strict self-only ownership of personal preferences: actorDeviceId MUST equal targetDeviceId.
-     * Host CANNOT overwrite a guest's personal gender or physicalPreference.
+     * Host CANNOT overwrite a guest's personal gender, physicalPreference, or digitalPreferences.
      * Editing relevant profile fields in the waiting room invalidates guest readiness (`isReady = false`)
      * and cancels any active countdown so readiness must be reconfirmed explicitly.
      */
@@ -1574,7 +1584,8 @@ object LocalRoomSyncEngine {
         name: String? = null,
         avatar: String? = null,
         gender: String? = null,
-        physicalPreference: String? = null
+        physicalPreference: String? = null,
+        digitalPreferences: com.example.domain.DigitalInteractionPreferences? = null
     ): Boolean {
         if (actorDeviceId.isBlank() || actorDeviceId != targetDeviceId) {
             return false
@@ -1587,11 +1598,13 @@ object LocalRoomSyncEngine {
         val safeAvatar = avatar?.trim()?.take(8)?.takeIf { it.isNotBlank() } ?: existing.avatarEmoji
         val safeGender = gender?.let { sanitizeGender(it) } ?: existing.gender
         val safePref = physicalPreference?.let { sanitizePhysicalPreference(it) } ?: existing.physicalPreference
+        val safeDigitalPrefs = digitalPreferences ?: existing.digitalPreferences
 
         val hasRelevantChange = safeName != existing.name ||
             safeAvatar != existing.avatarEmoji ||
             safeGender != existing.gender ||
-            safePref != existing.physicalPreference
+            safePref != existing.physicalPreference ||
+            safeDigitalPrefs != existing.digitalPreferences
 
         val shouldInvalidateReady = existing.role == DeviceRole.GUEST &&
             hasRelevantChange &&
@@ -1609,6 +1622,7 @@ object LocalRoomSyncEngine {
                         avatarEmoji = safeAvatar,
                         gender = safeGender,
                         physicalPreference = safePref,
+                        digitalPreferences = safeDigitalPrefs,
                         isReady = if (shouldInvalidateReady) false else dev.isReady
                     )
                 } else {
@@ -1619,13 +1633,14 @@ object LocalRoomSyncEngine {
             next.copy(roomState = computeLobbyReadinessState(next))
         }
 
-        // Propagate live preference/gender change immediately to active GameSession so NEXT selection applies it
+        // Propagate live preference/gender/digital-consent change immediately to active GameSession
         propagateProfileChangeToActiveMatch(
             participantId = targetDeviceId,
             previousName = existing.name,
             newName = safeName,
             newGender = safeGender,
-            newPhysicalPreference = safePref
+            newPhysicalPreference = safePref,
+            newDigitalPreferences = safeDigitalPrefs
         )
         return true
     }
@@ -1635,7 +1650,8 @@ object LocalRoomSyncEngine {
         previousName: String,
         newName: String,
         newGender: String,
-        newPhysicalPreference: String
+        newPhysicalPreference: String,
+        newDigitalPreferences: com.example.domain.DigitalInteractionPreferences? = null
     ) {
         val activeSession = SessionConstitution.activeSession ?: return
         var matched = false
@@ -1649,7 +1665,8 @@ object LocalRoomSyncEngine {
                     name = newName,
                     nickname = newName,
                     gender = newGender,
-                    physicalPreference = newPhysicalPreference
+                    physicalPreference = newPhysicalPreference,
+                    digitalPreferences = newDigitalPreferences ?: player.digitalPreferences
                 )
             } else {
                 player
@@ -1721,6 +1738,13 @@ object LocalRoomSyncEngine {
                             gender = if (payload.has("gender")) payload.optString("gender", "") else null,
                             physicalPreference = if (payload.has("physicalPreference")) {
                                 payload.optString("physicalPreference", "")
+                            } else {
+                                null
+                            },
+                            digitalPreferences = if (payload.has("digitalPreferences")) {
+                                com.example.domain.DigitalInteractionPreferences.fromJson(
+                                    payload.optJSONObject("digitalPreferences")
+                                )
                             } else {
                                 null
                             }

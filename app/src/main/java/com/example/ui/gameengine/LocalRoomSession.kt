@@ -133,7 +133,8 @@ data class ConnectedDevice(
     val gender: String = "Não informado",
     val physicalPreference: String = "", // Vazio = não informado (nunca representa consentimento físico)
     val playerLevel: Int = 1,
-    val connectionStatus: ParticipantConnectionStatus = ParticipantConnectionStatus.CONNECTED
+    val connectionStatus: ParticipantConnectionStatus = ParticipantConnectionStatus.CONNECTED,
+    val digitalPreferences: com.example.domain.DigitalInteractionPreferences = com.example.domain.DigitalInteractionPreferences.DEFAULT_DISABLED
 ) {
     /**
      * Perfil completo exige identidade válida, apelido não vazio, avatar e preferência de interação explícita.

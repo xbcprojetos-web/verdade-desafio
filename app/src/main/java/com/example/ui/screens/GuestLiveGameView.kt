@@ -774,10 +774,13 @@ internal fun GuestLiveGameView(
                 interactionPreference = myDevice.physicalPreference,
                 playerLevel = myDevice.playerLevel,
                 isReady = myDevice.isReady,
-                connectionStatus = myDevice.connectionStatus.name
+                connectionStatus = myDevice.connectionStatus.name,
+                digitalPreferences = myDevice.digitalPreferences
             ),
             title = "Meu Perfil",
             requireExplicitPreference = true,
+            showDigitalIntimacyControls = true,
+            helperNotice = "Você pode atualizar ou revogar suas preferências digitais a qualquer momento com efeito imediato.",
             onDismiss = { showProfileDialog = false },
             onSave = { updated ->
                 onUpdateOwnProfile(updated)

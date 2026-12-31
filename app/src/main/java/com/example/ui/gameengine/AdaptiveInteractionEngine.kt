@@ -75,6 +75,12 @@ object AdaptiveInteractionEngine {
     /**
      * Adapta dinamicamente o texto do desafio baseado no nível de interação efetivo da dupla,
      * preservando intensidade emocional/ousadia verbal sem cair em textos repetitivos.
+     *
+     * Regras absolutas:
+     * 1. Uma VERDADE (Pergunta / Você Prefere / Eu Nunca / Verdade Adulta Virtual) NUNCA é transformada
+     *    em desafio físico ou de contato — permanece integralmente verbal.
+     * 2. Qualquer atividade que já não exija contato físico é preservada intacta (nunca introduz toque).
+     * 3. Em modo remoto (`isRemote == true`), nunca introduz contato físico nem comandos presenciais.
      */
     fun adaptChallengeText(
         originalText: String,
@@ -83,20 +89,36 @@ object AdaptiveInteractionEngine {
         activePlayerId: String,
         targetPlayerId: String,
         intensityLevel: Int = 2,
-        experienceFamily: ExperienceFamily? = null
+        experienceFamily: ExperienceFamily? = null,
+        itemCategory: String = "Desafio",
+        isRemote: Boolean = false
     ): String {
+        val catLower = itemCategory.trim().lowercase()
+        val isTruthOrVerbalOnlyCategory = catLower in setOf(
+            "pergunta",
+            "você prefere",
+            "eu nunca",
+            "verdade",
+            "verdade adulta virtual",
+            "narrativa",
+            "quebra-gelo"
+        )
+        if (isTruthOrVerbalOnlyCategory) {
+            return originalText
+        }
+
         val effectiveLevel = getEffectiveInteraction(activePlayerId, targetPlayerId)
         if (effectiveLevel == InteractionLevel.LIVRE) {
             return originalText
         }
 
-        // Se o texto original já for puramente verbal/digital sem contato físico, preserva-o integralmente!
+        // Se o texto original já não exige contato físico (em SEM_CONTATO ou MODERADO), preserva-o integralmente!
         val requiresTouch = ContentTaxonomyClassifier.requiresPhysicalContact(
             text = originalText,
-            category = "Desafio",
+            category = itemCategory,
             tags = emptyList()
         )
-        if (!requiresTouch && effectiveLevel == InteractionLevel.SEM_CONTATO) {
+        if (!requiresTouch) {
             return originalText
         }
 
@@ -104,14 +126,14 @@ object AdaptiveInteractionEngine {
         val target = targetPlayerName.ifBlank { "o outro participante" }
         val player = activePlayerName.ifBlank { "Jogador" }
 
-        if (effectiveLevel == InteractionLevel.SEM_CONTATO) {
+        if (effectiveLevel == InteractionLevel.SEM_CONTATO || isRemote) {
             val pool = when {
                 intensityLevel >= 4 || experienceFamily in setOf(ExperienceFamily.INTIMIDADE_ADULTA, ExperienceFamily.SEDUCAO, ExperienceFamily.OUSADIA) -> listOf(
                     "$player, sem encostar, descreva em 20 segundos a cena mais ousada que você imaginaria num filme estrelado por você e $target.",
                     "$player, faça uma pergunta direta e sem filtro para $target sobre um limite que ele(a) já teve curiosidade de testar.",
-                    "$player, usando apenas o tom de voz, diga para $target uma frase de puro flerte digna de cena de cinema, mantendo o olhar firme por 10 segundos.",
+                    "$player, usando apenas o tom de voz, diga para $target uma frase de puro flerte digna de cena de cinema.",
                     "$player, revele para $target qual detalhe de atitude ou olhar dele(a) mais gera química imediata em você.",
-                    "$player, conte uma confissão ousada que você nunca contou nesta roda e desafie $target a reagir em apenas uma palavra.",
+                    "$player, conte uma confissão ousada que você nunca contou nesta rodada e desafie $target a reagir em apenas uma palavra.",
                     "$player, narre em voz calma um convite criativo e provocante para um encontro perfeito com $target, sem usar clichês."
                 )
                 textLower.contains("beije") || textLower.contains("beijo") || textLower.contains("sedu") -> listOf(
@@ -156,8 +178,7 @@ object AdaptiveInteractionEngine {
                 textLower.contains("lamb") ||
                 textLower.contains("tapa") ||
                 textLower.contains("roupa") ||
-                textLower.contains("lingerie") ||
-                intensityLevel >= 3
+                textLower.contains("lingerie")
 
             if (!needsModeration) {
                 return originalText
@@ -166,7 +187,7 @@ object AdaptiveInteractionEngine {
             val moderatePool = listOf(
                 "$player, dê um abraço social animado de 5 segundos em $target e digam ao mesmo tempo uma palavra que define a parceria de vocês.",
                 "$player, invente com $target um cumprimento secreto de 3 movimentos com as mãos em até 15 segundos.",
-                "$player, faça um 'toca aqui' cinematográfico com $target e tirem uma pose de capa de revista juntos.",
+                "$player, faça um 'toca aqui' cinematográfico com $target e façam uma pose de capa de revista juntos.",
                 "$player, encoste o ombro com $target em pose de dupla invencível e façam um brinde simbólico à rodada.",
                 "$player, faça uma reverência dramática para $target e ofereça a mão para um giro rápido de dança divertida de 10 segundos.",
                 "$player, dê dois tapinhas amigáveis no ombro de $target e lance uma frase motivacional exagerada de técnico de futebol."

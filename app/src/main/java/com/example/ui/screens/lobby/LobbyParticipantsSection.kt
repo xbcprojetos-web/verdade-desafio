@@ -2,6 +2,7 @@ package com.example.ui.screens.lobby
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -540,6 +541,7 @@ fun ParticipantProfileEditorDialog(
     initialProfile: LobbyParticipantProfile,
     title: String = "Editar Participante",
     requireExplicitPreference: Boolean = false,
+    showDigitalIntimacyControls: Boolean = false,
     helperNotice: String? = null,
     onDismiss: () -> Unit,
     onSave: (LobbyParticipantProfile) -> Unit
@@ -552,6 +554,7 @@ fun ParticipantProfileEditorDialog(
             initialProfile = initialProfile,
             title = title,
             requireExplicitPreference = requireExplicitPreference,
+            showDigitalIntimacyControls = showDigitalIntimacyControls,
             helperNotice = helperNotice,
             onDismiss = onDismiss,
             onSave = onSave,
@@ -568,6 +571,7 @@ internal fun ParticipantProfileEditorCard(
     initialProfile: LobbyParticipantProfile,
     title: String = "Editar Participante",
     requireExplicitPreference: Boolean = false,
+    showDigitalIntimacyControls: Boolean = false,
     helperNotice: String? = null,
     onDismiss: () -> Unit,
     onSave: (LobbyParticipantProfile) -> Unit,
@@ -577,6 +581,10 @@ internal fun ParticipantProfileEditorCard(
     var avatar by remember(initialProfile.participantId) { mutableStateOf(initialProfile.avatarId) }
     var gender by remember(initialProfile.participantId) { mutableStateOf(initialProfile.gender) }
     var preference by remember(initialProfile.participantId) { mutableStateOf(initialProfile.interactionPreference) }
+    var digitalPrefs by remember(initialProfile.participantId) { mutableStateOf(initialProfile.digitalPreferences) }
+    var expandDigitalIntimacy by remember(initialProfile.participantId) {
+        mutableStateOf(initialProfile.digitalPreferences.adultConfirmed18Plus)
+    }
 
     val canSave = name.trim().isNotBlank() &&
         (!requireExplicitPreference || InteractionPreferenceContract.isExplicitlySpecified(preference))
@@ -746,6 +754,132 @@ internal fun ParticipantProfileEditorCard(
                         }
                     }
                 }
+
+                if (showDigitalIntimacyControls) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = VDColorPalette.CarbonBlackSecondary,
+                        border = BorderStroke(
+                            1.dp,
+                            if (digitalPrefs.adultConfirmed18Plus) {
+                                VDColorPalette.VibrantRedGlow.copy(alpha = 0.65f)
+                            } else {
+                                Color.White.copy(alpha = 0.12f)
+                            }
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .minimumInteractiveComponentSize()
+                                    .clickable { expandDigitalIntimacy = !expandDigitalIntimacy }
+                                    .testTag("digital_intimacy_section_toggle"),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Intimidade à distância 🔥",
+                                        color = VDColorPalette.IceWhite,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.sp
+                                    )
+                                    Text(
+                                        text = digitalPrefs.summaryShortLabel(),
+                                        color = VDColorPalette.SoftTextSlate,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                                Text(
+                                    text = if (expandDigitalIntimacy) "Ocultar" else "Configurar",
+                                    color = VDColorPalette.NeonPurpleGlow,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 12.sp
+                                )
+                            }
+
+                            if (expandDigitalIntimacy) {
+                                Text(
+                                    text = "Somente para adultos (18+) em partidas Online. Interações de texto, áudio, foto ou vídeo acontecem exclusivamente por canais externos escolhidos por vocês — o app não envia, exibe nem armazena mídia.",
+                                    color = VDColorPalette.SoftTextSlate,
+                                    fontSize = 11.sp,
+                                    lineHeight = 15.sp
+                                )
+
+                                DigitalConsentToggleRow(
+                                    label = "Confirmo ser maior de 18 anos (Adulto Virtual)",
+                                    checked = digitalPrefs.adultConfirmed18Plus,
+                                    testTag = "digital_consent_adult_18_plus",
+                                    onCheckedChange = { confirmed ->
+                                        digitalPrefs = if (confirmed) {
+                                            digitalPrefs.copy(adultConfirmed18Plus = true)
+                                        } else {
+                                            com.example.domain.DigitalInteractionPreferences.DEFAULT_DISABLED
+                                        }
+                                    }
+                                )
+
+                                if (digitalPrefs.adultConfirmed18Plus) {
+                                    DigitalConsentToggleRow(
+                                        label = "Interações por texto (canal externo)",
+                                        checked = digitalPrefs.allowText,
+                                        testTag = "digital_consent_allow_text",
+                                        onCheckedChange = { digitalPrefs = digitalPrefs.copy(allowText = it) }
+                                    )
+                                    DigitalConsentToggleRow(
+                                        label = "Enviar áudio (canal externo)",
+                                        checked = digitalPrefs.allowSendAudio,
+                                        testTag = "digital_consent_send_audio",
+                                        onCheckedChange = { digitalPrefs = digitalPrefs.copy(allowSendAudio = it) }
+                                    )
+                                    DigitalConsentToggleRow(
+                                        label = "Receber áudio (canal externo)",
+                                        checked = digitalPrefs.allowReceiveAudio,
+                                        testTag = "digital_consent_receive_audio",
+                                        onCheckedChange = { digitalPrefs = digitalPrefs.copy(allowReceiveAudio = it) }
+                                    )
+                                    DigitalConsentToggleRow(
+                                        label = "Enviar foto voluntária (canal externo)",
+                                        checked = digitalPrefs.allowSendPhoto,
+                                        testTag = "digital_consent_send_photo",
+                                        onCheckedChange = { digitalPrefs = digitalPrefs.copy(allowSendPhoto = it) }
+                                    )
+                                    DigitalConsentToggleRow(
+                                        label = "Receber foto voluntária (canal externo)",
+                                        checked = digitalPrefs.allowReceivePhoto,
+                                        testTag = "digital_consent_receive_photo",
+                                        onCheckedChange = { digitalPrefs = digitalPrefs.copy(allowReceivePhoto = it) }
+                                    )
+                                    DigitalConsentToggleRow(
+                                        label = "Enviar vídeo gravado (canal externo)",
+                                        checked = digitalPrefs.allowSendRecordedVideo,
+                                        testTag = "digital_consent_send_video",
+                                        onCheckedChange = { digitalPrefs = digitalPrefs.copy(allowSendRecordedVideo = it) }
+                                    )
+                                    DigitalConsentToggleRow(
+                                        label = "Receber vídeo gravado (canal externo)",
+                                        checked = digitalPrefs.allowReceiveRecordedVideo,
+                                        testTag = "digital_consent_receive_video",
+                                        onCheckedChange = { digitalPrefs = digitalPrefs.copy(allowReceiveRecordedVideo = it) }
+                                    )
+                                    DigitalConsentToggleRow(
+                                        label = "Chamada de vídeo (canal externo)",
+                                        checked = digitalPrefs.allowVideoCall,
+                                        testTag = "digital_consent_video_call",
+                                        onCheckedChange = { digitalPrefs = digitalPrefs.copy(allowVideoCall = it) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             Row(
@@ -768,7 +902,12 @@ internal fun ParticipantProfileEditorCard(
                                     displayName = name.trim().take(24),
                                     avatarId = avatar,
                                     gender = InteractionPreferenceContract.normalizeGender(gender),
-                                    interactionPreference = InteractionPreferenceContract.normalize(preference)
+                                    interactionPreference = InteractionPreferenceContract.normalize(preference),
+                                    digitalPreferences = if (showDigitalIntimacyControls) {
+                                        digitalPrefs
+                                    } else {
+                                        initialProfile.digitalPreferences
+                                    }
                                 )
                             )
                         }
@@ -786,5 +925,36 @@ internal fun ParticipantProfileEditorCard(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun DigitalConsentToggleRow(
+    label: String,
+    checked: Boolean,
+    testTag: String,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .minimumInteractiveComponentSize()
+            .clickable { onCheckedChange(!checked) }
+            .testTag(testTag),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            color = VDColorPalette.IceWhite,
+            fontSize = 12.sp,
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 8.dp)
+        )
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange
+        )
     }
 }

@@ -283,6 +283,7 @@ object RoomSyncProtocol {
             if (viewerRole == DeviceRole.HOST || dev.id == viewerDeviceId) {
                 d.put("gender", dev.gender)
                 d.put("physicalPreference", dev.physicalPreference)
+                d.put("digitalPreferences", dev.digitalPreferences.toJson())
             }
             devArray.put(d)
         }
@@ -297,6 +298,7 @@ object RoomSyncProtocol {
             myObj.put("avatarEmoji", me.avatarEmoji)
             myObj.put("gender", me.gender)
             myObj.put("physicalPreference", me.physicalPreference)
+            myObj.put("digitalPreferences", me.digitalPreferences.toJson())
             myObj.put("playerLevel", me.playerLevel)
             myObj.put("isReady", me.isReady)
             myObj.put("isProfileComplete", me.isProfileComplete())
@@ -450,6 +452,7 @@ object RoomSyncProtocol {
             d.put("isReady", dev.isReady)
             d.put("gender", dev.gender)
             d.put("physicalPreference", dev.physicalPreference)
+            d.put("digitalPreferences", dev.digitalPreferences.toJson())
             d.put("playerLevel", dev.playerLevel)
             d.put("connectionStatus", dev.connectionStatus.name)
             devArray.put(d)
@@ -535,7 +538,10 @@ object RoomSyncProtocol {
                             gender = d.optString("gender", "Não informado").ifBlank { "Não informado" },
                             physicalPreference = d.optString("physicalPreference", ""),
                             playerLevel = d.optInt("playerLevel", 1).coerceAtLeast(1),
-                            connectionStatus = connStatus
+                            connectionStatus = connStatus,
+                            digitalPreferences = com.example.domain.DigitalInteractionPreferences.fromJson(
+                                d.optJSONObject("digitalPreferences")
+                            )
                         )
                     )
                 }

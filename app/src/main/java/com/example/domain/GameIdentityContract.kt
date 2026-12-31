@@ -143,7 +143,8 @@ data class LobbyParticipantProfile(
     val interactionPreference: String = InteractionPreferenceContract.UNSPECIFIED,
     val playerLevel: Int = 1,
     val isReady: Boolean = true,
-    val connectionStatus: String = "CONNECTED"
+    val connectionStatus: String = "CONNECTED",
+    val digitalPreferences: DigitalInteractionPreferences = DigitalInteractionPreferences.DEFAULT_DISABLED
 ) {
     /**
      * Perfil completo exige nome válido, avatar definido e preferência de interação explícita.
@@ -596,7 +597,8 @@ object GameIdentityContract {
                     gender = InteractionPreferenceContract.normalizeGender(profile.gender),
                     avatarColor = avatarPalette[idx % avatarPalette.size],
                     physicalPreference = InteractionPreferenceContract.normalize(profile.interactionPreference),
-                    playerLevel = if (profile.playerLevel > 1) profile.playerLevel else if (idx == 0) hostLevel else 1
+                    playerLevel = if (profile.playerLevel > 1) profile.playerLevel else if (idx == 0) hostLevel else 1,
+                    digitalPreferences = profile.digitalPreferences
                 )
             }
         } else {
@@ -705,7 +707,8 @@ object GameIdentityContract {
                 interactionPreference = InteractionPreferenceContract.normalize(player.physicalPreference),
                 playerLevel = player.playerLevel.coerceAtLeast(1),
                 isReady = true,
-                connectionStatus = "CONNECTED"
+                connectionStatus = "CONNECTED",
+                digitalPreferences = player.digitalPreferences
             )
         }
         return MatchNavigationContract(
@@ -734,7 +737,12 @@ object GameIdentityContract {
      * sorteie uma nova ordem e `randomOrder = false` preserve a ordem de cadastro.
      */
     fun prepareReplayContract(contract: MatchNavigationContract): MatchNavigationContract {
-        return contract.copy(preservedPlayerOrder = emptyList())
+        return contract.copy(
+            preservedPlayerOrder = emptyList(),
+            participantProfiles = contract.participantProfiles.map { profile ->
+                profile.copy(digitalPreferences = DigitalInteractionPreferences.DEFAULT_DISABLED)
+            }
+        )
     }
 
     /**

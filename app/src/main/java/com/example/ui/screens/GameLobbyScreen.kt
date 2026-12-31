@@ -342,7 +342,8 @@ fun GameLobbyScreen(
                             displayName = updated.displayName,
                             avatarEmoji = updated.avatarId,
                             gender = updated.gender,
-                            physicalPreference = updated.interactionPreference
+                            physicalPreference = updated.interactionPreference,
+                            digitalPreferences = updated.digitalPreferences
                         )
                     },
                     onLeaveRoom = {
@@ -421,7 +422,8 @@ fun GameLobbyScreen(
                                     displayName = updated.displayName,
                                     avatarEmoji = updated.avatarId,
                                     gender = updated.gender,
-                                    physicalPreference = updated.interactionPreference
+                                    physicalPreference = updated.interactionPreference,
+                                    digitalPreferences = updated.digitalPreferences
                                 )
                             },
                             isCountdownActive = isCountdownActive,
@@ -449,7 +451,8 @@ fun GameLobbyScreen(
                                     displayName = updated.displayName,
                                     avatarEmoji = updated.avatarId,
                                     gender = updated.gender,
-                                    physicalPreference = updated.interactionPreference
+                                    physicalPreference = updated.interactionPreference,
+                                    digitalPreferences = updated.digitalPreferences
                                 )
                             },
                             onLeaveRoom = {

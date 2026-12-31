@@ -249,7 +249,8 @@ object LobbyDomainRules {
                 interactionPreference = InteractionPreferenceContract.normalize(dev.physicalPreference),
                 playerLevel = dev.playerLevel.coerceAtLeast(1),
                 isReady = dev.isReady,
-                connectionStatus = dev.connectionStatus.name
+                connectionStatus = dev.connectionStatus.name,
+                digitalPreferences = dev.digitalPreferences
             )
         }
     }

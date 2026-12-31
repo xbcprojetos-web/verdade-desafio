@@ -70,7 +70,13 @@ object UniversalContentLibrary {
             level = nivelIntensidade,
             family = experienceFamily
         ),
-        val intencaoPrincipal: String = objetivoEmocional
+        val intencaoPrincipal: String = objetivoEmocional,
+        val adultOnly: Boolean = false,
+        val isVirtualAdult: Boolean = false,
+        val mediaRequirement: com.example.domain.DigitalMediaRequirement = com.example.domain.DigitalMediaRequirement.NONE,
+        val externalChannelOnly: Boolean = false,
+        val requiresSymmetricMedia: Boolean = false,
+        val virtualAdultSubfamily: String = ""
     ) {
         val intensidadeEmocional: Int get() = dimensions.emotional
         val intensidadeFisica: Int get() = dimensions.physical
@@ -141,6 +147,9 @@ object UniversalContentLibrary {
         registerSubLibrary(BatchPackEditorialDaresGroupParty.items)
         registerSubLibrary(BatchPackEditorialDaresRemoteAndCouple.items)
         registerSubLibrary(BatchPackEditorialNeverHaveIEver.items)
+
+        // Virtual Adult Online Catalog (Sprint Consolidação Livraria & Experiência Adulta Online)
+        registerSubLibrary(BatchPackVirtualAdultOnline.items)
     }
 
     /**
@@ -190,6 +199,7 @@ object UniversalContentLibrary {
         if (cat.removeSuffix("s") == f.removeSuffix("s")) return true
         if (f.contains("verdade") && (cat.contains("verdade") || sub.contains("verdade"))) return true
         if (f.contains("desafio") && (cat.contains("desafio") || sub.contains("desafio"))) return true
+        if (f.contains("adulto virtual") && (cat.contains("adulto virtual") || cat.contains("adulta virtual"))) return true
         if ((f.contains("nunca") || f.contains("eu nunca")) && (cat.contains("nunca") || sub.contains("nunca"))) return true
         if ((f.contains("prefere") || f.contains("você prefere") || f.contains("voce prefere")) && (cat.contains("prefere") || sub.contains("prefere"))) return true
         return false
@@ -268,6 +278,64 @@ object UniversalContentLibrary {
             registerSubLibrary(parsedItems)
         } catch (e: Exception) {
             e.printStackTrace()
+        }
+    }
+
+    // =========================================================================
+    // EXTENSIBLE HUMAN-CURATED VIRTUAL ADULT EDITORIAL REGISTRY (18+ ONLY)
+    // =========================================================================
+
+    private val humanCuratedVirtualAdultIds = LinkedHashSet<String>()
+
+    /**
+     * Estrutura editorial extensível para futuras inclusões explícitas ou personalizadas
+     * de autoria humana, separadas do catálogo padrão, sempre preservando:
+     * - restrição explícita de idade (18+) e adultOnly = true
+     * - natureza à distância (remoteCompatible = true, requiresPhysicalContact = false)
+     * - consentimento adulto e digital explícito (fail-closed)
+     * - unicidade de ID e de texto normalizado
+     */
+    fun registerHumanCuratedVirtualAdultItems(items: List<UniversalContentItem>): Int {
+        var addedCount = 0
+        items.forEach { raw ->
+            if (raw.id.isBlank() || raw.textTemplate.isBlank()) return@forEach
+            val sanitized = raw.copy(
+                idadeMinima = raw.idadeMinima.coerceAtLeast(18),
+                nsfw = true,
+                adultOnly = true,
+                isVirtualAdult = true,
+                requiresPhysicalContact = false,
+                remoteCompatible = true,
+                externalChannelOnly = raw.mediaRequirement.involvesExternalMedia,
+                consentRequirement = ConsentRequirement.EXPLICIT_ADULT_CONSENT,
+                nivelIntensidade = raw.nivelIntensidade.coerceIn(4, 5),
+                autor = raw.autor.ifBlank { "Curadoria Humana" }
+            )
+            val normText = normalizeContentText(sanitized.textTemplate)
+            if (registeredIds.contains(sanitized.id) || registeredTexts.contains(normText)) {
+                return@forEach
+            }
+            registeredIds.add(sanitized.id)
+            registeredTexts.add(normText)
+            mainRegistry.add(sanitized)
+            humanCuratedVirtualAdultIds.add(sanitized.id)
+            totalDeclaredRegistrations++
+            ContentDirectorAI.registerUniversalItem(sanitized)
+            addedCount++
+        }
+        return addedCount
+    }
+
+    fun getHumanCuratedVirtualAdultIds(): Set<String> = humanCuratedVirtualAdultIds.toSet()
+
+    internal fun unregisterHumanCuratedItemForTesting(id: String) {
+        if (!humanCuratedVirtualAdultIds.remove(id)) return
+        val existing = mainRegistry.firstOrNull { it.id == id } ?: return
+        mainRegistry.remove(existing)
+        registeredIds.remove(id)
+        registeredTexts.remove(normalizeContentText(existing.textTemplate))
+        if (totalDeclaredRegistrations > 0) {
+            totalDeclaredRegistrations--
         }
     }
 
@@ -740,6 +808,146 @@ object UniversalContentLibrary {
             semanticGroup = resolvedSemantic,
             dimensions = resolvedDims,
             consentRequirement = resolvedConsent
+        )
+    }
+
+    fun createVirtualAdultTruth(
+        id: String,
+        text: String,
+        level: Int,
+        subfamily: String,
+        tags: List<String>,
+        experienceFamily: ExperienceFamily = ExperienceFamily.INTIMIDADE_ADULTA,
+        semanticGroup: String? = null,
+        mediaRequirement: com.example.domain.DigitalMediaRequirement = com.example.domain.DigitalMediaRequirement.NONE,
+        requiresSymmetricMedia: Boolean = false,
+        casal: Boolean = true,
+        grupo: Boolean = false
+    ): UniversalContentItem {
+        val clampedLevel = level.coerceIn(4, 5)
+        val modoSuportado = mutableListOf<String>().apply {
+            if (casal) add("Casal")
+            if (grupo) add("Grupo")
+        }
+        val resolvedSemantic = semanticGroup ?: ContentTaxonomyClassifier.inferSemanticGroup(text, "Verdade Adulta Virtual", tags)
+        val resolvedDims = ContentDimensions(
+            emotional = if (experienceFamily == ExperienceFamily.CONEXAO_EMOCIONAL) 5 else 4,
+            physical = 0,
+            sensual = if (clampedLevel >= 5) 5 else 4,
+            boldness = clampedLevel,
+            personalExposure = clampedLevel
+        )
+        return UniversalContentItem(
+            id = id,
+            textTemplate = text,
+            categoria = "Verdade Adulta Virtual",
+            subcategoria = subfamily,
+            tipo = if (mediaRequirement.involvesExternalMedia) "Digital" else "Texto",
+            modoSuportado = modoSuportado,
+            quantidadeMinima = 2,
+            quantidadeMaxima = if (grupo) 8 else 2,
+            nivelIntensidade = clampedLevel,
+            idadeMinima = 18,
+            premium = false,
+            nsfw = true,
+            casal = casal,
+            grupo = grupo,
+            festa = false,
+            swing = false,
+            lgbt = true,
+            hetero = true,
+            trisal = false,
+            poliamor = false,
+            tempoEstimado = 50,
+            tempoIdealSessao = 900,
+            perfilPsicologicoRecomendado = "Sensual",
+            climaIdeal = "Clímax",
+            objetivoEmocional = "Intimidade e Conexão Adulta à Distância",
+            pesoNarrativo = "alto",
+            probabilidade = 1.0f,
+            tags = tags,
+            requiresPhysicalContact = false,
+            remoteCompatible = true,
+            experienceFamily = experienceFamily,
+            semanticGroup = resolvedSemantic,
+            dimensions = resolvedDims,
+            consentRequirement = ConsentRequirement.EXPLICIT_ADULT_CONSENT,
+            adultOnly = true,
+            isVirtualAdult = true,
+            mediaRequirement = mediaRequirement,
+            externalChannelOnly = mediaRequirement.involvesExternalMedia,
+            requiresSymmetricMedia = requiresSymmetricMedia,
+            virtualAdultSubfamily = subfamily
+        )
+    }
+
+    fun createVirtualAdultDare(
+        id: String,
+        text: String,
+        level: Int,
+        subfamily: String,
+        tags: List<String>,
+        experienceFamily: ExperienceFamily = ExperienceFamily.SEDUCAO,
+        semanticGroup: String? = null,
+        mediaRequirement: com.example.domain.DigitalMediaRequirement = com.example.domain.DigitalMediaRequirement.NONE,
+        requiresSymmetricMedia: Boolean = false,
+        casal: Boolean = true,
+        grupo: Boolean = false
+    ): UniversalContentItem {
+        val clampedLevel = level.coerceIn(4, 5)
+        val modoSuportado = mutableListOf<String>().apply {
+            if (casal) add("Casal")
+            if (grupo) add("Grupo")
+        }
+        val resolvedSemantic = semanticGroup ?: ContentTaxonomyClassifier.inferSemanticGroup(text, "Adulto Virtual", tags)
+        val resolvedDims = ContentDimensions(
+            emotional = if (experienceFamily in setOf(ExperienceFamily.CONEXAO_EMOCIONAL, ExperienceFamily.ROMANCE_CUMPLICIDADE)) 5 else 4,
+            physical = 0,
+            sensual = if (clampedLevel >= 5) 5 else 4,
+            boldness = clampedLevel,
+            personalExposure = clampedLevel
+        )
+        return UniversalContentItem(
+            id = id,
+            textTemplate = text,
+            categoria = "Adulto Virtual",
+            subcategoria = "Desafio",
+            tipo = if (mediaRequirement.involvesExternalMedia) "Digital" else "Desafio",
+            modoSuportado = modoSuportado,
+            quantidadeMinima = 2,
+            quantidadeMaxima = if (grupo) 8 else 2,
+            nivelIntensidade = clampedLevel,
+            idadeMinima = 18,
+            premium = false,
+            nsfw = true,
+            casal = casal,
+            grupo = grupo,
+            festa = false,
+            swing = false,
+            lgbt = true,
+            hetero = true,
+            trisal = false,
+            poliamor = false,
+            tempoEstimado = 55,
+            tempoIdealSessao = 900,
+            perfilPsicologicoRecomendado = "Sensual",
+            climaIdeal = "Clímax",
+            objetivoEmocional = "Sedução e Cumplicidade à Distância",
+            pesoNarrativo = "alto",
+            probabilidade = 1.0f,
+            tags = tags,
+            requiresPhysicalContact = false,
+            remoteCompatible = true,
+            experienceFamily = experienceFamily,
+            semanticGroup = resolvedSemantic,
+            dimensions = resolvedDims,
+            consentRequirement = ConsentRequirement.EXPLICIT_ADULT_CONSENT,
+            adultOnly = true,
+            isVirtualAdult = true,
+            mediaRequirement = mediaRequirement,
+            externalChannelOnly = mediaRequirement.involvesExternalMedia,
+            requiresSymmetricMedia = requiresSymmetricMedia,
+            virtualAdultSubfamily = subfamily
         )
     }
 

@@ -41,7 +41,8 @@ data class PlayerConfig(
     val coupleId: String? = null,     // Optional couple association (e.g., "Casal A")
     val avatarColor: String = "#FF4081", // Custom aesthetic indicator
     val physicalPreference: String = "🟪",
-    val playerLevel: Int = 1          // Nível de progressão individual do jogador
+    val playerLevel: Int = 1,         // Nível de progressão individual do jogador
+    val digitalPreferences: com.example.domain.DigitalInteractionPreferences = com.example.domain.DigitalInteractionPreferences.DEFAULT_DISABLED
 )
 
 data class GameSessionConfig(

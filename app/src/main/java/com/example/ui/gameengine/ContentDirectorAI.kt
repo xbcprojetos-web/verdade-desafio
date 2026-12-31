@@ -70,7 +70,13 @@ object ContentDirectorAI {
         val requiresPhysicalContact: Boolean = false,
         val remoteCompatible: Boolean = true,
         val dimensions: ContentDimensions = ContentDimensions(),
-        val consentRequirement: ConsentRequirement = ConsentRequirement.NONE
+        val consentRequirement: ConsentRequirement = ConsentRequirement.NONE,
+        val adultOnly: Boolean = false,
+        val isVirtualAdult: Boolean = false,
+        val mediaRequirement: com.example.domain.DigitalMediaRequirement = com.example.domain.DigitalMediaRequirement.NONE,
+        val externalChannelOnly: Boolean = false,
+        val requiresSymmetricMedia: Boolean = false,
+        val virtualAdultSubfamily: String = ""
     )
 
     /**
@@ -326,8 +332,9 @@ object ContentDirectorAI {
             val normEnabled = normalizeCategoryName(enabled)
             when {
                 normEnabled == normItem -> true
-                normEnabled == "desafio" && normItem in setOf("desafio", "ação física", "ação romântica", "ação sensual", "ação adulta") -> true
-                (normEnabled == "pergunta" || normEnabled == "verdade") && normItem in setOf("pergunta", "você prefere") -> true
+                normEnabled == "desafio" && normItem in setOf("desafio", "ação física", "ação romântica", "ação sensual", "ação adulta", "adulto virtual") -> true
+                (normEnabled == "pergunta" || normEnabled == "verdade") && normItem in setOf("pergunta", "você prefere", "verdade adulta virtual") -> true
+                normEnabled in setOf("adulto virtual", "adulta virtual") && normItem in setOf("adulto virtual", "verdade adulta virtual") -> true
                 else -> false
             }
         }
@@ -339,6 +346,95 @@ object ContentDirectorAI {
             "minigame", "mini-game", "mini game" -> "mini-game"
             else -> category.trim().lowercase()
         }
+    }
+
+    fun isTruthCategory(category: String): Boolean {
+        val norm = normalizeCategoryName(category)
+        return norm in setOf(
+            "pergunta",
+            "verdade",
+            "você prefere",
+            "voce prefere",
+            "eu nunca",
+            "quebra-gelo",
+            "narrativa",
+            "verdade adulta virtual"
+        )
+    }
+
+    fun isCurrentSessionRemote(): Boolean {
+        val activeBlueprint = com.example.domain.ExperienceJourneyEngine.activeBlueprint
+        return activeBlueprint?.sessionContext?.sessionMode == SessionMode.REMOTE ||
+            activeBlueprint?.relationshipState == RelationshipState.LongDistance ||
+            LocalRoomSyncEngine.isOnlineCloudRoom()
+    }
+
+    /**
+     * Fail-closed collective physical consent check:
+     * A collective physical event (3+ participants / toda a mesa) is ONLY allowed
+     * when EVERY participant has explicitly authorized physical contact AND every pair
+     * in the active room has bilateral physical consent.
+     */
+    fun evaluateCollectivePhysicalConsent(players: List<PlayerConfig>): Boolean {
+        if (players.size < 2) return false
+        for (i in players.indices) {
+            val pref = com.example.domain.InteractionPreferenceContract.normalize(players[i].physicalPreference)
+            if (pref == com.example.domain.InteractionPreferenceContract.UNSPECIFIED ||
+                pref == com.example.domain.InteractionPreferenceContract.NO_PHYSICAL_CONTACT
+            ) {
+                return false
+            }
+            for (j in i + 1 until players.size) {
+                if (!InteractionConsentEvaluator.evaluateBilateralPhysicalConsent(players[i], players[j])) {
+                    return false
+                }
+            }
+        }
+        return true
+    }
+
+    /**
+     * Evaluates whether a card requiring 18+ Virtual Adult or external-channel digital media
+     * is authorized bilaterally for the active pair (fail-closed).
+     */
+    fun isItemDigitallyAuthorized(
+        item: SmartContentItem,
+        p1: PlayerConfig?,
+        p2: PlayerConfig?
+    ): Boolean {
+        val needsDigitalCheck = item.isVirtualAdult || item.adultOnly || item.mediaRequirement.involvesExternalMedia
+        if (!needsDigitalCheck) return true
+        return com.example.domain.DigitalConsentEvaluator.evaluateBilateralDigitalConsent(
+            actor = p1?.digitalPreferences,
+            target = p2?.digitalPreferences,
+            mediaRequirement = item.mediaRequirement,
+            isVirtualAdultCard = item.adultOnly || item.isVirtualAdult,
+            requiresSymmetricMedia = item.requiresSymmetricMedia
+        )
+    }
+
+    /**
+     * Verifies whether an already drawn card remains compatible after a live change
+     * in physical or digital preferences (e.g., mid-session consent revocation).
+     */
+    fun isCardCompatibleWithCurrentPreferences(
+        item: SmartContentItem,
+        activePlayerId: String?,
+        targetPlayerId: String?,
+        activePlayerName: String = "",
+        targetPlayerName: String = ""
+    ): Boolean {
+        val activeSession = com.example.ui.gameengine.SessionConstitution.activeSession
+        val p1 = resolveSessionPlayer(activeSession, activePlayerId, activePlayerName)
+        val p2 = resolveSessionPlayer(activeSession, targetPlayerId, targetPlayerName)
+        val isRemote = isCurrentSessionRemote()
+        val hasPhysicalConsent = InteractionConsentEvaluator.evaluateBilateralPhysicalConsent(p1, p2)
+
+        if (!hasPhysicalConsent && isPhysicalContactItem(item)) return false
+        if (isRemote && !item.remoteCompatible) return false
+        if (item.isVirtualAdult && !isRemote) return false
+        if (!isItemDigitallyAuthorized(item, p1, p2)) return false
+        return true
     }
 
     private fun templateTargetsPlayer(template: String): Boolean {
@@ -459,6 +555,23 @@ object ContentDirectorAI {
             return ContentInteractionNature.PHYSICAL
         }
         val normCat = normalizeCategoryName(item.category)
+        // Virtual Adult cards are explicitly designed for non-physical remote play
+        if (item.isVirtualAdult || normCat in setOf("verdade adulta virtual", "adulto virtual")) {
+            return if (item.mediaRequirement.involvesExternalMedia) {
+                ContentInteractionNature.DIGITAL
+            } else {
+                ContentInteractionNature.VERBAL
+            }
+        }
+        // Verbal-only Truth / Question categories never require physical contact
+        if (isTruthCategory(item.category)) {
+            return if (item.mediaRequirement.involvesExternalMedia) {
+                ContentInteractionNature.DIGITAL
+            } else {
+                ContentInteractionNature.VERBAL
+            }
+        }
+
         val textLower = item.textTemplate.lowercase()
         val tagsLower = item.tags.map { it.lowercase() }
 
@@ -482,9 +595,6 @@ object ContentDirectorAI {
             tagsLower.any { it.contains("digital") || it.contains("celular") || it.contains("foto") }
         ) {
             return ContentInteractionNature.DIGITAL
-        }
-        if (normCat in setOf("pergunta", "você prefere", "eu nunca", "quebra-gelo", "narrativa")) {
-            return ContentInteractionNature.VERBAL
         }
         if (verbalTextMarkers.any { marker -> textLower.contains(marker) } ||
             tagsLower.any { it.contains("verbal") || it.contains("conversa") || it.contains("pergunta") || it.contains("semcontato") }
@@ -703,9 +813,9 @@ object ContentDirectorAI {
         fun matchesRequestedFamily(itemCategory: String): Boolean {
             val normCat = normalizeCategoryName(itemCategory)
             return when (family) {
-                "VERDADE" -> normCat in setOf("pergunta", "você prefere")
+                "VERDADE" -> normCat in setOf("pergunta", "você prefere", "verdade adulta virtual")
                 "EU_NUNCA" -> normCat == "eu nunca"
-                "DESAFIO" -> normCat in setOf("desafio", "ação física", "ação romântica", "ação sensual", "ação adulta", "castigo", "recompensa")
+                "DESAFIO" -> normCat in setOf("desafio", "ação física", "ação romântica", "ação sensual", "ação adulta", "adulto virtual", "castigo", "recompensa")
                 "CAOS" -> true
                 else -> {
                     if (!isCaosMode && normCat in setOf("evento", "power-up", "carta especial", "mini evento", "mini-game")) false
@@ -740,6 +850,7 @@ object ContentDirectorAI {
             return when {
                 item.category == "Ação Sensual" && currentLevel < 3 -> false
                 item.category == "Ação Adulta" && currentLevel < 4 -> false
+                (item.isVirtualAdult || item.category in setOf("Adulto Virtual", "Verdade Adulta Virtual")) && currentLevel < 4 -> false
                 else -> true
             }
         }
@@ -748,8 +859,21 @@ object ContentDirectorAI {
             return !(isPhysicallyIncompatible && isPhysicalContactItem(item))
         }
 
+        fun respectsDigitalConsentRule(item: SmartContentItem): Boolean {
+            if (item.isVirtualAdult && !isRemoteSession) return false
+            return isItemDigitallyAuthorized(item, p1, p2)
+        }
+
+        fun respectsRemoteRule(item: SmartContentItem): Boolean {
+            return !isRemoteSession || item.remoteCompatible
+        }
+
         fun respectsHardSafetyAndConsent(item: SmartContentItem): Boolean {
-            return respectsIntensityRule(item) && respectsSafetyRule(item) && respectsPhysicalConsentRule(item)
+            return respectsIntensityRule(item) &&
+                respectsSafetyRule(item) &&
+                respectsPhysicalConsentRule(item) &&
+                respectsDigitalConsentRule(item) &&
+                respectsRemoteRule(item)
         }
 
         val pool = globalLibrary.filter { item ->
@@ -762,7 +886,7 @@ object ContentDirectorAI {
             val respectsIntensity = respectsIntensityRule(item)
             if (matchesFamily && !respectsIntensity) discardedByIntensityCount++
 
-            val respectsSafety = respectsSafetyRule(item)
+            val respectsSafety = respectsSafetyRule(item) && respectsDigitalConsentRule(item) && respectsRemoteRule(item)
             if (matchesFamily && respectsIntensity && !respectsSafety) discardedBySafetyCount++
 
             var respectsPack = true
@@ -817,16 +941,18 @@ object ContentDirectorAI {
 
         // Remote-first & Moderate-contact-first native selection (sempre prioriza cartas já compatíveis no catálogo)
         val remoteScopedPool = if (isRemoteSession) {
-            finalPool.filter { it.remoteCompatible }.ifEmpty { finalPool }
+            finalPool.filter { it.remoteCompatible }.ifEmpty { listOf(buildSafeVerbalFallbackItem(family, currentLevel)) }
         } else {
             finalPool
         }
         val effectiveFinalPool = if (isModerateContactOnly) {
             remoteScopedPool.filter {
-                it.consentRequirement !in setOf(
-                    ConsentRequirement.BILATERAL_PHYSICAL,
-                    ConsentRequirement.EXPLICIT_ADULT_CONSENT
-                ) && it.category !in setOf("Ação Sensual", "Ação Adulta")
+                it.isVirtualAdult || (
+                    it.consentRequirement !in setOf(
+                        ConsentRequirement.BILATERAL_PHYSICAL,
+                        ConsentRequirement.EXPLICIT_ADULT_CONSENT
+                    ) && it.category !in setOf("Ação Sensual", "Ação Adulta")
+                )
             }.ifEmpty { remoteScopedPool }
         } else {
             remoteScopedPool
@@ -886,11 +1012,13 @@ object ContentDirectorAI {
             // 1. Baseline category weight
             var score = when (category) {
                 "Pergunta" -> 45f
+                "Verdade Adulta Virtual" -> 50f
                 "Eu Nunca" -> 25f
                 "Você Prefere" -> 25f
                 "Quebra-Gelo" -> 20f
                 "Narrativa" -> 15f
                 "Desafio" -> 45f
+                "Adulto Virtual" -> 50f
                 "Ação Física" -> 30f
                 "Ação Romântica" -> 25f
                 "Ação Sensual" -> 25f
@@ -1189,6 +1317,14 @@ object ContentDirectorAI {
             if (isRemoteSession && item.remoteCompatible) {
                 score += 80f
             }
+            if (isRemoteSession && currentLevel >= 4 && item.isVirtualAdult &&
+                com.example.domain.DigitalConsentEvaluator.isVirtualAdultUnlockedForPair(
+                    p1?.digitalPreferences,
+                    p2?.digitalPreferences
+                )
+            ) {
+                score += 120f
+            }
 
             // Experience Pack active tags boost (Capped/Balanced to prevent single-item domination e.g. the hug challenge)
             if (packProfile != null) {
@@ -1388,7 +1524,9 @@ object ContentDirectorAI {
             targetPlayerId = p2?.id ?: targetPlayerId,
             isPhysicallyIncompatible = isPhysicallyIncompatible,
             intensityLevel = resolvedIntensity,
-            experienceFamily = selectedItem.experienceFamily
+            experienceFamily = selectedItem.experienceFamily,
+            itemCategory = selectedItem.category,
+            isRemote = isRemoteSession
         )
         recordRenderedText(formattedText)
         return SelectedCardPayload(
@@ -1795,7 +1933,9 @@ object ContentDirectorAI {
         targetPlayerId: String? = null,
         isPhysicallyIncompatible: Boolean? = null,
         intensityLevel: Int = 2,
-        experienceFamily: ExperienceFamily? = null
+        experienceFamily: ExperienceFamily? = null,
+        itemCategory: String = "Desafio",
+        isRemote: Boolean = isCurrentSessionRemote()
     ): String {
         val activeSession = com.example.ui.gameengine.SessionConstitution.activeSession
         val activeBlueprint = com.example.domain.ExperienceJourneyEngine.activeBlueprint
@@ -1886,37 +2026,47 @@ object ContentDirectorAI {
         val effectiveIncompatible = isPhysicallyIncompatible
             ?: !InteractionConsentEvaluator.evaluateBilateralPhysicalConsent(p1, p2)
 
-        // Adaptação inteligente e coerente sem substituições literais artificiais
-        if (effectiveIncompatible && ContentTaxonomyClassifier.requiresPhysicalContact(text, "Desafio", emptyList())) {
-            val actorId = p1?.id ?: activePlayerId ?: "actor_temp"
-            val targetId = p2?.id ?: targetPlayerId ?: "target_temp"
-            val previousLevel = AdaptiveInteractionEngine.getInteraction(actorId, targetId)
-            val alreadyBlocked = AdaptiveInteractionEngine.getEffectiveInteraction(actorId, targetId) == InteractionLevel.SEM_CONTATO
-            if (!alreadyBlocked && actorId != targetId) {
-                AdaptiveInteractionEngine.setInteraction(actorId, targetId, InteractionLevel.SEM_CONTATO)
+        // REGRA SOBERANA DE INTEGRIDADE VERDADE/DESAFIO:
+        // Perguntas de Verdade (e categorias estritamente verbais) NUNCA sofrem substituição
+        // adaptativa de contato físico — permanecem integralmente verbais.
+        val isTruthOrVerbalOnly = isTruthCategory(itemCategory)
+        if (!isTruthOrVerbalOnly) {
+            // Adaptação inteligente e coerente sem substituições literais artificiais
+            if (effectiveIncompatible && ContentTaxonomyClassifier.requiresPhysicalContact(text, itemCategory, emptyList())) {
+                val actorId = p1?.id ?: activePlayerId ?: "actor_temp"
+                val targetId = p2?.id ?: targetPlayerId ?: "target_temp"
+                val previousLevel = AdaptiveInteractionEngine.getInteraction(actorId, targetId)
+                val alreadyBlocked = AdaptiveInteractionEngine.getEffectiveInteraction(actorId, targetId) == InteractionLevel.SEM_CONTATO
+                if (!alreadyBlocked && actorId != targetId) {
+                    AdaptiveInteractionEngine.setInteraction(actorId, targetId, InteractionLevel.SEM_CONTATO)
+                }
+                text = AdaptiveInteractionEngine.adaptChallengeText(
+                    originalText = text,
+                    activePlayerName = active,
+                    targetPlayerName = target,
+                    activePlayerId = actorId,
+                    targetPlayerId = targetId,
+                    intensityLevel = intensityLevel,
+                    experienceFamily = experienceFamily,
+                    itemCategory = itemCategory,
+                    isRemote = isRemote
+                )
+                if (!alreadyBlocked && actorId != targetId) {
+                    AdaptiveInteractionEngine.setInteraction(actorId, targetId, previousLevel)
+                }
+            } else if (p1 != null && p2 != null) {
+                text = AdaptiveInteractionEngine.adaptChallengeText(
+                    originalText = text,
+                    activePlayerName = active,
+                    targetPlayerName = target,
+                    activePlayerId = p1.id,
+                    targetPlayerId = p2.id,
+                    intensityLevel = intensityLevel,
+                    experienceFamily = experienceFamily,
+                    itemCategory = itemCategory,
+                    isRemote = isRemote
+                )
             }
-            text = AdaptiveInteractionEngine.adaptChallengeText(
-                originalText = text,
-                activePlayerName = active,
-                targetPlayerName = target,
-                activePlayerId = actorId,
-                targetPlayerId = targetId,
-                intensityLevel = intensityLevel,
-                experienceFamily = experienceFamily
-            )
-            if (!alreadyBlocked && actorId != targetId) {
-                AdaptiveInteractionEngine.setInteraction(actorId, targetId, previousLevel)
-            }
-        } else if (p1 != null && p2 != null) {
-            text = AdaptiveInteractionEngine.adaptChallengeText(
-                originalText = text,
-                activePlayerName = active,
-                targetPlayerName = target,
-                activePlayerId = p1.id,
-                targetPlayerId = p2.id,
-                intensityLevel = intensityLevel,
-                experienceFamily = experienceFamily
-            )
         }
         return text
     }
@@ -1934,6 +2084,47 @@ object ContentDirectorAI {
         }
     }
 
+    fun registerUniversalItem(uniItem: UniversalContentLibrary.UniversalContentItem) {
+        val dims = uniItem.dimensions
+        val fam = uniItem.experienceFamily
+        val smartItem = SmartContentItem(
+            id = uniItem.id,
+            textTemplate = uniItem.textTemplate,
+            category = uniItem.categoria,
+            subcategory = uniItem.subcategoria,
+            type = uniItem.tipo,
+            emotionalWeight = (dims.emotional / 5f).coerceIn(0.2f, 1.0f),
+            competitiveWeight = if (fam == ExperienceFamily.COMPETICAO || uniItem.tags.any { it.contains("Competição", true) || it.contains("Aposta", true) }) 0.9f else 0.35f,
+            sensualWeight = (dims.sensual / 5f).coerceIn(0.0f, 1.0f),
+            romanticWeight = if (fam == ExperienceFamily.ROMANCE_CUMPLICIDADE || uniItem.tags.any { it.contains("Amor", true) || it.contains("Romântico", true) }) 0.9f else (dims.emotional / 6f).coerceIn(0.15f, 0.7f),
+            humorWeight = if (fam == ExperienceFamily.HUMOR || fam == ExperienceFamily.CRIATIVIDADE || uniItem.tags.any { it.contains("Humor", true) || it.contains("Engraçado", true) }) 0.9f else 0.35f,
+            psychologicalWeight = (dims.personalExposure / 5f).coerceIn(0.25f, 1.0f),
+            averageDurationSeconds = uniItem.tempoEstimado,
+            idealPlayersCount = uniItem.quantidadeMinima..uniItem.quantidadeMaxima,
+            minIntensity = uniItem.nivelIntensidade.toFloat() - 0.5f,
+            maxIntensity = uniItem.nivelIntensidade.toFloat() + 0.5f,
+            recommendedProfile = uniItem.perfilPsicologicoRecomendado,
+            tags = uniItem.tags,
+            modoSuportado = uniItem.modoSuportado,
+            isCasal = uniItem.casal,
+            isGrupo = uniItem.grupo,
+            isFesta = uniItem.festa,
+            experienceFamily = fam,
+            semanticGroup = uniItem.semanticGroup,
+            requiresPhysicalContact = uniItem.requiresPhysicalContact,
+            remoteCompatible = uniItem.remoteCompatible,
+            dimensions = dims,
+            consentRequirement = uniItem.consentRequirement,
+            adultOnly = uniItem.adultOnly,
+            isVirtualAdult = uniItem.isVirtualAdult,
+            mediaRequirement = uniItem.mediaRequirement,
+            externalChannelOnly = uniItem.externalChannelOnly,
+            requiresSymmetricMedia = uniItem.requiresSymmetricMedia,
+            virtualAdultSubfamily = uniItem.virtualAdultSubfamily
+        )
+        registerContent(smartItem)
+    }
+
     fun populateDefaultLibrary() {
         globalLibrary.clear()
         registeredGlobalIds.clear()
@@ -1941,38 +2132,7 @@ object ContentDirectorAI {
         // Decoupled architecture: Dynamically loads and maps from UniversalContentLibrary
         val items = UniversalContentLibrary.getAllItems()
         items.forEach { uniItem ->
-            val dims = uniItem.dimensions
-            val fam = uniItem.experienceFamily
-            val smartItem = SmartContentItem(
-                id = uniItem.id,
-                textTemplate = uniItem.textTemplate,
-                category = uniItem.categoria,
-                subcategory = uniItem.subcategoria,
-                type = uniItem.tipo,
-                emotionalWeight = (dims.emotional / 5f).coerceIn(0.2f, 1.0f),
-                competitiveWeight = if (fam == ExperienceFamily.COMPETICAO || uniItem.tags.any { it.contains("Competição", true) || it.contains("Aposta", true) }) 0.9f else 0.35f,
-                sensualWeight = (dims.sensual / 5f).coerceIn(0.0f, 1.0f),
-                romanticWeight = if (fam == ExperienceFamily.ROMANCE_CUMPLICIDADE || uniItem.tags.any { it.contains("Amor", true) || it.contains("Romântico", true) }) 0.9f else (dims.emotional / 6f).coerceIn(0.15f, 0.7f),
-                humorWeight = if (fam == ExperienceFamily.HUMOR || fam == ExperienceFamily.CRIATIVIDADE || uniItem.tags.any { it.contains("Humor", true) || it.contains("Engraçado", true) }) 0.9f else 0.35f,
-                psychologicalWeight = (dims.personalExposure / 5f).coerceIn(0.25f, 1.0f),
-                averageDurationSeconds = uniItem.tempoEstimado,
-                idealPlayersCount = uniItem.quantidadeMinima..uniItem.quantidadeMaxima,
-                minIntensity = uniItem.nivelIntensidade.toFloat() - 0.5f,
-                maxIntensity = uniItem.nivelIntensidade.toFloat() + 0.5f,
-                recommendedProfile = uniItem.perfilPsicologicoRecomendado,
-                tags = uniItem.tags,
-                modoSuportado = uniItem.modoSuportado,
-                isCasal = uniItem.casal,
-                isGrupo = uniItem.grupo,
-                isFesta = uniItem.festa,
-                experienceFamily = fam,
-                semanticGroup = uniItem.semanticGroup,
-                requiresPhysicalContact = uniItem.requiresPhysicalContact,
-                remoteCompatible = uniItem.remoteCompatible,
-                dimensions = dims,
-                consentRequirement = uniItem.consentRequirement
-            )
-            registerContent(smartItem)
+            registerUniversalItem(uniItem)
         }
     }
 }

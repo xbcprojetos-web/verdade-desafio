@@ -647,10 +647,12 @@ internal fun HostWaitingLobbyView(
                 interactionPreference = hostDevice.physicalPreference,
                 playerLevel = hostDevice.playerLevel,
                 isReady = hostDevice.isReady,
-                connectionStatus = hostDevice.connectionStatus.name
+                connectionStatus = hostDevice.connectionStatus.name,
+                digitalPreferences = hostDevice.digitalPreferences
             ),
             title = "Editar Perfil do Anfitrião",
             requireExplicitPreference = true,
+            showDigitalIntimacyControls = true,
             helperNotice = "Somente o seu próprio perfil é alterado. Preferências de convidados são privadas.",
             onDismiss = { showHostProfileEditor = false },
             onSave = { updated ->
@@ -1129,10 +1131,12 @@ internal fun GuestWaitingLobbyView(
                 interactionPreference = myDevice.physicalPreference,
                 playerLevel = myDevice.playerLevel,
                 isReady = myDevice.isReady,
-                connectionStatus = myDevice.connectionStatus.name
+                connectionStatus = myDevice.connectionStatus.name,
+                digitalPreferences = myDevice.digitalPreferences
             ),
             title = "Editar Meu Perfil",
             requireExplicitPreference = true,
+            showDigitalIntimacyControls = true,
             helperNotice = "Alterar seu perfil na sala de espera cancela seu 'Pronto' até você confirmar novamente.",
             onDismiss = { showProfileEditor = false },
             onSave = { updated ->
