@@ -27,12 +27,15 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import com.example.R
+import com.example.data.model.Participant
 import com.example.domain.LobbyParticipantProfile
 import com.example.ui.components.FloatingReactionStreamOverlay
 import com.example.ui.components.GameplayReactionOverlay
@@ -96,6 +99,47 @@ internal fun GuestLiveGameView(
         isMyTurn -> VDColorPalette.GoldYellowBright
         else -> VDColorPalette.VibrantRedGlow
     }
+
+    var completedGuestShuffleKey by remember { mutableStateOf("") }
+    val isCoupleRoom = roomSession.devices.size <= 2 ||
+        roomSession.snapshot.selectedPack.contains("Casal", ignoreCase = true)
+    val guestTargetCardKey = "${roomSession.snapshot.currentRoundNumber}|${roomSession.currentTurnPlayerName}|${roomSession.currentTargetPlayerName}|${roomSession.currentCardText.hashCode()}"
+    val guestTargetCandidates = remember(roomSession.devices, roomSession.currentTurnDeviceId, roomSession.currentTurnPlayerName) {
+        val paletteHex = listOf("#EC407A", "#29B6F6", "#AB47BC", "#FFA726", "#26A69A", "#FFCA28")
+        roomSession.devices
+            .filter { dev ->
+                val matchesTurnId = roomSession.currentTurnDeviceId.isNotBlank() && dev.id == roomSession.currentTurnDeviceId
+                val matchesTurnName = roomSession.currentTurnDeviceId.isBlank() &&
+                    roomSession.currentTurnPlayerName.isNotBlank() &&
+                    dev.name.equals(roomSession.currentTurnPlayerName, ignoreCase = true)
+                !matchesTurnId && !matchesTurnName
+            }
+            .mapIndexed { idx, dev ->
+                Participant(
+                    id = dev.id,
+                    nickname = dev.name,
+                    avatarColorHex = paletteHex[idx % paletteHex.size]
+                )
+            }
+    }
+    val guestResolvedTarget = remember(guestTargetCandidates, roomSession.currentTargetPlayerName) {
+        val targetName = roomSession.currentTargetPlayerName.trim()
+        if (targetName.isBlank()) {
+            null
+        } else {
+            guestTargetCandidates.firstOrNull { it.nickname.equals(targetName, ignoreCase = true) }
+                ?: Participant(id = "target_$targetName", nickname = targetName, avatarColorHex = "#FFD54F")
+        }
+    }
+    val shouldShowGuestTargetShuffle = phase == "CONTENT_PRESENTATION" &&
+        roomSession.currentCardText.isNotBlank() &&
+        shouldRunTargetShuffleReveal(
+            cardInvolvesTarget = guestResolvedTarget != null,
+            targetPlayer = guestResolvedTarget,
+            participantCount = roomSession.devices.size,
+            isCoupleMode = isCoupleRoom
+        ) &&
+        completedGuestShuffleKey != guestTargetCardKey
 
     val bannerIcon = when {
         isSpinningRoulette -> "🎡"
@@ -369,12 +413,17 @@ internal fun GuestLiveGameView(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
                             )
-                            if (!isSpinningRoulette && roomSession.currentTargetPlayerName.isNotBlank()) {
+                            if (!isSpinningRoulette &&
+                                !shouldShowGuestTargetShuffle &&
+                                roomSession.currentCardText.isNotBlank() &&
+                                roomSession.currentTargetPlayerName.isNotBlank()
+                            ) {
                                 Text(
                                     text = "🎯 Alvo: ${roomSession.currentTargetPlayerName}",
                                     color = VDColorPalette.GoldYellowBright,
                                     fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.testTag("guest_live_target_badge")
                                 )
                             }
                         }
@@ -481,6 +530,73 @@ internal fun GuestLiveGameView(
                                     )
                                 }
                             }
+                        }
+
+                        // B0) CONDITIONAL 1.5s TARGET SHUFFLE SUSPENSE (3+ players & targeted card)
+                        shouldShowGuestTargetShuffle && guestResolvedTarget != null -> {
+                            val actionLabel = when (choiceType) {
+                                "truth" -> "a Verdade"
+                                "chaos" -> "o Modo Caos"
+                                else -> "o Desafio"
+                            }
+                            TargetShuffleRevealCard(
+                                revealKey = guestTargetCardKey,
+                                activePlayerName = turnPlayerName,
+                                candidates = guestTargetCandidates,
+                                selectedTarget = guestResolvedTarget,
+                                actionLabel = actionLabel,
+                                themeColor = cardAccent,
+                                onRevealComplete = {
+                                    completedGuestShuffleKey = guestTargetCardKey
+                                }
+                            )
+                        }
+
+                        // A2) TABLE CLIMATE CHECK-IN (Extra Group Round synced from Host)
+                        phase == "CLIMATE_CHECKIN" -> {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = VDColorPalette.GoldYellow.copy(alpha = 0.22f),
+                                border = BorderStroke(1.2.dp, VDColorPalette.GoldYellowBright),
+                                modifier = Modifier.testTag("guest_climate_checkin_card")
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.climate_pulse_guest_title),
+                                    color = VDColorPalette.GoldYellowBright,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Black,
+                                    letterSpacing = 1.sp,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                                )
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(22.dp))
+                                    .background(Color.Black.copy(alpha = 0.34f))
+                                    .border(1.dp, VDColorPalette.GoldYellow.copy(alpha = 0.45f), RoundedCornerShape(22.dp))
+                                    .padding(horizontal = 20.dp, vertical = 24.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = roomSession.currentCardText.ifBlank {
+                                        stringResource(R.string.climate_pulse_guest_subtitle)
+                                    },
+                                    color = Color.White,
+                                    fontSize = 19.sp,
+                                    lineHeight = 27.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+
+                            Text(
+                                text = stringResource(R.string.climate_pulse_guest_subtitle),
+                                color = VDColorPalette.SoftTextSlate,
+                                fontSize = 12.sp,
+                                textAlign = TextAlign.Center
+                            )
                         }
 
                         // B) ACTIVE CARD IN PLAY (same bold presentation card as Host!)

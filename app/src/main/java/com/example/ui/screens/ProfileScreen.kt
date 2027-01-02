@@ -26,6 +26,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.res.stringResource
+import com.example.BuildConfig
+import com.example.R
 import com.example.data.model.CoupleAchievement
 import com.example.data.model.CoupleProfile
 import com.example.data.model.RelationshipStats
@@ -91,7 +94,8 @@ fun ProfileScreen(
     onNavigateToSetup: () -> Unit = {},
     onAccountDeletedNavigateWelcome: () -> Unit = {},
     onBack: () -> Unit = {},
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isDebugBuild: Boolean = BuildConfig.DEBUG
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -112,6 +116,7 @@ fun ProfileScreen(
     val preferences by PlayerProfileManager.preferences.collectAsState()
     val playerAchievements by PlayerProfileManager.achievements.collectAsState()
     val isPremium by PremiumManager.isPremium.collectAsState()
+    val isTestModeEnabled by PremiumManager.isTestModeEnabled.collectAsState()
     val selectedPlan by PremiumManager.selectedPlan.collectAsState()
     var showPaywallDialog by remember { mutableStateOf(false) }
 
@@ -492,6 +497,7 @@ fun ProfileScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             modifier = Modifier.fillMaxWidth()
                         ) {
+                            val isTestModeOnly = isDebugBuild && isTestModeEnabled && !PremiumManager.hasActiveRealSubscription()
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -499,7 +505,11 @@ fun ProfileScreen(
                                 Text(if (isPremium) "👑" else "✨", fontSize = 22.sp)
                                 Column {
                                     Text(
-                                        text = if (isPremium) "Membro VIP Ativo" else "Plano Gratuito",
+                                        text = when {
+                                            isTestModeOnly -> stringResource(R.string.premium_debug_test_mode_active_title)
+                                            isPremium -> "Membro VIP Ativo"
+                                            else -> "Plano Gratuito"
+                                        },
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 16.sp,
                                         color = if (isPremium) GoldAccent else Color.White
@@ -518,7 +528,11 @@ fun ProfileScreen(
                                     border = BorderStroke(1.dp, GoldAccent)
                                 ) {
                                     Text(
-                                        text = "VIP ATIVO",
+                                        text = if (isTestModeOnly) {
+                                            stringResource(R.string.premium_debug_test_mode_badge)
+                                        } else {
+                                            "VIP ATIVO"
+                                        },
                                         color = GoldAccent,
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.Black,
@@ -538,11 +552,12 @@ fun ProfileScreen(
                             lineHeight = 18.sp
                         )
 
-                        if (!isPremium) {
+                        if (!isPremium || (isDebugBuild && isTestModeEnabled && !PremiumManager.hasActiveRealSubscription())) {
                             Button(
                                 onClick = { showPaywallDialog = true },
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
                                     .testTag("btn_upgrade_vip_profile"),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = GoldAccent
@@ -557,10 +572,64 @@ fun ProfileScreen(
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = "👑 ASSINAR PLANO VIP",
+                                    text = if (isPremium) {
+                                        stringResource(R.string.premium_view_plans_button)
+                                    } else {
+                                        "👑 ASSINAR PLANO VIP"
+                                    },
                                     color = Color.Black,
                                     fontWeight = FontWeight.Black,
                                     fontSize = 13.sp
+                                )
+                            }
+                        }
+
+                        if (isDebugBuild) {
+                            HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("row_debug_premium_test_mode"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(end = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.premium_debug_test_mode_title),
+                                        color = GoldAccent,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.sp
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.premium_debug_test_mode_subtitle),
+                                        color = VDColorPalette.SoftTextSlate,
+                                        fontSize = 11.5.sp,
+                                        lineHeight = 15.sp
+                                    )
+                                }
+                                Switch(
+                                    checked = isTestModeEnabled,
+                                    onCheckedChange = { enabled ->
+                                        PremiumManager.setTestModeEnabled(enabled, isDebugBuild = isDebugBuild)
+                                        Toast.makeText(
+                                            context,
+                                            context.getString(
+                                                if (enabled) R.string.premium_debug_test_mode_activated_toast
+                                                else R.string.premium_debug_test_mode_deactivated_toast
+                                            ),
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    },
+                                    modifier = Modifier.testTag("switch_debug_premium_test_mode"),
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = Color.Black,
+                                        checkedTrackColor = GoldAccent
+                                    )
                                 )
                             }
                         }
@@ -1100,7 +1169,8 @@ fun ProfileScreen(
         reason = "Desbloqueie o Passe VIP e tenha acesso ilimitado a todas as cartas, modos e recursos do aplicativo!",
         onUnlocked = {
             showPaywallDialog = false
-        }
+        },
+        isDebugBuild = isDebugBuild
     )
 
     // Diálogo de Políticas de Privacidade e Termos

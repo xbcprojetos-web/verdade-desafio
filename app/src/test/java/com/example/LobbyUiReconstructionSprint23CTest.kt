@@ -98,20 +98,30 @@ class LobbyUiReconstructionSprint23CTest {
             )
         }
 
-        // Selecionar formato "Cada pessoa no seu celular" NÃO cria sala automaticamente
+        // Etapa 1: Selecionar formato "Cada pessoa no seu celular" NÃO cria sala automaticamente
         composeTestRule.onNodeWithTag("lobby_format_individual_devices").performScrollTo().performClick()
         composeTestRule.waitForIdle()
         assertNull("Trocar para formato conectado não pode criar sala antes da confirmação", LocalRoomSyncEngine.currentRoom.value)
 
-        // Sem nome e preferência do Host -> botão de criar sala fica desabilitado
-        composeTestRule.onNodeWithTag("btn_create_lan_room").performScrollTo().assertIsNotEnabled()
+        // Avança da Etapa 1 (Formato) -> Etapa 2 (Jogadores/Anfitrião)
+        composeTestRule.onNodeWithTag("lobby_wizard_next_button").assertIsEnabled().performClick()
+        composeTestRule.waitForIdle()
+
+        // Sem nome e preferência do Host -> botão Continuar na Etapa 2 fica desabilitado
+        composeTestRule.onNodeWithTag("lobby_wizard_next_button").assertIsNotEnabled()
+        composeTestRule.onNodeWithTag("lobby_blocking_hint").assertExists()
 
         // Preencher nome + preferência explícita do Anfitrião
         composeTestRule.onNodeWithTag("lobby_host_name_input").performScrollTo().performTextInput("Carlos")
         composeTestRule.onNodeWithTag("lobby_host_pref_${InteractionPreferenceContract.NO_PHYSICAL_CONTACT}")
             .performScrollTo().performClick()
 
-        composeTestRule.onNodeWithTag("btn_create_lan_room").performScrollTo().assertIsEnabled().performClick()
+        // Avança da Etapa 2 -> Etapa 3 (Clima e Iniciar)
+        composeTestRule.onNodeWithTag("lobby_wizard_next_button").assertIsEnabled().performClick()
+        composeTestRule.waitForIdle()
+
+        // Na Etapa 3, botão final de criar sala está habilitado no rodapé fixo
+        composeTestRule.onNodeWithTag("btn_create_lan_room").assertIsEnabled().performClick()
         composeTestRule.waitForIdle()
 
         // Sala criada explicitamente e UI transita para Sala de Espera do Anfitrião
@@ -133,6 +143,13 @@ class LobbyUiReconstructionSprint23CTest {
             )
         }
 
+        // Etapa 1 -> Etapa 2
+        composeTestRule.onNodeWithTag("lobby_wizard_next_button").assertIsEnabled().performClick()
+        composeTestRule.waitForIdle()
+
+        // Sem 2 participantes -> não permite avançar para Etapa 3
+        composeTestRule.onNodeWithTag("lobby_wizard_next_button").assertIsNotEnabled()
+
         composeTestRule.onNodeWithTag("lobby_participant_input").performScrollTo().performTextInput("Clara")
         composeTestRule.onNodeWithTag("lobby_add_participant_button").performScrollTo().performClick()
         composeTestRule.onNodeWithTag("lobby_participant_input").performScrollTo().performTextInput("Diego")
@@ -145,7 +162,11 @@ class LobbyUiReconstructionSprint23CTest {
             .performScrollTo().performClick()
         composeTestRule.onNodeWithTag("profile_editor_save_button").performClick()
 
-        composeTestRule.onNodeWithTag("btn_start_match_lobby").performScrollTo().performClick()
+        // Etapa 2 -> Etapa 3 (Clima e Iniciar)
+        composeTestRule.onNodeWithTag("lobby_wizard_next_button").assertIsEnabled().performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("btn_start_match_lobby").assertIsEnabled().performClick()
         composeTestRule.waitForIdle()
 
         assertNotNull(dispatched)
@@ -154,6 +175,77 @@ class LobbyUiReconstructionSprint23CTest {
         assertEquals("Feminino", dispatched!!.participantProfiles[0].gender)
         assertEquals(InteractionPreferenceContract.MEN_ONLY, dispatched!!.participantProfiles[0].interactionPreference)
         assertEquals(InteractionPreferenceContract.UNSPECIFIED, dispatched!!.participantProfiles[1].interactionPreference)
+    }
+
+    @Test
+    fun lobbyWizardTopStepperBlocksLockedStepAllowsJumpingBackAndPreservesState() {
+        composeTestRule.setContent {
+            GameLobbyScreen(
+                selectedGameId = CanonicalGameId.TRUTH_OR_DARE,
+                selectedModeId = TruthOrDareModeId.CASAL,
+                onBack = {}
+            )
+        }
+
+        // Inicia na Etapa 1 (Formato); Etapa 3 bloqueada no stepper até adicionar jogadores
+        composeTestRule.onNodeWithTag("lobby_stepper_row").assertExists()
+        composeTestRule.onNodeWithTag("lobby_wizard_step_content_0").assertExists()
+        composeTestRule.onNodeWithTag("lobby_step_tab_2").assertIsNotEnabled()
+
+        // Pula para Etapa 2 clicando diretamente na barra superior
+        composeTestRule.onNodeWithTag("lobby_step_tab_1").assertIsEnabled().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("lobby_wizard_step_content_1").assertExists()
+
+        // Adiciona 2 jogadores -> Etapa 3 é desbloqueada na barra superior
+        composeTestRule.onNodeWithTag("lobby_participant_input").performScrollTo().performTextInput("Eva")
+        composeTestRule.onNodeWithTag("lobby_add_participant_button").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("lobby_participant_input").performScrollTo().performTextInput("Leo")
+        composeTestRule.onNodeWithTag("lobby_add_participant_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("lobby_step_tab_2").assertIsEnabled().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("lobby_wizard_step_content_2").assertExists()
+
+        // Ajustes avançados começam recolhidos com resumo dos padrões prontos
+        composeTestRule.onNodeWithTag("lobby_advanced_rules_summary", useUnmergedTree = true).assertExists()
+        composeTestRule.onNodeWithTag("lobby_rule_penalties").assertDoesNotExist()
+
+        // Expande ajustes avançados e volta para Etapa 1 via barra superior, depois retorna e confirma estado preservado
+        composeTestRule.onNodeWithTag("lobby_advanced_rules_toggle").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("lobby_rule_penalties").assertExists()
+
+        composeTestRule.onNodeWithTag("lobby_wizard_back_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("lobby_wizard_step_content_1").assertExists()
+        composeTestRule.onNodeWithText("Eva").assertExists()
+        composeTestRule.onNodeWithText("Leo").assertExists()
+
+        // Voltar pela seta do topo na Etapa 2 volta para Etapa 1 (não fecha o Lobby)
+        composeTestRule.onNodeWithTag("lobby_back_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("lobby_wizard_step_content_0").assertExists()
+    }
+
+    @Test
+    fun lobbyWizardOnlineModeBlocksStepOneWhenSignedOut() {
+        composeTestRule.setContent {
+            GameLobbyScreen(
+                selectedGameId = CanonicalGameId.TRUTH_OR_DARE,
+                selectedModeId = TruthOrDareModeId.FESTA,
+                onBack = {}
+            )
+        }
+
+        composeTestRule.onNodeWithTag("lobby_format_online_firebase").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+
+        // Sem login Google no ambiente de teste -> Etapa 1 bloqueia avanço e exibe orientação
+        composeTestRule.onNodeWithTag("lobby_wizard_next_button").assertIsNotEnabled()
+        composeTestRule.onNodeWithTag("lobby_blocking_hint").assertExists()
+        composeTestRule.onNodeWithTag("lobby_step_tab_1").assertIsNotEnabled()
     }
 
     @Test

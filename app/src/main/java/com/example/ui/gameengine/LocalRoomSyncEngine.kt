@@ -2183,8 +2183,12 @@ object LocalRoomSyncEngine {
     }
 
     fun sendReaction(emoji: String, senderName: String = getMyDeviceName()) {
+        val room = _currentRoom.value
+        if (room == null) {
+            sendReactionOnHost(emoji, senderName)
+            return
+        }
         if (!isMyDeviceHost()) {
-            val room = _currentRoom.value ?: return
             val payload = JSONObject().apply {
                 put("emoji", emoji)
                 put("senderName", senderName)

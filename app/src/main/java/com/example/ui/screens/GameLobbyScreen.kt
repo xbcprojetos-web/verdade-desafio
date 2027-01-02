@@ -2,6 +2,13 @@ package com.example.ui.screens
 
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -150,6 +157,14 @@ fun GameLobbyScreen(
     var groupVoting by remember(canonicalGameId, lobbyNonce) { mutableStateOf(false) }
     var randomOrder by remember(canonicalGameId, lobbyNonce) { mutableStateOf(false) }
 
+    // Guided 3-step wizard state & collapsible advanced rules
+    var currentWizardStep by remember(canonicalGameId, lobbyNonce) {
+        mutableStateOf(LobbyWizardStep.FORMAT)
+    }
+    var isAdvancedRulesExpanded by remember(canonicalGameId, lobbyNonce) {
+        mutableStateOf(false)
+    }
+
     // Structured participants (SHARED_DEVICE) & Host profile (INDIVIDUAL_DEVICES)
     val localParticipants = remember(canonicalGameId, lobbyNonce) {
         mutableStateListOf<LobbyParticipantProfile>()
@@ -290,10 +305,125 @@ fun GameLobbyScreen(
         }
     }
 
+    val canProceedFormat = LobbyDomainRules.canProceedFromFormatStep(
+        participationFormat = participationFormat,
+        isOnlineMode = isOnlineFirebaseMode,
+        isFirebaseSignedIn = firebaseUser != null
+    )
+    val canProceedPlayers = LobbyDomainRules.canProceedFromPlayersStep(
+        participationFormat = participationFormat,
+        localParticipants = localParticipants,
+        hostProfile = hostProfile
+    )
+    val maxUnlockedStep = LobbyDomainRules.maxUnlockedWizardStep(
+        participationFormat = participationFormat,
+        isOnlineMode = isOnlineFirebaseMode,
+        isFirebaseSignedIn = firebaseUser != null,
+        localParticipants = localParticipants,
+        hostProfile = hostProfile
+    )
+    val canProceedFinal = canProceedFormat && canProceedPlayers && !isCreatingOnlineRoom
+
+    val currentStepCanProceed = when (currentWizardStep) {
+        LobbyWizardStep.FORMAT -> canProceedFormat
+        LobbyWizardStep.PLAYERS -> canProceedPlayers
+        LobbyWizardStep.CLIMATE -> canProceedFinal
+    }
+    val currentStepBlockingHint = when (currentWizardStep) {
+        LobbyWizardStep.FORMAT -> LobbyDomainRules.formatStepBlockingHint(
+            participationFormat = participationFormat,
+            isOnlineMode = isOnlineFirebaseMode,
+            isFirebaseSignedIn = firebaseUser != null
+        )
+        LobbyWizardStep.PLAYERS -> LobbyDomainRules.playersStepBlockingHint(
+            participationFormat = participationFormat,
+            localParticipants = localParticipants,
+            hostProfile = hostProfile
+        )
+        LobbyWizardStep.CLIMATE -> when {
+            canProceedFinal -> null
+            !canProceedFormat -> LobbyDomainRules.formatStepBlockingHint(
+                participationFormat = participationFormat,
+                isOnlineMode = isOnlineFirebaseMode,
+                isFirebaseSignedIn = firebaseUser != null
+            )
+            else -> LobbyDomainRules.playersStepBlockingHint(
+                participationFormat = participationFormat,
+                localParticipants = localParticipants,
+                hostProfile = hostProfile
+            )
+        }
+    }
+
+    fun triggerFinalStartOrCreateRoom() {
+        if (participationFormat == ParticipationFormat.INDIVIDUAL_DEVICES) {
+            if (isOnlineFirebaseMode) {
+                if (firebaseUser != null && LobbyDomainRules.canCreateLanRoom(hostProfile) && !isCreatingOnlineRoom) {
+                    isCreatingOnlineRoom = true
+                    hasDispatchedLanStart = false
+                    lobbyCoroutineScope.launch {
+                        val result = LocalRoomSyncEngine.createOnlineRoom(
+                            context = context,
+                            hostName = hostProfile.displayName,
+                            isTvMode = isTvDisplayEnabled,
+                            hostGender = hostProfile.gender,
+                            hostPhysicalPreference = hostProfile.interactionPreference,
+                            hostPlayerLevel = hostProfile.playerLevel,
+                            hostAvatar = hostProfile.avatarId
+                        )
+                        isCreatingOnlineRoom = false
+                        if (result.isSuccess) {
+                            LocalRoomSyncEngine.updateLobbyConfig(
+                                packName = selectedPack.displayName,
+                                intensity = selectedIntensity,
+                                atmosphere = selectedAtmosphere,
+                                rules = currentRulesMap(),
+                                timerSeconds = if (timerEnabled) timerSeconds else 0
+                            )
+                        } else {
+                            val err = result.exceptionOrNull()?.message
+                                ?: "Não foi possível criar a sala online."
+                            Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            } else if (LobbyDomainRules.canCreateLanRoom(hostProfile)) {
+                hasDispatchedLanStart = false
+                LocalRoomSyncEngine.createRoom(
+                    hostName = hostProfile.displayName,
+                    isTvMode = isTvDisplayEnabled,
+                    hostGender = hostProfile.gender,
+                    hostPhysicalPreference = hostProfile.interactionPreference,
+                    hostPlayerLevel = hostProfile.playerLevel,
+                    enableCloudRelay = false,
+                    hostAvatar = hostProfile.avatarId
+                )
+                LocalRoomSyncEngine.updateLobbyConfig(
+                    packName = selectedPack.displayName,
+                    intensity = selectedIntensity,
+                    atmosphere = selectedAtmosphere,
+                    rules = currentRulesMap(),
+                    timerSeconds = if (timerEnabled) timerSeconds else 0
+                )
+            }
+        } else {
+            if (LobbyDomainRules.canStartSharedDeviceMatch(localParticipants)) {
+                dispatchMatchStart(useConnectedRoomDevices = false)
+            }
+        }
+    }
+
     // Back handling: leaving active LAN room cleans up deterministically
     BackHandler(enabled = currentStage == LobbyStage.WAITING_ROOM) {
         LocalRoomSyncEngine.leaveRoom()
         isCountdownActive = false
+    }
+
+    // Step-aware Back handling inside the 3-step wizard (Step 3 -> 2 -> 1 before exiting Lobby)
+    BackHandler(
+        enabled = currentStage == LobbyStage.CONFIGURE && currentWizardStep != LobbyWizardStep.FORMAT
+    ) {
+        currentWizardStep = currentWizardStep.previous() ?: LobbyWizardStep.FORMAT
     }
 
     Scaffold(
@@ -308,14 +438,47 @@ fun GameLobbyScreen(
                     canonicalGameId = canonicalGameId,
                     selectedModeId = selectedModeIdState,
                     stage = currentStage,
+                    currentStep = currentWizardStep,
+                    maxUnlockedStep = maxUnlockedStep,
+                    onSelectStep = { targetStep ->
+                        if (targetStep.ordinal <= maxUnlockedStep.ordinal || targetStep.ordinal <= currentWizardStep.ordinal) {
+                            currentWizardStep = targetStep
+                        }
+                    },
                     onBack = {
-                        if (currentStage == LobbyStage.WAITING_ROOM) {
-                            LocalRoomSyncEngine.leaveRoom()
-                            isCountdownActive = false
-                        } else {
-                            onBack()
+                        when {
+                            currentStage == LobbyStage.WAITING_ROOM -> {
+                                LocalRoomSyncEngine.leaveRoom()
+                                isCountdownActive = false
+                            }
+                            currentWizardStep != LobbyWizardStep.FORMAT -> {
+                                currentWizardStep = currentWizardStep.previous() ?: LobbyWizardStep.FORMAT
+                            }
+                            else -> onBack()
                         }
                     }
+                )
+            }
+        },
+        bottomBar = {
+            if (!isGuestInLiveGame && currentStage == LobbyStage.CONFIGURE) {
+                LobbyWizardStickyFooter(
+                    currentStep = currentWizardStep,
+                    canProceedCurrentStep = currentStepCanProceed,
+                    blockingHint = currentStepBlockingHint,
+                    participationFormat = participationFormat,
+                    isOnlineMode = isOnlineFirebaseMode,
+                    isCreatingOnlineRoom = isCreatingOnlineRoom,
+                    onPreviousStep = {
+                        currentWizardStep = currentWizardStep.previous() ?: LobbyWizardStep.FORMAT
+                    },
+                    onNextStep = {
+                        val nextStep = currentWizardStep.next()
+                        if (nextStep != null && currentStepCanProceed) {
+                            currentWizardStep = nextStep
+                        }
+                    },
+                    onPrimaryStartAction = { triggerFinalStartOrCreateRoom() }
                 )
             }
         }
@@ -351,15 +514,15 @@ fun GameLobbyScreen(
                     }
                 )
             }
-        } else {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .navigationBarsPadding()
-                .imePadding(),
-            contentAlignment = Alignment.TopCenter
-        ) {
+        } else if (currentStage == LobbyStage.WAITING_ROOM && activeRoom != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .navigationBarsPadding()
+                    .imePadding(),
+                contentAlignment = Alignment.TopCenter
+            ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -368,321 +531,283 @@ fun GameLobbyScreen(
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                if (currentStage == LobbyStage.WAITING_ROOM && activeRoom != null) {
-                    val room = activeRoom!!
-                    val isHost = LocalRoomSyncEngine.isMyDeviceHost()
-                    val myDeviceId = LocalRoomSyncEngine.getMyDeviceId()
+                val room = activeRoom!!
+                val isHost = LocalRoomSyncEngine.isMyDeviceHost()
+                val myDeviceId = LocalRoomSyncEngine.getMyDeviceId()
 
-                    if (isHost) {
-                        val validation = LocalRoomSyncEngine.validateRoomStart()
-                        HostWaitingLobbyView(
-                            roomSession = room,
-                            participants = room.devices.map { it.name },
-                            onNudgeGuests = {
-                                LocalRoomSyncEngine.nudgeUnreadyDevices()
-                                Toast.makeText(context, "Alerta enviado para convidados pendentes!", Toast.LENGTH_SHORT).show()
-                            },
-                            onOpenSecretModal = { showSecretModal = true },
-                            onOpenHostDiagnostics = { showHostDiagnostics = true },
-                            onStartMatch = {
-                                if (!hasDispatchedLanStart) {
-                                    val started = LocalRoomSyncEngine.startSynchronizedCountdown(
-                                        onCountdownStep = { isCountdownActive = true },
-                                        onFinished = {
-                                            isCountdownActive = false
-                                            if (!hasDispatchedLanStart) {
-                                                hasDispatchedLanStart = true
-                                                dispatchMatchStart(useConnectedRoomDevices = true)
-                                            }
-                                        },
-                                        onCancelled = { reason ->
-                                            isCountdownActive = false
-                                            val firstMsg = reason.blockingMessages.firstOrNull()
-                                                ?: "Início cancelado: verifique participantes."
-                                            Toast.makeText(context, firstMsg, Toast.LENGTH_SHORT).show()
+                if (isHost) {
+                    val validation = LocalRoomSyncEngine.validateRoomStart()
+                    HostWaitingLobbyView(
+                        roomSession = room,
+                        participants = room.devices.map { it.name },
+                        onNudgeGuests = {
+                            LocalRoomSyncEngine.nudgeUnreadyDevices()
+                            Toast.makeText(context, "Alerta enviado para convidados pendentes!", Toast.LENGTH_SHORT).show()
+                        },
+                        onOpenSecretModal = { showSecretModal = true },
+                        onOpenHostDiagnostics = { showHostDiagnostics = true },
+                        onStartMatch = {
+                            if (!hasDispatchedLanStart) {
+                                val started = LocalRoomSyncEngine.startSynchronizedCountdown(
+                                    onCountdownStep = { isCountdownActive = true },
+                                    onFinished = {
+                                        isCountdownActive = false
+                                        if (!hasDispatchedLanStart) {
+                                            hasDispatchedLanStart = true
+                                            dispatchMatchStart(useConnectedRoomDevices = true)
                                         }
-                                    )
-                                    if (started) {
-                                        isCountdownActive = true
+                                    },
+                                    onCancelled = { reason ->
+                                        isCountdownActive = false
+                                        val firstMsg = reason.blockingMessages.firstOrNull()
+                                            ?: "Início cancelado: verifique participantes."
+                                        Toast.makeText(context, firstMsg, Toast.LENGTH_SHORT).show()
                                     }
-                                }
-                            },
-                            isDebugBuild = com.example.BuildConfig.DEBUG,
-                            validationResult = validation,
-                            onKickGuest = { targetId ->
-                                LocalRoomSyncEngine.kickDevice(targetId)
-                            },
-                            onLeaveRoom = {
-                                LocalRoomSyncEngine.leaveRoom()
-                                isCountdownActive = false
-                            },
-                            onEditHostProfile = { updated ->
-                                hostProfile = updated
-                                LocalRoomSyncEngine.updateOwnProfile(
-                                    displayName = updated.displayName,
-                                    avatarEmoji = updated.avatarId,
-                                    gender = updated.gender,
-                                    physicalPreference = updated.interactionPreference,
-                                    digitalPreferences = updated.digitalPreferences
                                 )
-                            },
-                            isCountdownActive = isCountdownActive,
-                            onCancelCountdown = {
-                                LocalRoomSyncEngine.cancelCountdown()
-                                isCountdownActive = false
-                            }
-                        )
-                    } else {
-                        GuestWaitingLobbyView(
-                            roomSession = room,
-                            myDeviceId = myDeviceId,
-                            onToggleReady = {
-                                val ok = LocalRoomSyncEngine.toggleReadyState(myDeviceId)
-                                if (!ok) {
-                                    Toast.makeText(
-                                        context,
-                                        "Complete seu perfil e preferência de interação antes de confirmar.",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
+                                if (started) {
+                                    isCountdownActive = true
                                 }
-                            },
-                            onUpdateOwnProfile = { updated ->
-                                LocalRoomSyncEngine.updateOwnProfile(
-                                    displayName = updated.displayName,
-                                    avatarEmoji = updated.avatarId,
-                                    gender = updated.gender,
-                                    physicalPreference = updated.interactionPreference,
-                                    digitalPreferences = updated.digitalPreferences
-                                )
-                            },
-                            onLeaveRoom = {
-                                LocalRoomSyncEngine.leaveRoom()
-                            }
-                        )
-                    }
-                } else {
-                    // PROGRESSIVE CONFIGURATION FLOW (LobbyStage.CONFIGURE)
-                    LobbyExperienceAndFormatSection(
-                        canonicalGameId = canonicalGameId,
-                        selectedModeId = selectedModeIdState,
-                        isPremium = isPremium,
-                        onSelectMode = { modeId ->
-                            if (modeId == TruthOrDareModeId.HOT && !isPremium) {
-                                paywallReason = "O modo 🔥 Hot é exclusivo para assinantes Premium!"
-                                showPaywallDialog = true
-                            } else {
-                                selectedModeIdState = modeId
-                                val suggestedPackId = GameIdentityContract.defaultPackIdFor(canonicalGameId, modeId)
-                                val suggestedPack = LobbyDomainRules.resolvePackOption(packOptions, suggestedPackId)
-                                if (!suggestedPack.isPremium || isPremium) {
-                                    selectedPack = suggestedPack
-                                }
-                                selectedAtmosphere = LobbyDomainRules.defaultAtmosphereFor(canonicalGameId, modeId)
-                                val suggestedIntensity = LobbyDomainRules.defaultIntensityFor(canonicalGameId, modeId)
-                                selectedIntensity = if (!isPremium && suggestedIntensity >= 4) 3 else suggestedIntensity
                             }
                         },
-                        participationFormat = participationFormat,
-                        onSelectParticipationFormat = { nextFormat ->
-                            participationFormat = if (supportsLan) nextFormat else ParticipationFormat.SHARED_DEVICE
-                            if (nextFormat != ParticipationFormat.INDIVIDUAL_DEVICES) {
-                                isOnlineFirebaseMode = false
-                            }
+                        isDebugBuild = com.example.BuildConfig.DEBUG,
+                        validationResult = validation,
+                        onKickGuest = { targetId ->
+                            LocalRoomSyncEngine.kickDevice(targetId)
                         },
-                        onOpenJoinModal = { showJoinRoomModal = true },
-                        isOnlineModeSelected = isOnlineFirebaseMode,
-                        onSelectOnlineMode = { enabled ->
-                            isOnlineFirebaseMode = supportsLan && enabled
-                            googleAuthError = null
+                        onLeaveRoom = {
+                            LocalRoomSyncEngine.leaveRoom()
+                            isCountdownActive = false
                         },
-                        onlineAuthContent = {
-                            val currentUser = firebaseUser
-                            if (currentUser == null) {
-                                OnlineGoogleSignInCard(
-                                    isSigningIn = isSigningInGoogle,
-                                    errorMessage = googleAuthError,
-                                    onSignInClick = { triggerGoogleSignIn() }
-                                )
-                            } else {
-                                key(currentUser.uid) {
-                                    OnlineAccountBanner(
-                                        user = currentUser,
-                                        onSignOutClick = {
-                                            lobbyCoroutineScope.launch {
-                                                signOutGoogleAccount(context) {
-                                                    if (LocalRoomSyncEngine.isOnlineCloudRoom()) {
-                                                        LocalRoomSyncEngine.leaveRoomAndAwaitOnlineTeardown()
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    )
-                                }
-                            }
+                        onEditHostProfile = { updated ->
+                            hostProfile = updated
+                            LocalRoomSyncEngine.updateOwnProfile(
+                                displayName = updated.displayName,
+                                avatarEmoji = updated.avatarId,
+                                gender = updated.gender,
+                                physicalPreference = updated.interactionPreference,
+                                digitalPreferences = updated.digitalPreferences
+                            )
+                        },
+                        isCountdownActive = isCountdownActive,
+                        onCancelCountdown = {
+                            LocalRoomSyncEngine.cancelCountdown()
+                            isCountdownActive = false
                         }
                     )
-
-                    LobbyParticipantsSection(
-                        participationFormat = participationFormat,
-                        localParticipants = localParticipants,
-                        newParticipantName = newParticipantInput,
-                        onNewParticipantNameChange = { newParticipantInput = it },
-                        onQuickAddParticipant = {
-                            val trimmed = newParticipantInput.trim()
-                            if (trimmed.isNotBlank()) {
-                                localParticipants.add(
-                                    LobbyDomainRules.createLocalParticipant(
-                                        displayName = trimmed,
-                                        avatarId = LobbyDomainRules.AVATAR_OPTIONS[localParticipants.size % LobbyDomainRules.AVATAR_OPTIONS.size]
-                                    )
-                                )
-                                newParticipantInput = ""
+                } else {
+                    GuestWaitingLobbyView(
+                        roomSession = room,
+                        myDeviceId = myDeviceId,
+                        onToggleReady = {
+                            val ok = LocalRoomSyncEngine.toggleReadyState(myDeviceId)
+                            if (!ok) {
+                                Toast.makeText(
+                                    context,
+                                    "Complete seu perfil e preferência de interação antes de confirmar.",
+                                    Toast.LENGTH_SHORT
+                                ).show()
                             }
                         },
-                        onEditLocalParticipant = { profile -> editingLocalParticipant = profile },
-                        onRemoveLocalParticipant = { participantId ->
-                            localParticipants.removeAll { it.participantId == participantId }
+                        onUpdateOwnProfile = { updated ->
+                            LocalRoomSyncEngine.updateOwnProfile(
+                                displayName = updated.displayName,
+                                avatarEmoji = updated.avatarId,
+                                gender = updated.gender,
+                                physicalPreference = updated.interactionPreference,
+                                digitalPreferences = updated.digitalPreferences
+                            )
                         },
-                        hostProfile = hostProfile,
-                        onHostProfileChange = { updated -> hostProfile = updated },
-                        isTvDisplayEnabled = isTvDisplayEnabled,
-                        onTvDisplayToggle = { isTvDisplayEnabled = it }
-                    )
-
-                    LobbyContentAndRulesSection(
-                        canonicalGameId = canonicalGameId,
-                        packOptions = packOptions,
-                        selectedPack = selectedPack,
-                        isPremium = isPremium,
-                        onSelectPack = { pack ->
-                            if (pack.isPremium && !isPremium) {
-                                paywallReason = "O pacote ${pack.displayName} faz parte do plano Premium!"
-                                showPaywallDialog = true
-                            } else {
-                                selectedPack = pack
-                            }
-                        },
-                        selectedIntensity = selectedIntensity,
-                        onSelectIntensity = { level ->
-                            if (level >= 4 && !isPremium) {
-                                paywallReason = "Níveis 4 e 5 estão disponíveis no plano Premium!"
-                                showPaywallDialog = true
-                            } else {
-                                selectedIntensity = level
-                            }
-                        },
-                        selectedAtmosphere = selectedAtmosphere,
-                        onSelectAtmosphere = { selectedAtmosphere = it },
-                        penaltiesEnabled = penaltiesEnabled,
-                        onPenaltiesChange = { penaltiesEnabled = it },
-                        allowSkip = allowSkip,
-                        onAllowSkipChange = { allowSkip = it },
-                        timerEnabled = timerEnabled,
-                        onTimerEnabledChange = { timerEnabled = it },
-                        timerSeconds = timerSeconds,
-                        onTimerSecondsChange = { timerSeconds = it },
-                        groupVoting = groupVoting,
-                        onGroupVotingChange = { groupVoting = it },
-                        randomOrder = randomOrder,
-                        onRandomOrderChange = { randomOrder = it }
-                    )
-
-                    val canProceed = when {
-                        participationFormat == ParticipationFormat.INDIVIDUAL_DEVICES && isOnlineFirebaseMode ->
-                            firebaseUser != null && LobbyDomainRules.canCreateLanRoom(hostProfile) && !isCreatingOnlineRoom
-                        participationFormat == ParticipationFormat.INDIVIDUAL_DEVICES ->
-                            LobbyDomainRules.canCreateLanRoom(hostProfile)
-                        else ->
-                            LobbyDomainRules.canStartSharedDeviceMatch(localParticipants)
-                    }
-
-                    val blockingHint = when {
-                        canProceed -> null
-                        participationFormat == ParticipationFormat.INDIVIDUAL_DEVICES && isOnlineFirebaseMode && firebaseUser == null ->
-                            "Entre com sua conta Google acima para criar uma sala online."
-                        participationFormat == ParticipationFormat.INDIVIDUAL_DEVICES && hostProfile.displayName.isBlank() ->
-                            "Informe seu nome de Anfitrião para criar a sala."
-                        participationFormat == ParticipationFormat.INDIVIDUAL_DEVICES ->
-                            "Escolha sua preferência de interação física para criar a sala."
-                        else ->
-                            "Adicione pelo menos 2 participantes para iniciar a partida."
-                    }
-
-                    LobbySummaryAndActionSection(
-                        canonicalGameId = canonicalGameId,
-                        selectedModeId = selectedModeIdState,
-                        selectedPack = selectedPack,
-                        selectedIntensity = selectedIntensity,
-                        selectedAtmosphere = selectedAtmosphere,
-                        participationFormat = participationFormat,
-                        localParticipantsCount = localParticipants.size,
-                        canProceed = canProceed,
-                        blockingHint = blockingHint,
-                        isOnlineMode = isOnlineFirebaseMode,
-                        isCreatingOnlineRoom = isCreatingOnlineRoom,
-                        onPrimaryAction = {
-                            if (participationFormat == ParticipationFormat.INDIVIDUAL_DEVICES) {
-                                if (isOnlineFirebaseMode) {
-                                    if (firebaseUser != null && LobbyDomainRules.canCreateLanRoom(hostProfile) && !isCreatingOnlineRoom) {
-                                        isCreatingOnlineRoom = true
-                                        hasDispatchedLanStart = false
-                                        lobbyCoroutineScope.launch {
-                                            val result = LocalRoomSyncEngine.createOnlineRoom(
-                                                context = context,
-                                                hostName = hostProfile.displayName,
-                                                isTvMode = isTvDisplayEnabled,
-                                                hostGender = hostProfile.gender,
-                                                hostPhysicalPreference = hostProfile.interactionPreference,
-                                                hostPlayerLevel = hostProfile.playerLevel,
-                                                hostAvatar = hostProfile.avatarId
-                                            )
-                                            isCreatingOnlineRoom = false
-                                            if (result.isSuccess) {
-                                                LocalRoomSyncEngine.updateLobbyConfig(
-                                                    packName = selectedPack.displayName,
-                                                    intensity = selectedIntensity,
-                                                    atmosphere = selectedAtmosphere,
-                                                    rules = currentRulesMap(),
-                                                    timerSeconds = if (timerEnabled) timerSeconds else 0
-                                                )
-                                            } else {
-                                                val err = result.exceptionOrNull()?.message
-                                                    ?: "Não foi possível criar a sala online."
-                                                Toast.makeText(context, err, Toast.LENGTH_LONG).show()
-                                            }
-                                        }
-                                    }
-                                } else if (LobbyDomainRules.canCreateLanRoom(hostProfile)) {
-                                    hasDispatchedLanStart = false
-                                    LocalRoomSyncEngine.createRoom(
-                                        hostName = hostProfile.displayName,
-                                        isTvMode = isTvDisplayEnabled,
-                                        hostGender = hostProfile.gender,
-                                        hostPhysicalPreference = hostProfile.interactionPreference,
-                                        hostPlayerLevel = hostProfile.playerLevel,
-                                        enableCloudRelay = false,
-                                        hostAvatar = hostProfile.avatarId
-                                    )
-                                    LocalRoomSyncEngine.updateLobbyConfig(
-                                        packName = selectedPack.displayName,
-                                        intensity = selectedIntensity,
-                                        atmosphere = selectedAtmosphere,
-                                        rules = currentRulesMap(),
-                                        timerSeconds = if (timerEnabled) timerSeconds else 0
-                                    )
-                                }
-                            } else {
-                                if (LobbyDomainRules.canStartSharedDeviceMatch(localParticipants)) {
-                                    dispatchMatchStart(useConnectedRoomDevices = false)
-                                }
-                            }
+                        onLeaveRoom = {
+                            LocalRoomSyncEngine.leaveRoom()
                         }
                     )
                 }
-
                 Spacer(modifier = Modifier.height(16.dp))
             }
-        }
+            }
+        } else {
+            // GUIDED 3-STEP CONFIGURATION WIZARD (LobbyStage.CONFIGURE)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                AnimatedContent(
+                    targetState = currentWizardStep,
+                    transitionSpec = {
+                        val movingForward = targetState.ordinal >= initialState.ordinal
+                        val enterOffset: (Int) -> Int = { fullWidth ->
+                            if (movingForward) fullWidth / 4 else -fullWidth / 4
+                        }
+                        val exitOffset: (Int) -> Int = { fullWidth ->
+                            if (movingForward) -fullWidth / 4 else fullWidth / 4
+                        }
+                        (slideInHorizontally(tween(240), enterOffset) + fadeIn(tween(200)))
+                            .togetherWith(slideOutHorizontally(tween(200), exitOffset) + fadeOut(tween(150)))
+                    },
+                    label = "lobbyWizardStepTransition",
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .widthIn(max = 600.dp)
+                ) { step ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 14.dp)
+                            .testTag("lobby_wizard_step_content_${step.ordinal}"),
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        when (step) {
+                            LobbyWizardStep.FORMAT -> {
+                                LobbyExperienceAndFormatSection(
+                                    canonicalGameId = canonicalGameId,
+                                    selectedModeId = selectedModeIdState,
+                                    isPremium = isPremium,
+                                    onSelectMode = { modeId ->
+                                        if (modeId == TruthOrDareModeId.HOT && !isPremium) {
+                                            paywallReason = "O modo 🔥 Hot é exclusivo para assinantes Premium!"
+                                            showPaywallDialog = true
+                                        } else {
+                                            selectedModeIdState = modeId
+                                            val suggestedPackId = GameIdentityContract.defaultPackIdFor(canonicalGameId, modeId)
+                                            val suggestedPack = LobbyDomainRules.resolvePackOption(packOptions, suggestedPackId)
+                                            if (!suggestedPack.isPremium || isPremium) {
+                                                selectedPack = suggestedPack
+                                            }
+                                            selectedAtmosphere = LobbyDomainRules.defaultAtmosphereFor(canonicalGameId, modeId)
+                                            val suggestedIntensity = LobbyDomainRules.defaultIntensityFor(canonicalGameId, modeId)
+                                            selectedIntensity = if (!isPremium && suggestedIntensity >= 4) 3 else suggestedIntensity
+                                        }
+                                    },
+                                    participationFormat = participationFormat,
+                                    onSelectParticipationFormat = { nextFormat ->
+                                        participationFormat = if (supportsLan) nextFormat else ParticipationFormat.SHARED_DEVICE
+                                        if (nextFormat != ParticipationFormat.INDIVIDUAL_DEVICES) {
+                                            isOnlineFirebaseMode = false
+                                        }
+                                    },
+                                    onOpenJoinModal = { showJoinRoomModal = true },
+                                    isOnlineModeSelected = isOnlineFirebaseMode,
+                                    onSelectOnlineMode = { enabled ->
+                                        isOnlineFirebaseMode = supportsLan && enabled
+                                        googleAuthError = null
+                                    },
+                                    onlineAuthContent = {
+                                        val currentUser = firebaseUser
+                                        if (currentUser == null) {
+                                            OnlineGoogleSignInCard(
+                                                isSigningIn = isSigningInGoogle,
+                                                errorMessage = googleAuthError,
+                                                onSignInClick = { triggerGoogleSignIn() }
+                                            )
+                                        } else {
+                                            key(currentUser.uid) {
+                                                OnlineAccountBanner(
+                                                    user = currentUser,
+                                                    onSignOutClick = {
+                                                        lobbyCoroutineScope.launch {
+                                                            signOutGoogleAccount(context) {
+                                                                if (LocalRoomSyncEngine.isOnlineCloudRoom()) {
+                                                                    LocalRoomSyncEngine.leaveRoomAndAwaitOnlineTeardown()
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+                                )
+                            }
+
+                            LobbyWizardStep.PLAYERS -> {
+                                LobbyParticipantsSection(
+                                    participationFormat = participationFormat,
+                                    localParticipants = localParticipants,
+                                    newParticipantName = newParticipantInput,
+                                    onNewParticipantNameChange = { newParticipantInput = it },
+                                    onQuickAddParticipant = {
+                                        val trimmed = newParticipantInput.trim()
+                                        if (trimmed.isNotBlank()) {
+                                            localParticipants.add(
+                                                LobbyDomainRules.createLocalParticipant(
+                                                    displayName = trimmed,
+                                                    avatarId = LobbyDomainRules.AVATAR_OPTIONS[localParticipants.size % LobbyDomainRules.AVATAR_OPTIONS.size]
+                                                )
+                                            )
+                                            newParticipantInput = ""
+                                        }
+                                    },
+                                    onEditLocalParticipant = { profile -> editingLocalParticipant = profile },
+                                    onRemoveLocalParticipant = { participantId ->
+                                        localParticipants.removeAll { it.participantId == participantId }
+                                    },
+                                    hostProfile = hostProfile,
+                                    onHostProfileChange = { updated -> hostProfile = updated },
+                                    isTvDisplayEnabled = isTvDisplayEnabled,
+                                    onTvDisplayToggle = { isTvDisplayEnabled = it }
+                                )
+                            }
+
+                            LobbyWizardStep.CLIMATE -> {
+                                LobbyContentAndRulesSection(
+                                    canonicalGameId = canonicalGameId,
+                                    packOptions = packOptions,
+                                    selectedPack = selectedPack,
+                                    isPremium = isPremium,
+                                    onSelectPack = { pack ->
+                                        if (pack.isPremium && !isPremium) {
+                                            paywallReason = "O pacote ${pack.displayName} faz parte do plano Premium!"
+                                            showPaywallDialog = true
+                                        } else {
+                                            selectedPack = pack
+                                        }
+                                    },
+                                    selectedIntensity = selectedIntensity,
+                                    onSelectIntensity = { level ->
+                                        if (level >= 4 && !isPremium) {
+                                            paywallReason = "Níveis 4 e 5 estão disponíveis no plano Premium!"
+                                            showPaywallDialog = true
+                                        } else {
+                                            selectedIntensity = level
+                                        }
+                                    },
+                                    selectedAtmosphere = selectedAtmosphere,
+                                    onSelectAtmosphere = { selectedAtmosphere = it },
+                                    penaltiesEnabled = penaltiesEnabled,
+                                    onPenaltiesChange = { penaltiesEnabled = it },
+                                    allowSkip = allowSkip,
+                                    onAllowSkipChange = { allowSkip = it },
+                                    timerEnabled = timerEnabled,
+                                    onTimerEnabledChange = { timerEnabled = it },
+                                    timerSeconds = timerSeconds,
+                                    onTimerSecondsChange = { timerSeconds = it },
+                                    groupVoting = groupVoting,
+                                    onGroupVotingChange = { groupVoting = it },
+                                    randomOrder = randomOrder,
+                                    onRandomOrderChange = { randomOrder = it },
+                                    isAdvancedRulesExpanded = isAdvancedRulesExpanded,
+                                    onToggleAdvancedRules = { isAdvancedRulesExpanded = !isAdvancedRulesExpanded }
+                                )
+
+                                LobbyCompactSummaryStrip(
+                                    canonicalGameId = canonicalGameId,
+                                    selectedModeId = selectedModeIdState,
+                                    selectedPack = selectedPack,
+                                    selectedIntensity = selectedIntensity,
+                                    selectedAtmosphere = selectedAtmosphere,
+                                    participationFormat = participationFormat,
+                                    localParticipantsCount = localParticipants.size,
+                                    isOnlineMode = isOnlineFirebaseMode
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(12.dp))
+                    }
+                }
+            }
         }
     }
 

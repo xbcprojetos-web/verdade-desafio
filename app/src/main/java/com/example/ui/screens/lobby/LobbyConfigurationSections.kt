@@ -1,5 +1,12 @@
 package com.example.ui.screens.lobby
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -8,18 +15,23 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.domain.CanonicalGameId
 import com.example.domain.GameIdentityContract
 import com.example.domain.ParticipationFormat
@@ -40,6 +52,9 @@ fun LobbyTopHeader(
     selectedModeId: String?,
     stage: LobbyStage,
     onBack: () -> Unit,
+    currentStep: LobbyWizardStep = LobbyWizardStep.FORMAT,
+    maxUnlockedStep: LobbyWizardStep = LobbyWizardStep.FORMAT,
+    onSelectStep: (LobbyWizardStep) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val gameTitle = GameIdentityContract.displayNameForGame(canonicalGameId)
@@ -47,6 +62,11 @@ fun LobbyTopHeader(
         GameIdentityContract.displayBadgeForMode(selectedModeId)
     } else {
         null
+    }
+    val stepTitle = when (currentStep) {
+        LobbyWizardStep.FORMAT -> stringResource(R.string.lobby_step_title_format)
+        LobbyWizardStep.PLAYERS -> stringResource(R.string.lobby_step_title_players)
+        LobbyWizardStep.CLIMATE -> stringResource(R.string.lobby_step_title_climate)
     }
 
     Surface(
@@ -71,19 +91,20 @@ fun LobbyTopHeader(
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Voltar",
+                        contentDescription = stringResource(R.string.lobby_wizard_back),
                         tint = VDColorPalette.IceWhite
                     )
                 }
 
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (stage == LobbyStage.WAITING_ROOM) "Sala de Espera" else "Preparar Partida",
+                        text = if (stage == LobbyStage.WAITING_ROOM) "Sala de Espera" else stepTitle,
                         color = VDColorPalette.IceWhite,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.ExtraBold,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("lobby_header_title")
                     )
                     Text(
                         text = if (modeLabel != null) "$gameTitle · $modeLabel" else gameTitle,
@@ -112,41 +133,121 @@ fun LobbyTopHeader(
             }
 
             if (stage == LobbyStage.CONFIGURE) {
-                LobbyStepIndicatorRow()
+                LobbyStepIndicatorRow(
+                    currentStep = currentStep,
+                    maxUnlockedStep = maxUnlockedStep,
+                    onSelectStep = onSelectStep
+                )
             }
         }
     }
 }
 
 @Composable
-private fun LobbyStepIndicatorRow() {
-    val steps = listOf("1. Experiência", "2. Jogadores", "3. Regras", "4. Iniciar")
-    Row(
+private fun LobbyStepIndicatorRow(
+    currentStep: LobbyWizardStep,
+    maxUnlockedStep: LobbyWizardStep,
+    onSelectStep: (LobbyWizardStep) -> Unit
+) {
+    val steps = listOf(
+        LobbyWizardStep.FORMAT to stringResource(R.string.lobby_step_label_format),
+        LobbyWizardStep.PLAYERS to stringResource(R.string.lobby_step_label_players),
+        LobbyWizardStep.CLIMATE to stringResource(R.string.lobby_step_label_climate)
+    )
+    val animatedProgress by animateFloatAsState(
+        targetValue = (currentStep.index + 1) / steps.size.toFloat(),
+        animationSpec = tween(durationMillis = 240),
+        label = "lobbyWizardProgress"
+    )
+
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+            .padding(horizontal = 4.dp)
+            .testTag("lobby_stepper_row"),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        steps.forEachIndexed { idx, label ->
-            Surface(
-                modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(8.dp),
-                color = if (idx == 0) {
-                    VDColorPalette.VibrantRed.copy(alpha = 0.2f)
-                } else {
-                    VDColorPalette.DarkSlateLight.copy(alpha = 0.7f)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            steps.forEach { (step, label) ->
+                val isCurrent = step == currentStep
+                val isCompleted = step.index < currentStep.index
+                val isReachable = step.index <= maxUnlockedStep.index || step.index <= currentStep.index
+
+                Surface(
+                    onClick = { if (isReachable) onSelectStep(step) },
+                    enabled = isReachable,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("lobby_step_tab_${step.index}"),
+                    shape = RoundedCornerShape(12.dp),
+                    color = when {
+                        isCurrent -> VDColorPalette.VibrantRed.copy(alpha = 0.24f)
+                        isCompleted -> VDColorPalette.SuccessGreen.copy(alpha = 0.14f)
+                        isReachable -> VDColorPalette.DarkSlateLight.copy(alpha = 0.85f)
+                        else -> VDColorPalette.DarkSlate.copy(alpha = 0.65f)
+                    },
+                    border = BorderStroke(
+                        width = if (isCurrent) 1.5.dp else 1.dp,
+                        color = when {
+                            isCurrent -> VDColorPalette.VibrantRedGlow
+                            isCompleted -> VDColorPalette.SuccessGreen.copy(alpha = 0.55f)
+                            isReachable -> Color.White.copy(alpha = 0.12f)
+                            else -> Color.White.copy(alpha = 0.05f)
+                        }
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        if (isCompleted) {
+                            Icon(
+                                imageVector = Icons.Default.Check,
+                                contentDescription = null,
+                                tint = VDColorPalette.SuccessGreen,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                        }
+                        Text(
+                            text = label,
+                            color = when {
+                                isCurrent -> VDColorPalette.IceWhite
+                                isCompleted -> VDColorPalette.IceWhiteSecondary
+                                isReachable -> VDColorPalette.SoftTextSlate
+                                else -> VDColorPalette.SoftTextSlate.copy(alpha = 0.55f)
+                            },
+                            fontSize = 11.sp,
+                            fontWeight = if (isCurrent) FontWeight.ExtraBold else FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
-            ) {
-                Text(
-                    text = label,
-                    color = if (idx == 0) VDColorPalette.IceWhite else VDColorPalette.SoftTextSlate,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp)
-                )
             }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(3.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(VDColorPalette.DarkSlateLight.copy(alpha = 0.7f))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(animatedProgress)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(VDColorPalette.VibrantRed)
+            )
         }
     }
 }
@@ -470,9 +571,25 @@ fun LobbyContentAndRulesSection(
     onGroupVotingChange: (Boolean) -> Unit,
     randomOrder: Boolean,
     onRandomOrderChange: (Boolean) -> Unit,
+    isAdvancedRulesExpanded: Boolean = false,
+    onToggleAdvancedRules: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val capabilities = GameIdentityContract.capabilitiesFor(canonicalGameId)
+    val advancedSummary = LobbyDomainRules.buildAdvancedRulesSummary(
+        canonicalGameId = canonicalGameId,
+        penaltiesEnabled = penaltiesEnabled,
+        allowSkip = allowSkip,
+        timerEnabled = timerEnabled,
+        timerSeconds = timerSeconds,
+        groupVoting = groupVoting,
+        randomOrder = randomOrder
+    )
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (isAdvancedRulesExpanded) 180f else 0f,
+        animationSpec = tween(durationMillis = 200),
+        label = "advancedRulesChevron"
+    )
 
     Surface(
         modifier = modifier
@@ -490,13 +607,13 @@ fun LobbyContentAndRulesSection(
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = "3. Conteúdo e Regras",
+                    text = "3. Pacote, Clima e Intensidade",
                     color = VDColorPalette.IceWhite,
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "Escolha o baralho, o nível de intensidade e as regras válidas para este jogo.",
+                    text = "Tudo já vem com ótimos padrões — ajuste o clima ou abra os ajustes avançados se quiser personalizar.",
                     color = VDColorPalette.SoftTextSlate,
                     fontSize = 12.sp
                 )
@@ -650,150 +767,230 @@ fun LobbyContentAndRulesSection(
                 }
             }
 
-            // Timer card (only rendered when game supports timer — preserves lobby_timer_card testTag!)
-            if (capabilities.supportsTimer) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = VDColorPalette.CarbonBlackSecondary,
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.06f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("lobby_timer_card")
-                ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+            // Collapsible "Ajustes avançados" accordion (collapsed by default with live summary of defaults)
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = VDColorPalette.CarbonBlackSecondary,
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (isAdvancedRulesExpanded) {
+                        VDColorPalette.NeonPurple.copy(alpha = 0.45f)
+                    } else {
+                        Color.White.copy(alpha = 0.08f)
+                    }
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Surface(
+                        onClick = onToggleAdvancedRules,
+                        color = Color.Transparent,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 54.dp)
+                            .testTag("lobby_advanced_rules_toggle")
                     ) {
-                        Text(
-                            text = "⏱️ Tempo de Resposta",
-                            color = VDColorPalette.IceWhite,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            LobbyDomainRules.TIMER_PRESETS.forEach { seconds ->
-                                val selected = timerEnabled && timerSeconds == seconds
+                            Icon(
+                                imageVector = Icons.Default.Tune,
+                                contentDescription = null,
+                                tint = VDColorPalette.NeonPurpleGlow,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.lobby_advanced_rules_title),
+                                    color = VDColorPalette.IceWhite,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = advancedSummary,
+                                    color = VDColorPalette.SoftTextSlate,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.testTag("lobby_advanced_rules_summary")
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Default.ExpandMore,
+                                contentDescription = if (isAdvancedRulesExpanded) {
+                                    stringResource(R.string.lobby_advanced_rules_collapse_desc)
+                                } else {
+                                    stringResource(R.string.lobby_advanced_rules_expand_desc)
+                                },
+                                tint = VDColorPalette.SoftTextSlate,
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .rotate(chevronRotation)
+                            )
+                        }
+                    }
+
+                    AnimatedVisibility(
+                        visible = isAdvancedRulesExpanded,
+                        enter = expandVertically(animationSpec = tween(220)) + fadeIn(tween(180)),
+                        exit = shrinkVertically(animationSpec = tween(200)) + fadeOut(tween(150))
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 12.dp, end = 12.dp, bottom = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+
+                            // Timer card (only rendered when game supports timer — preserves lobby_timer_card testTag!)
+                            if (capabilities.supportsTimer) {
                                 Surface(
-                                    onClick = {
-                                        onTimerEnabledChange(true)
-                                        onTimerSecondsChange(seconds)
-                                    },
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = if (selected) {
-                                        VDColorPalette.NeonPurple
-                                    } else {
-                                        VDColorPalette.DarkSlateLight
-                                    },
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = VDColorPalette.DarkSlate,
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.06f)),
                                     modifier = Modifier
-                                        .weight(1f)
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("lobby_timer_preset_$seconds")
+                                        .fillMaxWidth()
+                                        .testTag("lobby_timer_card")
                                 ) {
-                                    Box(
-                                        modifier = Modifier.padding(vertical = 12.dp),
-                                        contentAlignment = Alignment.Center
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         Text(
-                                            text = "${seconds}s",
+                                            text = "⏱️ Tempo de Resposta",
                                             color = VDColorPalette.IceWhite,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Bold
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            LobbyDomainRules.TIMER_PRESETS.forEach { seconds ->
+                                                val selected = timerEnabled && timerSeconds == seconds
+                                                Surface(
+                                                    onClick = {
+                                                        onTimerEnabledChange(true)
+                                                        onTimerSecondsChange(seconds)
+                                                    },
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    color = if (selected) {
+                                                        VDColorPalette.NeonPurple
+                                                    } else {
+                                                        VDColorPalette.DarkSlateLight
+                                                    },
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .minimumInteractiveComponentSize()
+                                                        .testTag("lobby_timer_preset_$seconds")
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier.padding(vertical = 12.dp),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Text(
+                                                            text = "${seconds}s",
+                                                            color = VDColorPalette.IceWhite,
+                                                            fontSize = 12.sp,
+                                                            fontWeight = FontWeight.Bold
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Capability-filtered Rules (preserves ALL exact testTags from Sprint 2.2.3!)
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (capabilities.supportsPenalties) {
+                                    LobbyRuleToggleRow(
+                                        title = "Punir recusas",
+                                        subtitle = "Aplica penalidade quando alguém recusa a ação.",
+                                        checked = penaltiesEnabled,
+                                        onCheckedChange = onPenaltiesChange,
+                                        testTag = "lobby_rule_penalties"
+                                    )
+                                }
+
+                                if (capabilities.supportsAllowSkip) {
+                                    LobbyRuleToggleRow(
+                                        title = "Permitir pular",
+                                        subtitle = "Permite passar a vez quando o jogador preferir.",
+                                        checked = allowSkip,
+                                        onCheckedChange = onAllowSkipChange,
+                                        testTag = "lobby_rule_allow_skip"
+                                    )
+                                }
+
+                                if (capabilities.supportsTimer) {
+                                    LobbyRuleToggleRow(
+                                        title = "Cronômetro de resposta",
+                                        subtitle = if (timerEnabled) "Ativo com ${timerSeconds}s por rodada." else "Desativado (tempo livre).",
+                                        checked = timerEnabled,
+                                        onCheckedChange = onTimerEnabledChange,
+                                        testTag = "lobby_rule_timer"
+                                    )
+                                }
+
+                                if (capabilities.supportsGroupVoting) {
+                                    LobbyRuleToggleRow(
+                                        title = "Votação do grupo",
+                                        subtitle = "Habilita enquetes rápidas durante a partida.",
+                                        checked = groupVoting,
+                                        onCheckedChange = onGroupVotingChange,
+                                        testTag = "lobby_rule_group_voting"
+                                    )
+                                }
+
+                                if (capabilities.supportsRandomOrder) {
+                                    LobbyRuleToggleRow(
+                                        title = "Ordem aleatória",
+                                        subtitle = "Sorteia a sequência dos participantes ao iniciar.",
+                                        checked = randomOrder,
+                                        onCheckedChange = onRandomOrderChange,
+                                        testTag = "lobby_rule_random_order"
+                                    )
+                                }
+
+                                // Continuous match indicator (preserves lobby_continuous_match_indicator, zero "Rodadas Infinitas")
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = VDColorPalette.DarkSlate,
+                                    border = BorderStroke(1.dp, VDColorPalette.NeonPurple.copy(alpha = 0.25f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("lobby_continuous_match_indicator")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.AllInclusive,
+                                            contentDescription = null,
+                                            tint = VDColorPalette.NeonPurpleGlow,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Text(
+                                            text = "Partida contínua — encerre quando o grupo quiser.",
+                                            color = VDColorPalette.IceWhiteSecondary,
+                                            fontSize = 12.sp
                                         )
                                     }
                                 }
                             }
                         }
-                    }
-                }
-            }
-
-            // Capability-filtered Rules (preserves ALL exact testTags from Sprint 2.2.3!)
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = "Regras da Partida",
-                    color = VDColorPalette.IceWhiteSecondary,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-
-                if (capabilities.supportsPenalties) {
-                    LobbyRuleToggleRow(
-                        title = "Punir recusas",
-                        subtitle = "Aplica penalidade quando alguém recusa a ação.",
-                        checked = penaltiesEnabled,
-                        onCheckedChange = onPenaltiesChange,
-                        testTag = "lobby_rule_penalties"
-                    )
-                }
-
-                if (capabilities.supportsAllowSkip) {
-                    LobbyRuleToggleRow(
-                        title = "Permitir pular",
-                        subtitle = "Permite passar a vez quando o jogador preferir.",
-                        checked = allowSkip,
-                        onCheckedChange = onAllowSkipChange,
-                        testTag = "lobby_rule_allow_skip"
-                    )
-                }
-
-                if (capabilities.supportsTimer) {
-                    LobbyRuleToggleRow(
-                        title = "Cronômetro de resposta",
-                        subtitle = if (timerEnabled) "Ativo com ${timerSeconds}s por rodada." else "Desativado (tempo livre).",
-                        checked = timerEnabled,
-                        onCheckedChange = onTimerEnabledChange,
-                        testTag = "lobby_rule_timer"
-                    )
-                }
-
-                if (capabilities.supportsGroupVoting) {
-                    LobbyRuleToggleRow(
-                        title = "Votação do grupo",
-                        subtitle = "Habilita enquetes rápidas durante a partida.",
-                        checked = groupVoting,
-                        onCheckedChange = onGroupVotingChange,
-                        testTag = "lobby_rule_group_voting"
-                    )
-                }
-
-                if (capabilities.supportsRandomOrder) {
-                    LobbyRuleToggleRow(
-                        title = "Ordem aleatória",
-                        subtitle = "Sorteia a sequência dos participantes ao iniciar.",
-                        checked = randomOrder,
-                        onCheckedChange = onRandomOrderChange,
-                        testTag = "lobby_rule_random_order"
-                    )
-                }
-
-                // Continuous match indicator (preserves lobby_continuous_match_indicator, zero "Rodadas Infinitas")
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = VDColorPalette.CarbonBlackSecondary,
-                    border = BorderStroke(1.dp, VDColorPalette.NeonPurple.copy(alpha = 0.25f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("lobby_continuous_match_indicator")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.AllInclusive,
-                            contentDescription = null,
-                            tint = VDColorPalette.NeonPurpleGlow,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = "Partida contínua — encerre quando o grupo quiser.",
-                            color = VDColorPalette.IceWhiteSecondary,
-                            fontSize = 12.sp
-                        )
                     }
                 }
             }
@@ -968,6 +1165,241 @@ fun LobbySummaryAndActionSection(
                     fontSize = 15.sp,
                     fontWeight = FontWeight.ExtraBold
                 )
+            }
+        }
+    }
+}
+
+@Composable
+fun LobbyCompactSummaryStrip(
+    canonicalGameId: String,
+    selectedModeId: String?,
+    selectedPack: LobbyPackOption,
+    selectedIntensity: Int,
+    selectedAtmosphere: String,
+    participationFormat: ParticipationFormat,
+    localParticipantsCount: Int,
+    isOnlineMode: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val gameName = GameIdentityContract.displayNameForGame(canonicalGameId)
+    val modeName = GameIdentityContract.displayNameForMode(selectedModeId)
+    val isLanMode = participationFormat == ParticipationFormat.INDIVIDUAL_DEVICES
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("lobby_summary_section"),
+        shape = RoundedCornerShape(18.dp),
+        color = VDColorPalette.DarkSlate,
+        border = BorderStroke(1.dp, VDColorPalette.VibrantRed.copy(alpha = 0.30f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = stringResource(R.string.lobby_quick_summary_title),
+                color = VDColorPalette.IceWhiteSecondary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SummaryMiniChip(
+                    label = if (modeName != null) "$gameName · $modeName" else gameName,
+                    modifier = Modifier.weight(1f)
+                )
+                SummaryMiniChip(
+                    label = selectedPack.displayName,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SummaryMiniChip(
+                    label = "Nível $selectedIntensity · $selectedAtmosphere",
+                    modifier = Modifier.weight(1f)
+                )
+                SummaryMiniChip(
+                    label = when {
+                        isLanMode && isOnlineMode -> "🌐 Online (Internet)"
+                        isLanMode -> "📶 Wi-Fi Local"
+                        else -> "📱 $localParticipantsCount jogadores"
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun LobbyWizardStickyFooter(
+    currentStep: LobbyWizardStep,
+    canProceedCurrentStep: Boolean,
+    blockingHint: String?,
+    participationFormat: ParticipationFormat,
+    isOnlineMode: Boolean,
+    isCreatingOnlineRoom: Boolean,
+    onPreviousStep: () -> Unit,
+    onNextStep: () -> Unit,
+    onPrimaryStartAction: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isLanMode = participationFormat == ParticipationFormat.INDIVIDUAL_DEVICES
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("lobby_wizard_sticky_footer"),
+        color = VDColorPalette.CarbonBlack,
+        shadowElevation = 10.dp
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
+        ) {
+            HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+            Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 600.dp)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (!blockingHint.isNullOrBlank()) {
+                        Text(
+                            text = blockingHint,
+                            color = VDColorPalette.GoldYellowBright,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.testTag("lobby_blocking_hint")
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (currentStep != LobbyWizardStep.FORMAT) {
+                            OutlinedButton(
+                                onClick = onPreviousStep,
+                                shape = RoundedCornerShape(16.dp),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = VDColorPalette.IceWhite
+                                ),
+                                modifier = Modifier
+                                    .heightIn(min = 52.dp)
+                                    .testTag("lobby_wizard_back_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = stringResource(R.string.lobby_wizard_back),
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+
+                        if (currentStep != LobbyWizardStep.CLIMATE) {
+                            val nextLabel = when (currentStep) {
+                                LobbyWizardStep.FORMAT -> stringResource(R.string.lobby_wizard_continue_to_players)
+                                LobbyWizardStep.PLAYERS -> stringResource(R.string.lobby_wizard_continue_to_climate)
+                                LobbyWizardStep.CLIMATE -> ""
+                            }
+                            Button(
+                                onClick = onNextStep,
+                                enabled = canProceedCurrentStep,
+                                shape = RoundedCornerShape(16.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = VDColorPalette.VibrantRed,
+                                    contentColor = VDColorPalette.IceWhite,
+                                    disabledContainerColor = VDColorPalette.DarkSlateLight,
+                                    disabledContentColor = VDColorPalette.SoftTextSlate
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 52.dp)
+                                    .testTag("lobby_wizard_next_button")
+                            ) {
+                                Text(
+                                    text = nextLabel,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        } else {
+                            Button(
+                                onClick = onPrimaryStartAction,
+                                enabled = canProceedCurrentStep && !isCreatingOnlineRoom,
+                                shape = RoundedCornerShape(16.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (isLanMode && isOnlineMode) Color(0xFF0284C7) else VDColorPalette.VibrantRed,
+                                    contentColor = VDColorPalette.IceWhite,
+                                    disabledContainerColor = VDColorPalette.DarkSlateLight,
+                                    disabledContentColor = VDColorPalette.SoftTextSlate
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 52.dp)
+                                    .testTag(if (isLanMode) "btn_create_lan_room" else "btn_start_match_lobby")
+                            ) {
+                                Icon(
+                                    imageVector = when {
+                                        isLanMode && isOnlineMode -> Icons.Default.Public
+                                        isLanMode -> Icons.Default.WifiTethering
+                                        else -> Icons.Default.PlayArrow
+                                    },
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = when {
+                                        isLanMode && isOnlineMode && isCreatingOnlineRoom -> "Criando Sala..."
+                                        isLanMode && isOnlineMode -> "Criar Sala Online"
+                                        isLanMode -> "Criar Sala Local"
+                                        else -> "Iniciar Partida"
+                                    },
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }

@@ -42,31 +42,32 @@ fun GameplayTopBar(
     intensityLevel: Int,
     onPauseClicked: () -> Unit = {},
     onEndMatchClicked: () -> Unit = {},
+    onIntensityClicked: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(horizontal = 10.dp, vertical = 6.dp),
         color = Color.Transparent
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             // Main Top Bar Row
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
+                    .clip(RoundedCornerShape(18.dp))
                     .background(
                         Brush.horizontalGradient(
                             listOf(
-                                VDColorPalette.DarkSlate,
-                                VDColorPalette.CarbonBlack,
-                                VDColorPalette.DarkSlate
+                                VDColorPalette.DarkSlate.copy(alpha = 0.94f),
+                                VDColorPalette.CarbonBlack.copy(alpha = 0.96f),
+                                VDColorPalette.DarkSlate.copy(alpha = 0.94f)
                             )
                         )
                     )
-                    .border(1.dp, Color.White.copy(0.12f), RoundedCornerShape(16.dp))
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .border(1.dp, Color.White.copy(0.12f), RoundedCornerShape(18.dp))
+                    .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -88,85 +89,107 @@ fun GameplayTopBar(
                         style = VDTypography.BodyDescription,
                         color = Color.White,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
                 // Jogador da vez
                 Box(
                     modifier = Modifier
+                        .widthIn(max = 112.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(VDColorPalette.VibrantRed.copy(0.2f))
-                        .border(1.dp, VDColorPalette.VibrantRed, RoundedCornerShape(12.dp))
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                        .border(1.dp, VDColorPalette.VibrantRed.copy(0.8f), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Text(text = "👤", fontSize = 12.sp)
+                        Text(text = "👤", fontSize = 11.sp)
                         Text(
                             text = activePlayerName,
                             style = VDTypography.MicroText,
                             color = Color.White,
                             fontWeight = FontWeight.Black,
-                            fontSize = 12.sp,
+                            fontSize = 11.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
 
-                Spacer(modifier = Modifier.width(6.dp))
+                Spacer(modifier = Modifier.width(4.dp))
 
-                // Indicador de intensidade
-                Box(
-                    modifier = Modifier
+                // Indicador de intensidade (opcionalmente clicável para ajustar nível/clima)
+                val intensityModifier = if (onIntensityClicked != null) {
+                    Modifier
+                        .minimumInteractiveComponentSize()
                         .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFFFF9800).copy(0.2f))
-                        .border(1.dp, Color(0xFFFF9800), RoundedCornerShape(10.dp))
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                        .clickable(onClick = onIntensityClicked)
+                        .testTag("btn_gameplay_intensity")
+                } else {
+                    Modifier.clip(RoundedCornerShape(10.dp))
+                }
+                Box(
+                    modifier = intensityModifier
+                        .background(Color(0xFFFF9800).copy(0.18f))
+                        .border(1.dp, Color(0xFFFF9800).copy(0.85f), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 7.dp, vertical = 4.dp),
+                    contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = "⭐ Lvl $intensityLevel",
                         style = VDTypography.MicroText,
-                        color = Color(0xFFFF9800),
+                        color = Color(0xFFFFB74D),
                         fontWeight = FontWeight.Bold,
-                        fontSize = 11.sp
+                        fontSize = 11.sp,
+                        maxLines = 1
                     )
                 }
 
-                Spacer(modifier = Modifier.width(6.dp))
-
-                // Actions: Pause & End
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    // Botão Pausar
+                // Actions: Pause & End (48dp touch targets with 34dp visual pills)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(0.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     IconButton(
                         onClick = onPauseClicked,
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(VDColorPalette.DarkSlate)
-                            .testTag("btn_gameplay_pause")
+                        modifier = Modifier.testTag("btn_gameplay_pause")
                     ) {
-                        Text(text = "⏸", fontSize = 14.sp)
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(VDColorPalette.DarkSlate)
+                                .border(1.dp, Color.White.copy(0.14f), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(text = "⏸", fontSize = 13.sp)
+                        }
                     }
 
-                    // Botão Encerrar Partida
                     IconButton(
                         onClick = onEndMatchClicked,
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(VDColorPalette.VibrantRed.copy(0.2f))
-                            .testTag("btn_gameplay_end_match")
+                        modifier = Modifier.testTag("btn_gameplay_end_match")
                     ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ExitToApp,
-                            contentDescription = "Encerrar Partida",
-                            tint = VDColorPalette.VibrantRed,
-                            modifier = Modifier.size(18.dp)
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(VDColorPalette.VibrantRed.copy(0.22f))
+                                .border(1.dp, VDColorPalette.VibrantRed.copy(0.45f), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ExitToApp,
+                                contentDescription = "Encerrar Partida",
+                                tint = VDColorPalette.VibrantRed,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
             }

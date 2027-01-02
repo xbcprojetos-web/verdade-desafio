@@ -26,10 +26,12 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.domain.SessionContext
 import com.example.domain.SessionMode
 import com.example.domain.profile.PlayerProfileManager
@@ -77,6 +79,7 @@ fun GameHomeScreen(
 
     var hasActiveEvent by remember { mutableStateOf(true) }
     var showAmbientSoundDialog by remember { mutableStateOf(false) }
+    var comingSoonModeTitle by remember { mutableStateOf<String?>(null) }
 
     VerdadeDesafioTheme(atmosphere = GameThemeEngine.currentAtmosphere) {
         Box(
@@ -283,7 +286,7 @@ fun GameHomeScreen(
                             )
                             .border(1.5.dp, GoldAccent.copy(alpha = 0.7f), RoundedCornerShape(20.dp))
                             .clickable {
-                                paywallReason = "Desbloqueie o Modo Hot, Leilão do Desejo e rodadas ilimitadas para curtir a noite toda!"
+                                paywallReason = "Desbloqueie o Modo Hot, níveis 4 e 5 e rodadas ilimitadas para curtir a noite toda!"
                                 showPaywallDialog = true
                             }
                             .padding(18.dp)
@@ -448,7 +451,7 @@ fun GameHomeScreen(
                             title = "Eu Nunca",
                             description = "🎲 Modo clássico de revelações",
                             color = Color(0xFF9333EA),
-                            badge = null,
+                            badge = VDBadgeState.EM_BREVE,
                             gameId = com.example.domain.CanonicalGameId.NEVER_HAVE_I_EVER,
                             modeId = null
                         ),
@@ -456,7 +459,7 @@ fun GameHomeScreen(
                             title = "Leilão",
                             description = "💰 Aposte seus pontos em desejos",
                             color = Color(0xFFD97706),
-                            badge = VDBadgeState.PREMIUM,
+                            badge = VDBadgeState.EM_BREVE,
                             gameId = com.example.domain.CanonicalGameId.DESIRE_AUCTION,
                             modeId = null
                         )
@@ -473,19 +476,26 @@ fun GameHomeScreen(
                                         GameModeCard(
                                             mode = mode,
                                             onClick = {
-                                                val premiumGateKey = com.example.domain.GameIdentityContract.premiumGateKey(
-                                                    gameId = mode.gameId,
-                                                    modeId = mode.modeId
-                                                )
-                                                if (PremiumManager.isModeLocked(premiumGateKey)) {
-                                                    paywallReason = "O modo '${mode.title}' possui conteúdos picantes e exclusivos para membros VIP. Desbloqueie para jogar!"
-                                                    showPaywallDialog = true
+                                                val isComingSoon =
+                                                    mode.gameId == com.example.domain.CanonicalGameId.NEVER_HAVE_I_EVER ||
+                                                        mode.gameId == com.example.domain.CanonicalGameId.DESIRE_AUCTION
+                                                if (isComingSoon) {
+                                                    comingSoonModeTitle = mode.title
                                                 } else {
-                                                    vm.selectGameForLobby(
+                                                    val premiumGateKey = com.example.domain.GameIdentityContract.premiumGateKey(
                                                         gameId = mode.gameId,
                                                         modeId = mode.modeId
                                                     )
-                                                    onNavigateToTab("LOBBY")
+                                                    if (PremiumManager.isModeLocked(premiumGateKey)) {
+                                                        paywallReason = "O modo '${mode.title}' possui conteúdos picantes e exclusivos para membros VIP. Desbloqueie para jogar!"
+                                                        showPaywallDialog = true
+                                                    } else {
+                                                        vm.selectGameForLobby(
+                                                            gameId = mode.gameId,
+                                                            modeId = mode.modeId
+                                                        )
+                                                        onNavigateToTab("LOBBY")
+                                                    }
                                                 }
                                             }
                                         )
@@ -694,14 +704,10 @@ fun GameHomeScreen(
                         VDChip(
                             selected = false,
                             onClick = {
-                                vm.selectGameForLobby(
-                                    gameId = com.example.domain.CanonicalGameId.NEVER_HAVE_I_EVER,
-                                    modeId = null
-                                )
-                                onNavigateToTab("LOBBY")
+                                comingSoonModeTitle = "Eu Nunca"
                             },
                             label = "Eu Nunca",
-                            emoji = "🎲"
+                            emoji = "⏳"
                         )
                     }
                 }
@@ -821,6 +827,55 @@ fun GameHomeScreen(
                     onDismiss = { showAmbientSoundDialog = false }
                 )
             }
+
+            comingSoonModeTitle?.let { modeTitle ->
+                AlertDialog(
+                    onDismissRequest = { comingSoonModeTitle = null },
+                    modifier = Modifier.testTag("coming_soon_mode_dialog"),
+                    containerColor = VDColorPalette.DarkSlate,
+                    shape = RoundedCornerShape(22.dp),
+                    title = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(text = "⏳", fontSize = 24.sp)
+                            Text(
+                                text = stringResource(R.string.coming_soon_dialog_title_format, modeTitle),
+                                style = VDTypography.SubTitle,
+                                color = Color.White,
+                                fontWeight = FontWeight.Black,
+                                fontSize = 18.sp
+                            )
+                        }
+                    },
+                    text = {
+                        Text(
+                            text = stringResource(R.string.coming_soon_dialog_body),
+                            style = VDTypography.BodyDescription,
+                            color = VDColorPalette.SoftTextSlate,
+                            fontSize = 14.sp,
+                            lineHeight = 20.sp
+                        )
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = { comingSoonModeTitle = null },
+                            colors = ButtonDefaults.buttonColors(containerColor = VDColorPalette.VibrantRed),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("coming_soon_dialog_confirm")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.coming_soon_dialog_cta),
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                )
+            }
         }
     }
 }
@@ -842,6 +897,7 @@ private fun GameModeCard(
     mode: GameModeItem,
     onClick: () -> Unit
 ) {
+    val isComingSoon = mode.badge == VDBadgeState.EM_BREVE
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -850,12 +906,16 @@ private fun GameModeCard(
             .background(
                 Brush.verticalGradient(
                     listOf(
-                        mode.color.copy(alpha = 0.35f),
+                        mode.color.copy(alpha = if (isComingSoon) 0.22f else 0.35f),
                         VDColorPalette.DarkSlate
                     )
                 )
             )
-            .border(1.dp, mode.color.copy(alpha = 0.5f), RoundedCornerShape(18.dp))
+            .border(
+                width = 1.dp,
+                color = mode.color.copy(alpha = if (isComingSoon) 0.32f else 0.5f),
+                shape = RoundedCornerShape(18.dp)
+            )
             .clickable(onClick = onClick)
             .testTag("home_mode_card_${mode.gameId}_${mode.modeId ?: "default"}")
             .padding(14.dp)

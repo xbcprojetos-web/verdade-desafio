@@ -68,6 +68,25 @@ class MatchConfigEnginesUiSprint223Test {
         com.example.ui.gameengine.ExperienceDirectorAI.resetDirector(1f)
     }
 
+    private fun advanceLobbyToClimateStep(
+        player1: String = "Ana",
+        player2: String = "Bruno",
+        expandAdvancedRules: Boolean = false
+    ) {
+        composeTestRule.onNodeWithTag("lobby_wizard_next_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("lobby_participant_input").performScrollTo().performTextInput(player1)
+        composeTestRule.onNodeWithTag("lobby_add_participant_button").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("lobby_participant_input").performScrollTo().performTextInput(player2)
+        composeTestRule.onNodeWithTag("lobby_add_participant_button").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("lobby_wizard_next_button").performClick()
+        composeTestRule.waitForIdle()
+        if (expandAdvancedRules) {
+            composeTestRule.onNodeWithTag("lobby_advanced_rules_toggle").performScrollTo().performClick()
+            composeTestRule.waitForIdle()
+        }
+    }
+
     @Test
     fun lobbyShowsAllSupportedControlsForTruthOrDareAndRemovesDecorativeInfiniteRoundsSwitch() {
         composeTestRule.setContent {
@@ -80,6 +99,8 @@ class MatchConfigEnginesUiSprint223Test {
                 onBack = {}
             )
         }
+
+        advanceLobbyToClimateStep(expandAdvancedRules = true)
 
         composeTestRule.onNodeWithTag("lobby_rule_penalties").assertExists()
         composeTestRule.onNodeWithTag("lobby_rule_allow_skip").assertExists()
@@ -103,6 +124,8 @@ class MatchConfigEnginesUiSprint223Test {
             )
         }
 
+        advanceLobbyToClimateStep(expandAdvancedRules = true)
+
         composeTestRule.onNodeWithTag("lobby_rule_penalties").assertExists()
         composeTestRule.onNodeWithTag("lobby_rule_allow_skip").assertExists()
         composeTestRule.onNodeWithTag("lobby_rule_random_order").assertExists()
@@ -124,6 +147,8 @@ class MatchConfigEnginesUiSprint223Test {
                 onBack = {}
             )
         }
+
+        advanceLobbyToClimateStep(expandAdvancedRules = true)
 
         composeTestRule.onNodeWithTag("lobby_rule_random_order").assertExists()
         composeTestRule.onNodeWithTag("lobby_continuous_match_indicator").assertExists()
@@ -151,11 +176,8 @@ class MatchConfigEnginesUiSprint223Test {
             )
         }
 
-        composeTestRule.onNodeWithTag("lobby_participant_input").performScrollTo().performTextInput("Ana")
-        composeTestRule.onNodeWithTag("lobby_add_participant_button").performScrollTo().performClick()
-        composeTestRule.onNodeWithTag("lobby_participant_input").performScrollTo().performTextInput("Bruno")
-        composeTestRule.onNodeWithTag("lobby_add_participant_button").performScrollTo().performClick()
-        composeTestRule.onNodeWithTag("btn_start_match_lobby").performScrollTo().performClick()
+        advanceLobbyToClimateStep(player1 = "Ana", player2 = "Bruno", expandAdvancedRules = false)
+        composeTestRule.onNodeWithTag("btn_start_match_lobby").performClick()
 
         composeTestRule.waitForIdle()
         assertNotNull(dispatched)
@@ -178,18 +200,15 @@ class MatchConfigEnginesUiSprint223Test {
             )
         }
 
-        // Adiciona 2 participantes no Lobby para satisfazer o mínimo da partida
-        composeTestRule.onNodeWithTag("lobby_participant_input").performScrollTo().performTextInput("Lucas")
-        composeTestRule.onNodeWithTag("lobby_add_participant_button").performScrollTo().performClick()
-        composeTestRule.onNodeWithTag("lobby_participant_input").performScrollTo().performTextInput("Marina")
-        composeTestRule.onNodeWithTag("lobby_add_participant_button").performScrollTo().performClick()
+        // Navega pelas 3 etapas, adiciona 2 participantes e expande os Ajustes Avançados
+        advanceLobbyToClimateStep(player1 = "Lucas", player2 = "Marina", expandAdvancedRules = true)
 
         composeTestRule.onNodeWithTag("lobby_rule_penalties").performScrollTo().performClick()
         composeTestRule.onNodeWithTag("lobby_rule_allow_skip").performScrollTo().performClick()
         composeTestRule.onNodeWithTag("lobby_rule_timer").performScrollTo().performClick()
         composeTestRule.onNodeWithTag("lobby_rule_group_voting").performScrollTo().performClick()
         composeTestRule.onNodeWithTag("lobby_rule_random_order").performScrollTo().performClick()
-        composeTestRule.onNodeWithTag("btn_start_match_lobby").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("btn_start_match_lobby").performClick()
 
         composeTestRule.waitForIdle()
         assertNotNull(dispatched)

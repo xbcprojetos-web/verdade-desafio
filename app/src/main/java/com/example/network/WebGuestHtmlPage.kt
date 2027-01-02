@@ -484,26 +484,34 @@ object WebGuestHtmlPage {
     font-size: 12px;
     font-weight: 800;
     will-change: transform, opacity;
-    animation: liveFloatUp 2.5s cubic-bezier(0.22, 0.61, 0.36, 1) forwards;
+    animation: liveFloatUp 4.5s linear forwards;
   }
   .float-reaction .fr-emoji { font-size: 22px; line-height: 1; }
   .float-reaction .fr-name { max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   @keyframes liveFloatUp {
     0% {
       opacity: 0;
-      transform: translate(0px, 16px) scale(0.5);
+      transform: translate(0px, 14px) scale(0.55);
     }
-    14% {
+    9% {
       opacity: 1;
-      transform: translate(var(--sway1, -10px), -38px) scale(1.12);
+      transform: translate(var(--sway1, -10px), -28px) scale(1.1);
     }
-    55% {
+    18% {
+      opacity: 1;
+      transform: translate(var(--sway1, -8px), -60px) scale(1.0);
+    }
+    50% {
+      opacity: 1;
+      transform: translate(var(--sway2, 14px), -175px) scale(0.98);
+    }
+    76% {
       opacity: 0.96;
-      transform: translate(var(--sway2, 14px), -175px) scale(1.0);
+      transform: translate(var(--sway3, -12px), -270px) scale(0.94);
     }
     100% {
       opacity: 0;
-      transform: translate(var(--sway3, -12px), -320px) scale(0.86);
+      transform: translate(var(--sway2, 10px), -360px) scale(0.86);
     }
   }
 
@@ -1304,7 +1312,7 @@ function renderLiveGameMode(s, me, snap, devices) {
     : (isMyTurn ? '✨ É a sua vez!' : (turnName ? ('🎯 É a vez de ' + turnName + '!') : '🎡 Preparando rodada...'));
 
   const targetBadge = document.getElementById('liveTargetBadge');
-  if (!isSpinningRoulette && s.currentTargetPlayerName) {
+  if (!isSpinningRoulette && cardText && s.currentTargetPlayerName) {
     targetBadge.textContent = '🎯 Alvo da rodada: ' + s.currentTargetPlayerName;
     targetBadge.classList.remove('hidden');
   } else {
@@ -1527,7 +1535,7 @@ function spawnFloatingReaction(emoji, senderName) {
     if (bubble.parentNode) bubble.parentNode.removeChild(bubble);
   };
   bubble.addEventListener('animationend', cleanup, { once: true });
-  setTimeout(cleanup, 2900);
+  setTimeout(cleanup, 5000);
 }
 
 function openSheet(mode) {

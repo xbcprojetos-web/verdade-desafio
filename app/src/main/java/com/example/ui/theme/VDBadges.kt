@@ -60,6 +60,12 @@ enum class VDBadgeState(
         containerColors = listOf(Color(0xFFB91C1C), Color(0xFF991B1B)),
         textColor = Color.White,
         emoji = "⏰"
+    ),
+    EM_BREVE(
+        defaultLabel = "EM BREVE",
+        containerColors = listOf(Color(0xFF334155), Color(0xFF1E293B)),
+        textColor = VDColorPalette.GoldYellowBright,
+        emoji = "⏳"
     )
 }
 

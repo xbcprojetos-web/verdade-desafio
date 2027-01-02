@@ -28,6 +28,28 @@ enum class LobbyStage {
     WAITING_ROOM
 }
 
+enum class LobbyWizardStep(
+    val index: Int,
+    val shortLabel: String,
+    val headerTitle: String
+) {
+    FORMAT(0, "1. Formato", "Experiência e Formato"),
+    PLAYERS(1, "2. Jogadores", "Quem vai jogar"),
+    CLIMATE(2, "3. Clima", "Clima e Regras");
+
+    fun previous(): LobbyWizardStep? = when (this) {
+        FORMAT -> null
+        PLAYERS -> FORMAT
+        CLIMATE -> PLAYERS
+    }
+
+    fun next(): LobbyWizardStep? = when (this) {
+        FORMAT -> PLAYERS
+        PLAYERS -> CLIMATE
+        CLIMATE -> null
+    }
+}
+
 data class LobbyPackOption(
     val canonicalId: String,
     val shortId: String,
@@ -237,6 +259,108 @@ object LobbyDomainRules {
 
     fun canCreateLanRoom(hostProfile: LobbyParticipantProfile): Boolean {
         return hostProfile.isProfileComplete()
+    }
+
+    fun canProceedFromFormatStep(
+        participationFormat: ParticipationFormat,
+        isOnlineMode: Boolean,
+        isFirebaseSignedIn: Boolean
+    ): Boolean {
+        if (participationFormat == ParticipationFormat.INDIVIDUAL_DEVICES && isOnlineMode) {
+            return isFirebaseSignedIn
+        }
+        return true
+    }
+
+    fun formatStepBlockingHint(
+        participationFormat: ParticipationFormat,
+        isOnlineMode: Boolean,
+        isFirebaseSignedIn: Boolean
+    ): String? {
+        return if (!canProceedFromFormatStep(participationFormat, isOnlineMode, isFirebaseSignedIn)) {
+            "Entre com sua conta Google acima para criar uma sala online."
+        } else {
+            null
+        }
+    }
+
+    fun canProceedFromPlayersStep(
+        participationFormat: ParticipationFormat,
+        localParticipants: List<LobbyParticipantProfile>,
+        hostProfile: LobbyParticipantProfile
+    ): Boolean {
+        return if (participationFormat == ParticipationFormat.INDIVIDUAL_DEVICES) {
+            canCreateLanRoom(hostProfile)
+        } else {
+            canStartSharedDeviceMatch(localParticipants)
+        }
+    }
+
+    fun playersStepBlockingHint(
+        participationFormat: ParticipationFormat,
+        localParticipants: List<LobbyParticipantProfile>,
+        hostProfile: LobbyParticipantProfile
+    ): String? {
+        if (canProceedFromPlayersStep(participationFormat, localParticipants, hostProfile)) {
+            return null
+        }
+        return when {
+            participationFormat == ParticipationFormat.INDIVIDUAL_DEVICES && hostProfile.displayName.isBlank() ->
+                "Informe seu nome de Anfitrião para continuar."
+            participationFormat == ParticipationFormat.INDIVIDUAL_DEVICES ->
+                "Escolha sua preferência de interação física para continuar."
+            else ->
+                "Adicione pelo menos 2 participantes para continuar."
+        }
+    }
+
+    fun maxUnlockedWizardStep(
+        participationFormat: ParticipationFormat,
+        isOnlineMode: Boolean,
+        isFirebaseSignedIn: Boolean,
+        localParticipants: List<LobbyParticipantProfile>,
+        hostProfile: LobbyParticipantProfile
+    ): LobbyWizardStep {
+        if (!canProceedFromFormatStep(participationFormat, isOnlineMode, isFirebaseSignedIn)) {
+            return LobbyWizardStep.FORMAT
+        }
+        if (!canProceedFromPlayersStep(participationFormat, localParticipants, hostProfile)) {
+            return LobbyWizardStep.PLAYERS
+        }
+        return LobbyWizardStep.CLIMATE
+    }
+
+    fun buildAdvancedRulesSummary(
+        canonicalGameId: String,
+        penaltiesEnabled: Boolean,
+        allowSkip: Boolean,
+        timerEnabled: Boolean,
+        timerSeconds: Int,
+        groupVoting: Boolean,
+        randomOrder: Boolean
+    ): String {
+        val capabilities = GameIdentityContract.capabilitiesFor(canonicalGameId)
+        val tokens = mutableListOf<String>()
+        if (capabilities.supportsTimer) {
+            tokens.add(if (timerEnabled) "⏱️ ${timerSeconds}s" else "⏱️ Livre")
+        }
+        if (capabilities.supportsPenalties) {
+            tokens.add(if (penaltiesEnabled) "Punição ativa" else "Sem punição")
+        }
+        if (capabilities.supportsAllowSkip) {
+            tokens.add(if (allowSkip) "Pular livre" else "Sem pular")
+        }
+        if (capabilities.supportsGroupVoting && groupVoting) {
+            tokens.add("Votação ativa")
+        }
+        if (capabilities.supportsRandomOrder && randomOrder) {
+            tokens.add("Ordem aleatória")
+        }
+        return if (tokens.isEmpty()) {
+            "Partida contínua padrão"
+        } else {
+            tokens.joinToString(" · ")
+        }
     }
 
     fun connectedDevicesToProfiles(devices: List<ConnectedDevice>): List<LobbyParticipantProfile> {

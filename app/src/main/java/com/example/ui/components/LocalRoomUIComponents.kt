@@ -105,6 +105,8 @@ private data class ActiveFloatingReaction(
     val swayDirection: Float
 )
 
+const val FLOATING_REACTION_DURATION_MS: Int = 4_500
+
 @Composable
 fun FloatingReactionStreamOverlay(
     reactions: List<LiveReaction>,
@@ -120,8 +122,8 @@ fun FloatingReactionStreamOverlay(
         reactions.asReversed().forEach { reaction ->
             if (seenReactionIds.add(reaction.id)) {
                 val ageMs = now - reaction.timestamp
-                // Ignore stale pre-existing history older than 4 seconds when first mounting
-                if (ageMs <= 4_000L || reaction.timestamp >= initialMountTimeMs - 500L) {
+                // Ignore stale pre-existing history older than 6 seconds when first mounting
+                if (ageMs <= 6_000L || reaction.timestamp >= initialMountTimeMs - 500L) {
                     val hash = abs(reaction.id.hashCode())
                     val laneOffset = ((hash % 5) - 2) * 16f
                     val swayAmp = 10f + (hash % 14).toFloat()
@@ -178,55 +180,80 @@ private fun InstagramStyleFloatingBubble(
         progress.animateTo(
             targetValue = 1f,
             animationSpec = androidx.compose.animation.core.tween(
-                durationMillis = 2_400,
-                easing = androidx.compose.animation.core.FastOutSlowInEasing
+                durationMillis = FLOATING_REACTION_DURATION_MS,
+                easing = androidx.compose.animation.core.LinearEasing
             )
         )
         onFinished(item.reaction.id)
     }
 
     val p = progress.value
-    val travelY = -280f * p
+    val travelY = -340f * p
     val swayX = item.laneOffsetDp +
-        (kotlin.math.sin(p * Math.PI * 2.0).toFloat() * item.swayAmplitudeDp * item.swayDirection)
+        (kotlin.math.sin(p * Math.PI * 2.5).toFloat() * item.swayAmplitudeDp * item.swayDirection)
     val scale = when {
-        p < 0.14f -> 0.5f + (p / 0.14f) * 0.65f
-        p < 0.28f -> 1.15f - ((p - 0.14f) / 0.14f) * 0.15f
-        else -> 1.0f - ((p - 0.28f) / 0.72f) * 0.14f
+        p < 0.08f -> 0.55f + (p / 0.08f) * 0.55f
+        p < 0.18f -> 1.10f - ((p - 0.08f) / 0.10f) * 0.10f
+        else -> 1.0f - ((p - 0.18f) / 0.82f) * 0.12f
     }
     val alpha = when {
-        p < 0.12f -> (p / 0.12f).coerceIn(0f, 1f)
-        p < 0.68f -> 1f
-        else -> (1f - (p - 0.68f) / 0.32f).coerceIn(0f, 1f)
+        p < 0.09f -> (p / 0.09f).coerceIn(0f, 1f)
+        p < 0.75f -> 1f
+        else -> (1f - (p - 0.75f) / 0.25f).coerceIn(0f, 1f)
     }
 
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        modifier = Modifier
-            .padding(bottom = 86.dp, end = 18.dp)
-            .offset(x = swayX.dp, y = travelY.dp)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-                this.alpha = alpha
-            }
-            .clip(RoundedCornerShape(999.dp))
-            .background(Color(0xFF141122).copy(alpha = 0.86f))
-            .border(1.dp, Color(0xFFFF4D79).copy(alpha = 0.55f), RoundedCornerShape(999.dp))
-            .padding(horizontal = 12.dp, vertical = 6.dp)
-    ) {
-        Text(
-            text = item.reaction.emoji,
-            fontSize = 22.sp
-        )
-        Text(
-            text = item.reaction.senderName,
-            color = Color.White,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1
-        )
+    val hasSenderLabel = item.reaction.senderName.isNotBlank()
+
+    if (hasSenderLabel) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier
+                .padding(bottom = 136.dp, end = 18.dp)
+                .offset(x = swayX.dp, y = travelY.dp)
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                    this.alpha = alpha
+                }
+                .clip(RoundedCornerShape(999.dp))
+                .background(Color(0xFF141122).copy(alpha = 0.88f))
+                .border(1.dp, Color(0xFFFF4D79).copy(alpha = 0.55f), RoundedCornerShape(999.dp))
+                .padding(horizontal = 12.dp, vertical = 6.dp)
+        ) {
+            Text(
+                text = item.reaction.emoji,
+                fontSize = 22.sp
+            )
+            Text(
+                text = item.reaction.senderName,
+                color = Color.White,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1
+            )
+        }
+    } else {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .padding(bottom = 136.dp, end = 22.dp)
+                .offset(x = swayX.dp, y = travelY.dp)
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                    this.alpha = alpha
+                }
+                .size(50.dp)
+                .clip(CircleShape)
+                .background(Color(0xFF141122).copy(alpha = 0.78f))
+                .border(1.2.dp, Color(0xFFFF4D79).copy(alpha = 0.6f), CircleShape)
+        ) {
+            Text(
+                text = item.reaction.emoji,
+                fontSize = 27.sp
+            )
+        }
     }
 }
 

@@ -172,12 +172,12 @@ class MatchStatsEnginesUiSprint224Test {
         composeTestRule.mainClock.advanceTimeBy(2500)
         composeTestRule.waitForIdle()
 
-        // Encerrar pela saída inferior (caminho que antes apagava SessionConstitution.activeSession!)
-        composeTestRule.onNodeWithTag("finish_session_action").performClick()
+        // Encerrar pela barra superior unificada (preservando SessionConstitution.activeSession até onFinishGame)
+        composeTestRule.onNodeWithTag("btn_gameplay_end_match").performClick()
         composeTestRule.mainClock.advanceTimeBy(400)
         composeTestRule.waitForIdle()
 
-        composeTestRule.onNodeWithTag("confirm_exit_mechanics_dialog_button").performClick()
+        composeTestRule.onNodeWithTag("btn_confirm_end_match").performClick()
         composeTestRule.mainClock.advanceTimeBy(400)
         composeTestRule.waitForIdle()
 

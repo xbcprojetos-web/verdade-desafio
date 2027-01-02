@@ -32,6 +32,8 @@ import androidx.compose.ui.window.DialogProperties
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import com.example.BuildConfig
+import com.example.R
 import com.example.domain.billing.PlayBillingManager
 import com.example.domain.billing.ProductCatalogState
 import com.example.domain.premium.PremiumManager
@@ -39,6 +41,7 @@ import com.example.ui.components.legal.LegalPrivacyDialog
 import com.example.ui.theme.GoldAccent
 import com.example.ui.theme.VDColorPalette
 import com.example.ui.theme.VDTypography
+import androidx.compose.ui.res.stringResource
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
@@ -61,7 +64,8 @@ fun PremiumPaywallDialog(
     isOpen: Boolean,
     onDismiss: () -> Unit,
     reason: String = "Desbloqueie todos os modos e jogue sem limites!",
-    onUnlocked: () -> Unit = {}
+    onUnlocked: () -> Unit = {},
+    isDebugBuild: Boolean = BuildConfig.DEBUG
 ) {
     if (!isOpen) return
 
@@ -69,6 +73,7 @@ fun PremiumPaywallDialog(
     var selectedPlanId by remember { mutableStateOf("annual") }
     var showLegalDialogInPaywall by remember { mutableStateOf(false) }
     val isPremium by PremiumManager.isPremium.collectAsState()
+    val isTestModeEnabled by PremiumManager.isTestModeEnabled.collectAsState()
     val formattedPrices by PlayBillingManager.formattedPrices.collectAsState()
     val catalogState by PlayBillingManager.catalogState.collectAsState()
     val initiallyPremium = remember { PremiumManager.isPremiumUser() }
@@ -83,7 +88,12 @@ fun PremiumPaywallDialog(
     LaunchedEffect(isPremium) {
         if (isPremium && !initiallyPremium && !hasNotifiedUnlock) {
             hasNotifiedUnlock = true
-            Toast.makeText(context, "🎉 Assinatura VIP ativada com sucesso!", Toast.LENGTH_LONG).show()
+            val toastMsg = if (PremiumManager.isTestModeActive()) {
+                context.getString(R.string.premium_debug_test_mode_activated_toast)
+            } else {
+                context.getString(R.string.premium_vip_activated_toast)
+            }
+            Toast.makeText(context, toastMsg, Toast.LENGTH_LONG).show()
             onUnlocked()
             onDismiss()
         }
@@ -388,6 +398,70 @@ fun PremiumPaywallDialog(
                             .padding(4.dp)
                             .testTag("btn_paywall_terms_privacy")
                     )
+                }
+
+                if (isDebugBuild) {
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("card_debug_vip_test_mode_paywall"),
+                        shape = RoundedCornerShape(14.dp),
+                        color = Color(0xFF1F2937).copy(alpha = 0.85f),
+                        border = BorderStroke(1.dp, GoldAccent.copy(alpha = 0.45f))
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.premium_debug_test_mode_title),
+                                color = GoldAccent,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = stringResource(R.string.premium_debug_test_mode_subtitle),
+                                color = Color.LightGray.copy(alpha = 0.85f),
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp
+                            )
+                            val showingDisable = isTestModeEnabled && !PremiumManager.hasActiveRealSubscription()
+                            OutlinedButton(
+                                onClick = {
+                                    if (showingDisable) {
+                                        PremiumManager.setTestModeEnabled(false, isDebugBuild = isDebugBuild)
+                                        Toast.makeText(
+                                            context,
+                                            context.getString(R.string.premium_debug_test_mode_deactivated_toast),
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    } else {
+                                        PremiumManager.setTestModeEnabled(true, isDebugBuild = isDebugBuild)
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag(
+                                        if (showingDisable) "btn_debug_disable_vip_test"
+                                        else "btn_debug_enable_vip_test"
+                                    ),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, GoldAccent.copy(alpha = 0.7f)),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = GoldAccent)
+                            ) {
+                                Text(
+                                    text = stringResource(
+                                        if (showingDisable) R.string.premium_debug_test_mode_disable_button
+                                        else R.string.premium_debug_test_mode_enable_button
+                                    ),
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp
+                                )
+                            }
+                        }
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(6.dp))

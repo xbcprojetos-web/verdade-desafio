@@ -134,8 +134,7 @@ object BatchPackEditorialTruthsGroupParty {
             createWouldYouRather("ED_WYR_GP_16", "[PLAYER], você prefere que todas as suas conversas antigas fiquem públicas por 5 minutos ou perder todas as fotos do celular de hoje para trás?", 3, listOf("Digital", "Confissão", "Festa"), casal = false, grupo = true, festa = true),
             createWouldYouRather("ED_WYR_GP_17", "[PLAYER], você prefere participar de um reality de sobrevivência na selva com [TARGET] ou de um programa de culinária ao vivo sem receita?", 2, listOf("Competição", "Humor", "Festa"), casal = true, grupo = true, festa = true),
             createWouldYouRather("ED_WYR_GP_18", "[PLAYER], você prefere ter o poder de pausar o tempo por 10 minutos por dia ou teletransportar-se uma vez por semana?", 2, listOf("Criatividade", "Dilema", "Amigos"), casal = true, grupo = true, festa = true),
-            createWouldYouRather("ED_WYR_GP_19", "[PLAYER], você prefere reviver o melhor dia da sua adolescência ou visitar seu eu do futuro daqui a 10 anos por uma hora?", 3, listOf("Memória", "Futuro", "Profundo"), casal = true, grupo = true, festa = false),
-            createWouldYouRather("ED_WYR_GP_20", "[PLAYER], você prefere encarar uma rodada inteira só de verdades difíceis ou só de desafios criativos valendo o dobro de pontos?", 3, listOf("Estratégia", "Festa", "Competição"), casal = true, grupo = true, festa = true)
+            createWouldYouRather("ED_WYR_GP_19", "[PLAYER], você prefere reviver o melhor dia da sua adolescência ou visitar seu eu do futuro daqui a 10 anos por uma hora?", 3, listOf("Memória", "Futuro", "Profundo"), casal = true, grupo = true, festa = false)
         )
     }
 }

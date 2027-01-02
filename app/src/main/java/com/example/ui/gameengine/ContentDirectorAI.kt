@@ -93,7 +93,8 @@ object ContentDirectorAI {
         val family: String,
         val mode: String,
         val intensity: Int,
-        val playerTargetedInTemplate: Boolean
+        val playerTargetedInTemplate: Boolean,
+        val targetReferencedInTemplate: Boolean = false
     )
 
     // Dynamic, expandable library of contents
@@ -442,6 +443,18 @@ object ContentDirectorAI {
                 template.contains("{jogador1}", ignoreCase = true) ||
                 template.contains("{player_a}", ignoreCase = true) ||
                 template.contains("{nickname_a}", ignoreCase = true)
+    }
+
+    /**
+     * Returns true when the raw card template explicitly addresses a second target participant
+     * (e.g. [TARGET], {jogador2}, {player_b}, {partner_a}, {nickname_b}).
+     */
+    fun templateTargetsSecondPlayer(template: String): Boolean {
+        return template.contains("[TARGET]", ignoreCase = true) ||
+                template.contains("{jogador2}", ignoreCase = true) ||
+                template.contains("{player_b}", ignoreCase = true) ||
+                template.contains("{partner_a}", ignoreCase = true) ||
+                template.contains("{nickname_b}", ignoreCase = true)
     }
 
     /**
@@ -1549,7 +1562,8 @@ object ContentDirectorAI {
             family = family ?: "LIVRE",
             mode = resolvedModeLabel,
             intensity = resolvedIntensity,
-            playerTargetedInTemplate = templateTargetsPlayer(selectedItem.textTemplate)
+            playerTargetedInTemplate = templateTargetsPlayer(selectedItem.textTemplate),
+            targetReferencedInTemplate = templateTargetsSecondPlayer(selectedItem.textTemplate)
         )
     }
 

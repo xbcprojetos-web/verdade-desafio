@@ -194,9 +194,9 @@ class MatchResumeEnginesUiSprint225Test {
         assertEquals(RoundState.ROUND_SUMMARY, reloaded.roundState.value)
         assertTrue(reloaded.truthOrDareState?.turnOutcomeApplied == true)
 
-        composeTestRule.onNodeWithTag("finish_session_action").performClick()
+        composeTestRule.onNodeWithTag("btn_gameplay_end_match").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("confirm_exit_mechanics_dialog_button").performClick()
+        composeTestRule.onNodeWithTag("btn_confirm_end_match").performClick()
         composeTestRule.waitForIdle()
 
         assertNotNull(capturedStats)
