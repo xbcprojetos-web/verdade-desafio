@@ -48,7 +48,7 @@ object BatchPackExtremeTruths {
             ),
             UniversalContentLibrary.createTruth(
                 "TRUTH_0407", 
-                "[PLAYER], se você pudesse me pedir para fazer uma massagem sensual em qualquer área do seu corpo agora, qual seria e com que intensidade?", 
+                "[PLAYER], se você pudesse pedir para [TARGET] fazer uma massagem sensual em qualquer área do seu corpo agora, qual seria e com que intensidade?", 
                 4, 
                 listOf("Massagem", "Toque", "Relaxamento")
             ),
@@ -86,7 +86,7 @@ object BatchPackExtremeTruths {
             ),
             UniversalContentLibrary.createTruth(
                 "TRUTH_0503", 
-                "[PLAYER], se assistíssemos juntos a um filme adulto ou conteúdo erótico para aquecer as coisas antes de ir para a cama, qual cena ou fetiche você gostaria que recriássemos?", 
+                "[PLAYER], se você e [TARGET] assistissem juntos a um filme adulto ou conteúdo erótico para aquecer as coisas antes de ir para a cama, qual cena ou fetiche você gostaria de recriar?", 
                 5, 
                 listOf("Fantasia", "Erotismo", "Inspiração")
             ),
@@ -104,7 +104,7 @@ object BatchPackExtremeTruths {
             ),
             UniversalContentLibrary.createTruth(
                 "TRUTH_0506", 
-                "[PLAYER], se fôssemos fazer um jogo de papéis (roleplay) totalmente sem filtros hoje à noite, qual personagem ou dinâmica de poder você gostaria de interpretar com [TARGET]?", 
+                "[PLAYER], se você e [TARGET] fossem fazer um jogo de papéis (roleplay) totalmente sem filtros hoje à noite, qual personagem ou dinâmica de poder você gostaria de interpretar?", 
                 5, 
                 listOf("Roleplay", "TeatroErótico", "Dominação")
             ),

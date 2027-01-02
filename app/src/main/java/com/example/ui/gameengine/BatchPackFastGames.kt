@@ -178,7 +178,10 @@ object BatchPackFastGames {
                 tags = listOf("FantasiaExtrema", "Fetiche")
             )
         ).map { item ->
-            if (item.nivelIntensidade >= 4) {
+            val casalOnlyWouldIds = setOf(
+                "WOULD_0101", "WOULD_0102", "WOULD_0201", "WOULD_0202", "WOULD_0301", "WOULD_0302"
+            )
+            if (item.nivelIntensidade >= 4 || item.id in casalOnlyWouldIds) {
                 item.copy(casal = true, grupo = false, festa = false, modoSuportado = listOf("Casal"), quantidadeMaxima = 2)
             } else {
                 item

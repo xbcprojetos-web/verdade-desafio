@@ -9,11 +9,11 @@ object BatchPack01 {
     val items: List<UniversalContentItem> by lazy {
         listOf(
             UniversalContentLibrary.createTruth("BP01_TRUTH_001", "[PLAYER], qual foi o primeiro pensamento que passou pela sua cabeça quando viu [TARGET] pela primeira vez?", 1, listOf("PrimeiraImpressao", "Curiosidade"), casal = true, grupo = true),
-            UniversalContentLibrary.createTruth("BP01_TRUTH_002", "[PLAYER], qual é a mania mais engraçada ou fofa de [TARGET] que você nunca confessou que adora?", 1, listOf("Mania", "Fofo"), casal = true, grupo = true),
+            UniversalContentLibrary.createTruth("BP01_TRUTH_002", "[PLAYER], qual é a mania mais engraçada ou fofa de [TARGET] que você nunca confessou que adora?", 1, listOf("Mania", "Fofo"), casal = true, grupo = false, festa = false),
             UniversalContentLibrary.createTruth("BP01_TRUTH_003", "[PLAYER], se você pudesse mudar um hábito diário de [TARGET] sem ele(a) saber, qual seria?", 1, listOf("Habito", "Cotidiano"), casal = true, grupo = true),
             UniversalContentLibrary.createTruth("BP01_TRUTH_004", "[PLAYER], é verdade que você já olhou as redes sociais de [TARGET] antes mesmo de se conhecerem pessoalmente?", 1, listOf("Curiosidade", "RedesSociais"), casal = true, grupo = true),
             UniversalContentLibrary.createTruth("BP01_TRUTH_005", "[PLAYER], qual música ou canção te faz lembrar de um momento inesquecível com [TARGET]?", 1, listOf("Musica", "Memoria"), casal = true, grupo = true),
-            UniversalContentLibrary.createTruth("BP01_TRUTH_006", "[PLAYER], qual foi a roupa ou visual de [TARGET] que mais chamou sua atenção até hoje?", 2, listOf("Visual", "Atração"), casal = true, grupo = true),
+            UniversalContentLibrary.createTruth("BP01_TRUTH_006", "[PLAYER], qual foi a roupa ou visual de [TARGET] que mais chamou sua atenção até hoje?", 2, listOf("Visual", "Atração"), casal = true, grupo = false, festa = false),
             UniversalContentLibrary.createTruth("BP01_TRUTH_007", "[PLAYER], se pudessem fazer uma viagem espontânea de fim de semana agora mesmo, para onde você levaria [TARGET]?", 2, listOf("Viagem", "Romance"), casal = true, grupo = false),
             UniversalContentLibrary.createTruth("BP01_TRUTH_008", "[PLAYER], qual foi a maior surpresa que [TARGET] já te fez que te deixou sem palavras?", 2, listOf("Surpresa", "Carinho"), casal = true, grupo = true),
             UniversalContentLibrary.createTruth("BP01_TRUTH_009", "[PLAYER], é verdade que você já sentiu um ciúme bobo de [TARGET] por algo sem tanta importância?", 2, listOf("Ciumes", "Sinceridade"), casal = true, grupo = false),

@@ -1045,11 +1045,11 @@ object UniversalContentLibrary {
             createTruth("TRUTH_2019", "[PLAYER], é verdade que você não consegue imaginar seu futuro sem a parceria, o carinho e o abraço de [TARGET]?", 5, listOf("Romântico", "Futuro"), casal = true, grupo = false),
 
             // --- PICANTE / PIMENTA - NÍVEL 1 ---
-            createTruth("TRUTH_3001", "[PLAYER], é verdade que você gosta quando [TARGET] te olha de um jeito firme, provocante e cheio de intenção?", 1, listOf("Picante", "Flerte"), casal = true, grupo = true),
-            createTruth("TRUTH_3002", "[PLAYER], é verdade que um determinado tipo de roupa ou perfume em [TARGET] desperta pensamentos bem ousados em você?", 1, listOf("Picante", "Perfume"), casal = true, grupo = true),
-            createTruth("TRUTH_3003", "[PLAYER], é verdade que um beijo demorado no pescoço te deixa instantaneamente com arrepio na pele?", 1, listOf("Picante", "Beijo"), casal = true, grupo = true),
-            createTruth("TRUTH_3004", "[PLAYER], é verdade que você ama quando [TARGET] sussurra frases provocantes bem perto do seu ouvido?", 1, listOf("Picante", "Sussurro"), casal = true, grupo = true),
-            createTruth("TRUTH_3005", "[PLAYER], é verdade que um toque discreto na sua cintura em público te deixa eletrizado(a)?", 1, listOf("Picante", "Toque"), casal = true, grupo = true),
+            createTruth("TRUTH_3001", "[PLAYER], é verdade que você gosta quando [TARGET] te olha de um jeito firme, provocante e cheio de intenção?", 1, listOf("Picante", "Flerte"), casal = true, grupo = false, festa = false),
+            createTruth("TRUTH_3002", "[PLAYER], é verdade que um determinado tipo de roupa ou perfume em [TARGET] desperta pensamentos bem ousados em você?", 1, listOf("Picante", "Perfume"), casal = true, grupo = false, festa = false),
+            createTruth("TRUTH_3003", "[PLAYER], é verdade que um beijo demorado no pescoço te deixa instantaneamente com arrepio na pele?", 1, listOf("Picante", "Beijo"), casal = true, grupo = false, festa = false),
+            createTruth("TRUTH_3004", "[PLAYER], é verdade que você ama quando [TARGET] sussurra frases provocantes bem perto do seu ouvido?", 1, listOf("Picante", "Sussurro"), casal = true, grupo = false, festa = false),
+            createTruth("TRUTH_3005", "[PLAYER], é verdade que um toque discreto na sua cintura em público te deixa eletrizado(a)?", 1, listOf("Picante", "Toque"), casal = true, grupo = false, festa = false),
 
             // --- PICANTE / PIMENTA - NÍVEL 2 ---
             createTruth("TRUTH_3006", "[PLAYER], é verdade que você prefere quando as carícias de [TARGET] começam bem lentas e vão esquentando o clima?", 2, listOf("Picante", "Toque", "Calor"), casal = true, grupo = false, festa = false),
@@ -1455,16 +1455,16 @@ object UniversalContentLibrary {
                 id = "REWARD_0001",
                 textTemplate = "RECOMPENSA: Pela sintonia impecável demonstrada, [PLAYER] e [TARGET] ganham [POINTS] pontos adicionais e celebram com um beijo.",
                 categoria = "Recompensa", subcategoria = "Bônus", tipo = "Efeito",
-                modoSuportado = listOf("Casal", "Grupo"), quantidadeMinima = 2, quantidadeMaxima = 12,
+                modoSuportado = listOf("Casal"), quantidadeMinima = 2, quantidadeMaxima = 2,
                 nivelIntensidade = 1, idadeMinima = 18, premium = false, nsfw = false,
-                casal = true, grupo = true, festa = true, swing = true, lgbt = true, hetero = true, trisal = true, poliamor = true,
+                casal = true, grupo = false, festa = false, swing = true, lgbt = true, hetero = true, trisal = true, poliamor = true,
                 tempoEstimado = 15, tempoIdealSessao = 600, perfilPsicologicoRecomendado = "Competitivo", climaIdeal = "Descompressão",
                 objetivoEmocional = "Celebrar conquista", pesoNarrativo = "baixo", probabilidade = 0.9f,
                 tags = listOf("Pontos", "Sorte", "Bônus")
             ),
             UniversalContentItem(
                 id = "REWARD_0002",
-                textTemplate = "RECOMPENSA: [PLAYER] ganha um selo virtual de 'Parceiro Ideal' e pode solicitar um carinho rápido de [TARGET].",
+                textTemplate = "RECOMPENSA: [PLAYER] ganha o direito de pedir um elogio sincero e cheio de carinho de [TARGET] agora mesmo.",
                 categoria = "Recompensa", subcategoria = "Carinho", tipo = "Ação",
                 modoSuportado = listOf("Casal"), quantidadeMinima = 2, quantidadeMaxima = 2,
                 nivelIntensidade = 1, idadeMinima = 18, premium = false, nsfw = false,
@@ -1475,7 +1475,7 @@ object UniversalContentLibrary {
             ),
             UniversalContentItem(
                 id = "REWARD_0003",
-                textTemplate = "RECOMPENSA: [PLAYER] recebe 20 moedas de sintonia que podem ser gastas para pular um desafio difícil no futuro.",
+                textTemplate = "RECOMPENSA: [PLAYER] ganha um 'Vale-Pulo' e pode pular um desafio difícil nesta partida sem pagar castigo.",
                 categoria = "Recompensa", subcategoria = "Moedas", tipo = "Efeito",
                 modoSuportado = listOf("Casal"), quantidadeMinima = 2, quantidadeMaxima = 2,
                 nivelIntensidade = 1, idadeMinima = 18, premium = false, nsfw = false,
@@ -1486,7 +1486,7 @@ object UniversalContentLibrary {
             ),
             UniversalContentItem(
                 id = "REWARD_0004",
-                textTemplate = "RECOMPENSA: O medidor de clímax corporal sobe 10% de forma positiva, destravando a vibe de cumplicidade.",
+                textTemplate = "RECOMPENSA: [PLAYER] ganha o direito de pedir um abraço demorado e apertado de [TARGET] para elevar a sintonia e o clima entre vocês.",
                 categoria = "Recompensa", subcategoria = "Energia", tipo = "Efeito",
                 modoSuportado = listOf("Casal"), quantidadeMinima = 2, quantidadeMaxima = 2,
                 nivelIntensidade = 2, idadeMinima = 18, premium = false, nsfw = false,
@@ -1508,7 +1508,7 @@ object UniversalContentLibrary {
             ),
             UniversalContentItem(
                 id = "REWARD_0006",
-                textTemplate = "RECOMPENSA: Bônus de 15 pontos de XP para todos os participantes na mesa pelo excelente respeito demonstrado.",
+                textTemplate = "RECOMPENSA: Pelo ótimo clima na mesa, todos fazem um brinde coletivo (com qualquer bebida) e [PLAYER] escolhe quem joga o próximo turno.",
                 categoria = "Recompensa", subcategoria = "Bônus", tipo = "Efeito",
                 modoSuportado = listOf("Casal", "Grupo"), quantidadeMinima = 2, quantidadeMaxima = 12,
                 nivelIntensidade = 1, idadeMinima = 18, premium = false, nsfw = false,
@@ -1519,7 +1519,7 @@ object UniversalContentLibrary {
             ),
             UniversalContentItem(
                 id = "REWARD_0007",
-                textTemplate = "RECOMPENSA: [PLAYER] ganha um cartão virtual de 'Toque Especial' que permite iniciar um cafuné de 1 minuto em [TARGET].",
+                textTemplate = "RECOMPENSA: [PLAYER] ganha o direito de fazer ou receber um cafuné caprichado de 1 minuto com [TARGET] agora mesmo.",
                 categoria = "Recompensa", subcategoria = "Carinho", tipo = "Ação",
                 modoSuportado = listOf("Casal"), quantidadeMinima = 2, quantidadeMaxima = 2,
                 nivelIntensidade = 1, idadeMinima = 18, premium = false, nsfw = false,
@@ -1541,7 +1541,7 @@ object UniversalContentLibrary {
             ),
             UniversalContentItem(
                 id = "REWARD_0009",
-                textTemplate = "RECOMPENSA: [PLAYER] e [TARGET] ganham uma medalha virtual de 'Conexão Impecável' e sobem de nível instantaneamente.",
+                textTemplate = "RECOMPENSA: Pela sintonia impecável na rodada, [PLAYER] e [TARGET] podem escolher juntos o tema da próxima pergunta ou desafio.",
                 categoria = "Recompensa", subcategoria = "Medalha", tipo = "Efeito",
                 modoSuportado = listOf("Casal"), quantidadeMinima = 2, quantidadeMaxima = 2,
                 nivelIntensidade = 1, idadeMinima = 18, premium = false, nsfw = false,
@@ -1552,7 +1552,7 @@ object UniversalContentLibrary {
             ),
             UniversalContentItem(
                 id = "REWARD_0010",
-                textTemplate = "RECOMPENSA: Parabéns! Vocês atingiram a harmonia de casal perfeita hoje. Recebam 50 pontos de XP adicionais.",
+                textTemplate = "RECOMPENSA: Sintonia de casal aprovada! [PLAYER] pode escolher um mimo simples e especial para [TARGET] cumprir ainda hoje.",
                 categoria = "Recompensa", subcategoria = "Bônus", tipo = "Efeito",
                 modoSuportado = listOf("Casal"), quantidadeMinima = 2, quantidadeMaxima = 2,
                 nivelIntensidade = 1, idadeMinima = 18, premium = false, nsfw = false,
